@@ -4,8 +4,8 @@ pub mod split;
 use crate::error::AppError;
 use crate::types::{CellValue, Engine, FilterCondition, FilterOperator, TablePageRequest};
 
-const MIN_PAGE_SIZE: u64 = 1;
-const MAX_PAGE_SIZE: u64 = 1_000;
+pub(crate) const MIN_PAGE_SIZE: u64 = 1;
+pub(crate) const MAX_PAGE_SIZE: u64 = 1_000;
 
 /// SQL statement paired with ordered bound parameters matching its dialect placeholders.
 #[derive(Debug, Clone, PartialEq)]

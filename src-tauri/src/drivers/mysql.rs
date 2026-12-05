@@ -1,0 +1,830 @@
+mod cell;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use mysql_async::consts::StatusFlags;
+use mysql_async::prelude::Queryable;
+use mysql_async::{Conn, DriverError, Error, Opts, OptsBuilder, Pool, Row, SslOpts, TxOpts};
+use tokio::sync::Mutex;
+
+use super::network::*;
+use super::{
+    clamp_sql_row_limit, truncate_cell_for_page, DatabaseDriver, ExportProgressFn,
+    ResultBufferStore, SqlSession,
+};
+use crate::error::AppError;
+use crate::export::build_export_query;
+use crate::sql::dml::build_staged_statements;
+use crate::sql::{
+    build_table_count, build_table_select, quote_ident, quote_qualified, validate_ident,
+    validate_optional_schema,
+};
+use crate::ssh::SshTunnel;
+use crate::types::*;
+use cell::{bind, row_cells};
+
+const ENGINE: Engine = Engine::Mysql;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub struct MysqlDriver {
+    opts: Opts,
+    pool: Pool,
+    sessions: Sessions<MysqlSession>,
+    read_only: bool,
+    tunnel: Mutex<Option<SshTunnel>>,
+}
+
+impl MysqlDriver {
+    pub async fn connect(
+        profile: &ConnectionProfile,
+        db_password: Option<&str>,
+        tunnel: Option<SshTunnel>,
+    ) -> Result<Self, AppError> {
+        let (host, port) = endpoint(profile)?;
+        let mut builder = OptsBuilder::default()
+            .ip_or_hostname(host)
+            .tcp_port(tunnel.as_ref().map_or(port, SshTunnel::local_port))
+            .prefer_socket(false)
+            .client_found_rows(true)
+            .db_name(profile.database.clone())
+            .user(profile.username.clone())
+            .pass(db_password);
+        if tunnel.is_some() {
+            builder = builder.resolved_ips(Some(vec![std::net::Ipv4Addr::LOCALHOST.into()]));
+        }
+        if profile.read_only {
+            builder = builder.setup(vec!["SET SESSION TRANSACTION READ ONLY"]);
+        }
+        if profile.ssl_mode != SslMode::Disable {
+            let verify = matches!(profile.ssl_mode, SslMode::VerifyCa | SslMode::VerifyFull);
+            let mut ssl = SslOpts::default()
+                .with_danger_accept_invalid_certs(!verify)
+                .with_danger_skip_domain_validation(profile.ssl_mode != SslMode::VerifyFull);
+            if let Some(path) = &profile.ca_cert_path {
+                ssl = ssl.with_root_certs(vec![std::path::PathBuf::from(path).into()]);
+                if verify {
+                    ssl = ssl.with_disable_built_in_roots(true);
+                }
+            }
+            builder = builder.ssl_opts(ssl);
+        }
+        let mut opts: Opts = builder.clone().into();
+        let mut pool = Pool::new(opts.clone());
+        match timed_browse(&pool).await {
+            Err(Error::Driver(DriverError::NoClientSslFlagFromServer))
+                if profile.ssl_mode == SslMode::Prefer =>
+            {
+                // Prefer may downgrade only when the greeting advertises no TLS.
+                pool.disconnect().await.map_err(connection_error)?;
+                opts = builder.ssl_opts(None).into();
+                pool = Pool::new(opts.clone());
+                timed_browse(&pool).await.map_err(connection_error)?;
+            }
+            outcome => {
+                outcome.map_err(connection_error)?;
+            }
+        }
+        Ok(Self {
+            opts,
+            pool,
+            sessions: Sessions::default(),
+            read_only: profile.read_only,
+            tunnel: Mutex::new(tunnel),
+        })
+    }
+
+    async fn browsing(&self) -> Result<Conn, AppError> {
+        self.sessions.check_open()?;
+        timed_browse(&self.pool).await.map_err(connection_error)
+    }
+}
+
+async fn timed_browse(pool: &Pool) -> Result<Conn, Error> {
+    tokio::time::timeout(CONNECT_TIMEOUT, pool.get_conn())
+        .await
+        .map_err(|err| Error::Other(Box::new(err)))?
+}
+
+async fn open_conn(opts: Opts) -> Result<Conn, AppError> {
+    tokio::time::timeout(CONNECT_TIMEOUT, Conn::new(opts))
+        .await
+        .map_err(|_| AppError::Connection("MySQL handshake timed out".into()))?
+        .map_err(connection_error)
+}
+
+fn connection_error(err: Error) -> AppError {
+    AppError::Connection(format!("MySQL: {err}"))
+}
+
+fn map_error(err: Error) -> AppError {
+    match err {
+        Error::Server(err) if err.code == 1317 || err.state == "70100" => AppError::QueryCancelled,
+        Error::Server(err) if err.code == 1792 || err.state == "25006" => AppError::ReadOnlyBlocked,
+        Error::Server(err) => sql_error(err.to_string()),
+        err => connection_error(err),
+    }
+}
+
+async fn effective_schema(conn: &mut Conn, schema: Option<&str>) -> Result<String, AppError> {
+    if let Some(schema) = schema.filter(|schema| !schema.is_empty()) {
+        return Ok(schema.to_owned());
+    }
+    conn.query_first::<Option<String>, _>("SELECT DATABASE()")
+        .await
+        .map_err(map_error)?
+        .flatten()
+        .ok_or_else(|| AppError::Validation("select a MySQL database".into()))
+}
+
+fn is_view(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("VIEW") || kind.eq_ignore_ascii_case("SYSTEM VIEW")
+}
+
+async fn read_pk(
+    conn: &mut impl Queryable,
+    schema: &str,
+    name: &str,
+) -> Result<Vec<String>, AppError> {
+    conn.exec("
+        SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
+        WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION",
+        (schema, name)).await.map_err(map_error)
+}
+
+async fn show_create(
+    conn: &mut Conn,
+    kind: ObjectKind,
+    schema: &str,
+    name: &str,
+) -> Result<String, AppError> {
+    let keyword = match kind {
+        ObjectKind::Table => "TABLE",
+        ObjectKind::View => "VIEW",
+        ObjectKind::Function => "FUNCTION",
+    };
+    let qualified = quote_qualified(ENGINE, Some(schema), name);
+    let sql = format!("SHOW CREATE {keyword} {qualified}");
+    let row: Row = if kind == ObjectKind::Function {
+        match conn.query_first(sql).await {
+            Err(Error::Server(err)) if err.code == 1305 => conn
+                .query_first(format!("SHOW CREATE PROCEDURE {qualified}"))
+                .await
+                .map_err(map_error)?,
+            outcome => outcome.map_err(map_error)?,
+        }
+    } else {
+        conn.query_first(sql).await.map_err(map_error)?
+    }
+    .ok_or_else(|| AppError::Validation(format!("MySQL object '{schema}.{name}' was not found")))?;
+    // SHOW CREATE FUNCTION/PROCEDURE includes sql_mode before the definition.
+    let index = if kind == ObjectKind::Function { 2 } else { 1 };
+    row.get_opt::<Option<String>, _>(index)
+        .transpose()
+        .map_err(|err| sql_error(err.to_string()))?
+        .flatten()
+        .ok_or_else(|| {
+            AppError::Validation(format!("definition for '{schema}.{name}' is unavailable"))
+        })
+}
+
+type ColumnMeta = (String, String, String, Option<String>, String);
+type IndexMeta = (String, u64, Option<String>, String);
+type ForeignMeta = (String, String, String, String, String, String, String);
+
+async fn read_structure(
+    conn: &mut Conn,
+    schema: &str,
+    name: &str,
+) -> Result<TableStructure, AppError> {
+    let kind: String = conn
+        .exec_first(
+            "
+        SELECT TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
+            (schema, name),
+        )
+        .await
+        .map_err(map_error)?
+        .ok_or_else(|| {
+            AppError::Validation(format!("MySQL object '{schema}.{name}' was not found"))
+        })?;
+    let kind = if is_view(&kind) {
+        ObjectKind::View
+    } else {
+        ObjectKind::Table
+    };
+    let ddl = show_create(conn, kind, schema, name).await?;
+
+    let mut indexes: BTreeMap<String, IndexInfo> = BTreeMap::new();
+    // MariaDB lacks the MySQL EXPRESSION metadata column for functional indexes.
+    let index_rows: Vec<IndexMeta> = conn.exec("
+        SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE
+        FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY INDEX_NAME, SEQ_IN_INDEX",
+        (schema, name)).await.map_err(map_error)?;
+    for (index, non_unique, column, method) in index_rows {
+        let info = indexes.entry(index.clone()).or_insert_with(|| IndexInfo {
+            primary: index == "PRIMARY",
+            name: index,
+            columns: vec![],
+            unique: non_unique == 0,
+            index_type: Some(method),
+        });
+        info.columns
+            .push(column.unwrap_or_else(|| "(expression)".into()));
+    }
+    let indexes: Vec<_> = indexes.into_values().collect();
+    let pk = primary_key(&indexes);
+    let mut foreign_keys = BTreeMap::new();
+    let foreign_rows: Vec<ForeignMeta> = conn
+        .exec(
+            "
+        SELECT k.CONSTRAINT_NAME,k.COLUMN_NAME,k.REFERENCED_TABLE_SCHEMA,k.REFERENCED_TABLE_NAME,
+               k.REFERENCED_COLUMN_NAME,r.DELETE_RULE,r.UPDATE_RULE
+        FROM information_schema.KEY_COLUMN_USAGE k
+        JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+          ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.TABLE_NAME=k.TABLE_NAME
+             AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME
+        WHERE k.TABLE_SCHEMA=? AND k.TABLE_NAME=? AND k.REFERENCED_TABLE_NAME IS NOT NULL
+        ORDER BY k.CONSTRAINT_NAME,k.ORDINAL_POSITION",
+            (schema, name),
+        )
+        .await
+        .map_err(map_error)?;
+    for (constraint, column, target_schema, target_table, target_column, on_delete, on_update) in
+        foreign_rows
+    {
+        let item = foreign_keys
+            .entry(constraint.clone())
+            .or_insert_with(|| ForeignKeyInfo {
+                name: constraint,
+                columns: vec![],
+                referenced_schema: Some(target_schema),
+                referenced_table: target_table,
+                referenced_columns: vec![],
+                on_delete: Some(on_delete),
+                on_update: Some(on_update),
+            });
+        item.columns.push(column);
+        item.referenced_columns.push(target_column);
+    }
+    let foreign_keys: Vec<_> = foreign_keys.into_values().collect();
+    let column_rows: Vec<ColumnMeta> = conn.exec("
+        SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,COLUMN_COMMENT
+        FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",
+        (schema, name)).await.map_err(map_error)?;
+    let columns = column_rows
+        .into_iter()
+        .map(
+            |(name, data_type, nullable, default_expr, comment)| ColumnInfo {
+                is_primary_key: pk.contains(&name),
+                is_foreign_key: foreign_keys.iter().any(|fk| fk.columns.contains(&name)),
+                name,
+                data_type,
+                nullable: nullable == "YES",
+                default_expr,
+                comment: (!comment.is_empty()).then_some(comment),
+            },
+        )
+        .collect();
+    let checks = conn.exec::<(String, String), _, _>("
+        SELECT t.CONSTRAINT_NAME,c.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS t
+        JOIN information_schema.CHECK_CONSTRAINTS c
+             ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME
+        WHERE t.TABLE_SCHEMA=? AND t.TABLE_NAME=? AND t.CONSTRAINT_TYPE='CHECK' ORDER BY t.CONSTRAINT_NAME",
+        (schema, name)).await.map_err(map_error)?;
+    let check_constraints = checks
+        .into_iter()
+        .map(|(name, expression)| CheckConstraintInfo { name, expression })
+        .collect();
+    Ok(TableStructure {
+        schema: Some(schema.into()),
+        name: name.into(),
+        kind,
+        columns,
+        indexes,
+        foreign_keys,
+        check_constraints,
+        ddl,
+    })
+}
+
+#[async_trait]
+impl DatabaseDriver for MysqlDriver {
+    fn engine(&self) -> Engine {
+        ENGINE
+    }
+
+    fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    async fn introspect_schema(&self) -> Result<SchemaTree, AppError> {
+        let mut conn = self.browsing().await?;
+        const USER_SCHEMA: &str =
+            "NOT IN ('mysql','information_schema','performance_schema','sys')";
+        let mut schemas = BTreeMap::new();
+        for name in conn.query::<String, _>(format!("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME {USER_SCHEMA}"))
+            .await.map_err(map_error)? {
+            schemas.insert(name.clone(), new_schema(name));
+        }
+        let mut columns: HashMap<(String, String), Vec<String>> = HashMap::new();
+        for (schema, table, column) in conn
+            .query::<(String, String, String), _>(format!(
+                "
+            SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA {USER_SCHEMA} ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION"
+            ))
+            .await
+            .map_err(map_error)?
+        {
+            columns.entry((schema, table)).or_default().push(column);
+        }
+        let mut keys: HashMap<(String, String), Vec<String>> = HashMap::new();
+        for (schema, table, column) in conn.query::<(String, String, String), _>(format!("
+            SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA {USER_SCHEMA} AND CONSTRAINT_NAME='PRIMARY' ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION"
+        )).await.map_err(map_error)? {
+            keys.entry((schema, table)).or_default().push(column);
+        }
+        for (schema, name, kind, estimated_rows) in conn
+            .query::<(String, String, String, Option<u64>), _>(format!(
+                "
+            SELECT TABLE_SCHEMA,TABLE_NAME,TABLE_TYPE,TABLE_ROWS FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA {USER_SCHEMA} AND TABLE_TYPE IN ('BASE TABLE','VIEW','SYSTEM VIEW')
+            ORDER BY TABLE_SCHEMA,TABLE_NAME"
+            ))
+            .await
+            .map_err(map_error)?
+        {
+            let Some(node) = schemas.get_mut(&schema) else {
+                continue;
+            };
+            let kind = if is_view(&kind) {
+                ObjectKind::View
+            } else {
+                ObjectKind::Table
+            };
+            let key = (schema.clone(), name.clone());
+            let summary = TableSummary {
+                schema: Some(schema),
+                name,
+                kind,
+                columns: columns.remove(&key).unwrap_or_default(),
+                primary_key: keys.remove(&key).unwrap_or_default(),
+                estimated_rows,
+            };
+            if kind == ObjectKind::View {
+                node.views.push(summary);
+            } else {
+                node.tables.push(summary);
+            }
+        }
+        for (schema, name) in conn
+            .query::<(String, String), _>(format!(
+                "
+            SELECT ROUTINE_SCHEMA,ROUTINE_NAME FROM information_schema.ROUTINES
+            WHERE ROUTINE_SCHEMA {USER_SCHEMA} ORDER BY ROUTINE_SCHEMA,ROUTINE_NAME"
+            ))
+            .await
+            .map_err(map_error)?
+        {
+            if let Some(node) = schemas.get_mut(&schema) {
+                node.functions.push(name);
+            }
+        }
+        Ok(SchemaTree {
+            engine: ENGINE,
+            schemas: schemas.into_values().collect(),
+        })
+    }
+
+    async fn get_table_structure(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<TableStructure, AppError> {
+        let mut conn = self.browsing().await?;
+        let schema = effective_schema(&mut conn, schema).await?;
+        read_structure(&mut conn, &schema, table).await
+    }
+
+    async fn get_object_definition(
+        &self,
+        kind: ObjectKind,
+        schema: Option<&str>,
+        name: &str,
+    ) -> Result<ObjectDefinition, AppError> {
+        validate_ident("object name", name)?;
+        validate_optional_schema(schema)?;
+        let mut conn = self.browsing().await?;
+        let schema = effective_schema(&mut conn, schema).await?;
+        let definition_sql = show_create(&mut conn, kind, &schema, name).await?;
+        Ok(ObjectDefinition {
+            kind,
+            schema: Some(schema),
+            name: name.into(),
+            signature: None,
+            definition_sql,
+        })
+    }
+
+    async fn fetch_table_page(&self, req: &TablePageRequest) -> Result<TablePage, AppError> {
+        let mut conn = self.browsing().await?;
+        let schema = effective_schema(&mut conn, req.schema.as_deref()).await?;
+        let mut req = req.clone();
+        req.schema = Some(schema.clone());
+        let structure = read_structure(&mut conn, &schema, &req.table).await?;
+        let mut query = build_table_select(ENGINE, &req)?;
+        project_table_columns(ENGINE, &structure.columns, &mut query.sql);
+        let rows = conn
+            .exec::<Row, _, _>(query.sql, bind(&query.params)?)
+            .await
+            .map_err(map_error)?
+            .into_iter()
+            .map(row_cells)
+            .collect::<Result<Vec<_>, _>>()?;
+        let estimate = conn.exec_first::<Option<u64>, _, _>(
+            "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
+            (&schema, &req.table)).await.map_err(map_error)?.flatten();
+        let estimate = large_table_estimate(&req, structure.kind, estimate, rows.len());
+        let count = if let Some(estimate) = estimate {
+            estimate
+        } else {
+            let count = build_table_count(ENGINE, &req)?;
+            conn.exec_first(count.sql, bind(&count.params)?)
+                .await
+                .map_err(map_error)?
+                .unwrap_or(0)
+        };
+        Ok(table_page(
+            &req,
+            structure,
+            rows,
+            count,
+            estimate.is_some(),
+            self.read_only,
+        ))
+    }
+
+    async fn fetch_table_cell_value(
+        &self,
+        req: &TableCellFetchRequest,
+    ) -> Result<CellValue, AppError> {
+        let mut conn = self.browsing().await?;
+        let schema = effective_schema(&mut conn, req.schema.as_deref()).await?;
+        validate_ident("column", &req.column)?;
+        validate_row_key(&req.pk, &read_pk(&mut conn, &schema, &req.table).await?)?;
+        let query = keyed_select(
+            ENGINE,
+            Some(&schema),
+            &req.table,
+            &quote_ident(ENGINE, &req.column),
+            &req.pk,
+        )?;
+        let row = conn
+            .exec_first::<Row, _, _>(query.sql, bind(&query.params)?)
+            .await
+            .map_err(map_error)?
+            .ok_or_else(|| AppError::Validation("target row not found for primary key".into()))?;
+        Ok(row_cells(row)?.remove(0))
+    }
+
+    async fn peek_foreign_key(&self, req: &FkPeekRequest) -> Result<Option<RowRecord>, AppError> {
+        let mut conn = self.browsing().await?;
+        let key = fk_key(req)?;
+        let query = keyed_select(
+            ENGINE,
+            req.referenced_schema.as_deref(),
+            &req.referenced_table,
+            "*",
+            &key,
+        )?;
+        let row = conn
+            .exec_first::<Row, _, _>(query.sql, bind(&query.params)?)
+            .await
+            .map_err(map_error)?;
+        row.map(|row| {
+            let columns = row
+                .columns_ref()
+                .iter()
+                .map(|column| column.name_str().into_owned())
+                .collect();
+            let values = row_cells(row)?.iter().map(truncate_cell_for_page).collect();
+            Ok(RowRecord { columns, values })
+        })
+        .transpose()
+    }
+
+    async fn commit_staged_changes(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        ops: &[StagedOp],
+    ) -> Result<CommitSummary, AppError> {
+        if self.read_only {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let started = Instant::now();
+        let mut summary = empty_commit();
+        if ops.is_empty() {
+            return Ok(summary);
+        }
+        let mut conn = self.browsing().await?;
+        let schema = effective_schema(&mut conn, schema).await?;
+        let (delete_count, update_count) = staged_key_counts(ops);
+        let statements = build_staged_statements(ENGINE, Some(&schema), name, ops)?;
+        let table = quote_qualified(ENGINE, Some(&schema), name);
+        let mut transaction = conn
+            .start_transaction(TxOpts::default())
+            .await
+            .map_err(map_error)?;
+        let outcome = async {
+            // Acquire the table's metadata lock before checking its primary key.
+            transaction
+                .query_drop(format!("SELECT * FROM {table} LIMIT 0"))
+                .await
+                .map_err(map_error)?;
+            let storage: Option<String> = transaction
+                .exec_first(
+                    "
+                SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
+                    (&schema, name),
+                )
+                .await
+                .map_err(map_error)?
+                .flatten();
+            if !storage.is_some_and(|engine| engine.eq_ignore_ascii_case("InnoDB")) {
+                return Err(AppError::Validation(
+                    "staged changes require a transactional InnoDB table".into(),
+                ));
+            }
+            let key = read_pk(&mut transaction, &schema, name).await?;
+            if key.is_empty() {
+                return Err(AppError::Validation(
+                    "staged changes require a table primary key".into(),
+                ));
+            }
+            validate_staged_keys(ops, &key)?;
+            for (i, statement) in statements.iter().enumerate() {
+                let result = transaction
+                    .exec_iter(&statement.sql, bind(&statement.params)?)
+                    .await
+                    .map_err(map_error)?;
+                let affected = result.affected_rows();
+                result.drop_result().await.map_err(map_error)?;
+                record_affected(&mut summary, i, delete_count, update_count, affected)?;
+            }
+            Ok::<_, AppError>(())
+        }
+        .await;
+        if let Err(err) = outcome {
+            transaction.rollback().await.map_err(map_error)?;
+            return Err(err);
+        }
+        transaction.commit().await.map_err(map_error)?;
+        summary.elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(summary)
+    }
+
+    async fn stream_table_export(
+        &self,
+        req: &TableExportRequest,
+        cancel: Arc<AtomicBool>,
+        on_progress: ExportProgressFn,
+    ) -> Result<ExportSummary, AppError> {
+        self.sessions.check_open()?;
+        let mut conn = open_conn(self.opts.clone()).await?;
+        let mut req = req.clone();
+        req.schema = Some(effective_schema(&mut conn, req.schema.as_deref()).await?);
+        let query = build_export_query(ENGINE, &req)?;
+        let connection_id = conn.id();
+        let params = bind(&query.params)?;
+        let mut stream = tokio::select! {
+            _ = wait_for_cancel(&cancel) => {
+                let _ = kill_query(&self.opts, connection_id).await;
+                return Err(AppError::QueryCancelled);
+            }
+            result = conn.exec_iter(query.sql, params) => result.map_err(map_error)?,
+        };
+        let columns = stream
+            .columns_ref()
+            .iter()
+            .map(|column| column.name_str().into_owned())
+            .collect();
+        let (send, writer) = export_writer(req, ENGINE, columns, cancel.clone(), on_progress);
+        loop {
+            let row = tokio::select! {
+                _ = wait_for_cancel(&cancel) => {
+                    let _ = kill_query(&self.opts, connection_id).await;
+                    break;
+                }
+                result = stream.next() => result,
+            };
+            let next = match row {
+                Ok(Some(row)) => row_cells(row),
+                Ok(None) => {
+                    let _ = send.send(None).await;
+                    break;
+                }
+                Err(err) => Err(map_error(err)),
+            };
+            let is_err = next.is_err();
+            if send.send(Some(next)).await.is_err() || is_err {
+                break;
+            }
+        }
+        drop(send);
+        finish_export(writer).await
+    }
+
+    async fn open_sql_session(&self, _session_id: String) -> Result<Arc<dyn SqlSession>, AppError> {
+        self.sessions.check_open()?;
+        let conn = open_conn(self.opts.clone()).await?;
+        let connection_id = conn.id();
+        let session = Arc::new(MysqlSession {
+            conn: Mutex::new(Some(conn)),
+            active: Mutex::default(),
+            in_transaction: AtomicBool::default(),
+            buffer: ResultBufferStore::new(),
+            opts: self.opts.clone(),
+            connection_id,
+        });
+        self.sessions.register(&session)?;
+        Ok(session)
+    }
+
+    async fn disconnect(&self) -> Result<(), AppError> {
+        for session in self.sessions.take()? {
+            let _ = session.close().await;
+        }
+        let result = self
+            .pool
+            .clone()
+            .disconnect()
+            .await
+            .map_err(connection_error);
+        if let Some(tunnel) = self.tunnel.lock().await.take() {
+            tunnel.close().await;
+        }
+        result
+    }
+}
+
+struct MysqlSession {
+    conn: Mutex<Option<Conn>>,
+    active: Mutex<Option<ActiveExecution>>,
+    in_transaction: AtomicBool,
+    buffer: ResultBufferStore,
+    opts: Opts,
+    connection_id: u32,
+}
+
+async fn kill_query(opts: &Opts, connection_id: u32) -> Result<(), AppError> {
+    let mut side = open_conn(opts.clone()).await?;
+    let result = side
+        .query_drop(format!("KILL QUERY {connection_id}"))
+        .await
+        .map_err(map_error);
+    let _ = side.disconnect().await;
+    result
+}
+
+async fn execute_one(conn: &mut Conn, sql: &str, limit: usize) -> Result<StatementData, Error> {
+    let mut stream = conn.query_iter(sql).await?;
+    let columns: Vec<_> = stream
+        .columns_ref()
+        .iter()
+        .map(|column| column.name_str().into_owned())
+        .collect();
+    let affected = columns.is_empty().then(|| stream.affected_rows());
+    let mut rows = Vec::new();
+    let mut truncated = false;
+    let mut decode_error = None;
+    while let Some(row) = stream.next().await? {
+        if rows.len() == limit {
+            truncated = true;
+        } else if decode_error.is_none() {
+            match row_cells(row) {
+                Ok(row) => rows.push(row),
+                Err(error) => {
+                    decode_error = Some(error);
+                }
+            }
+        }
+    }
+    stream.drop_result().await?;
+    if let Some(error) = decode_error {
+        return Err(Error::Other(Box::new(error)));
+    }
+    Ok(StatementData {
+        columns,
+        rows,
+        affected,
+        truncated,
+    })
+}
+
+#[async_trait]
+impl SqlSession for MysqlSession {
+    async fn execute_statements(
+        &self,
+        exec_id: &str,
+        statements: Vec<String>,
+        limit: usize,
+    ) -> Result<ExecutionBatchResult, AppError> {
+        let mut slot = self.conn.lock().await;
+        let conn = slot
+            .as_mut()
+            .ok_or_else(|| AppError::Connection("MySQL session is closed".into()))?;
+        self.buffer.clear();
+        let started = Instant::now();
+        let limit = clamp_sql_row_limit(limit);
+        let mut results = Vec::with_capacity(statements.len());
+        for sql in statements {
+            begin_execution(&self.active, exec_id).await;
+            let statement_started = Instant::now();
+            let mut result = execute_one(conn, &sql, limit).await;
+            if let Some(packet) = conn.last_ok_packet() {
+                self.in_transaction.store(
+                    packet
+                        .status_flags()
+                        .contains(StatusFlags::SERVER_STATUS_IN_TRANS),
+                    Ordering::Release,
+                );
+            } else if matches!(&result, Err(Error::Server(err)) if err.code == 1213) {
+                self.in_transaction.store(false, Ordering::Release);
+            }
+            if end_execution(&self.active).await && result.is_ok() {
+                result = Err(Error::Other(Box::new(AppError::QueryCancelled)));
+            }
+            let result = result.map_err(|err| match err {
+                Error::Other(err) => match err.downcast::<AppError>() {
+                    Ok(app_error) => *app_error,
+                    Err(err) => connection_error(Error::Other(err)),
+                },
+                err => map_error(err),
+            });
+            let failed = result.is_err();
+            results.push(statement_result(
+                &self.buffer,
+                sql,
+                limit,
+                statement_started,
+                result,
+            ));
+            if failed {
+                break;
+            }
+        }
+        Ok(batch_result(results, started, self.in_transaction()))
+    }
+
+    async fn cancel_execution(&self, exec_id: &str) -> Result<(), AppError> {
+        let mut guard = self.active.lock().await;
+        if let Some(active) = guard
+            .as_mut()
+            .filter(|active| active.id == exec_id && !active.cancelled)
+        {
+            kill_query(&self.opts, self.connection_id).await?;
+            active.cancelled = true;
+        }
+        Ok(())
+    }
+
+    fn in_transaction(&self) -> bool {
+        self.in_transaction.load(Ordering::Acquire)
+    }
+
+    async fn fetch_buffered_cell(
+        &self,
+        id: &str,
+        row: usize,
+        column: usize,
+    ) -> Result<CellValue, AppError> {
+        self.buffer.get_cell(id, row, column)
+    }
+
+    async fn export_buffered_result(
+        &self,
+        id: &str,
+        format: ExportFormat,
+        table: &str,
+        path: &Path,
+    ) -> Result<ExportSummary, AppError> {
+        self.buffer.export_result(ENGINE, id, format, table, path)
+    }
+
+    async fn close(&self) -> Result<(), AppError> {
+        let conn = self.conn.lock().await.take();
+        self.buffer.clear();
+        self.in_transaction.store(false, Ordering::Release);
+        if let Some(conn) = conn {
+            conn.disconnect().await.map_err(connection_error)?;
+        }
+        Ok(())
+    }
+}

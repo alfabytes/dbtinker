@@ -62,7 +62,7 @@ fn validate_dml_cell(label: &str, col: &str, val: &CellValue) -> Result<(), AppE
     }
 }
 
-fn validate_pk(pk: &[(String, CellValue)]) -> Result<(), AppError> {
+pub(crate) fn validate_pk(pk: &[(String, CellValue)]) -> Result<(), AppError> {
     if pk.is_empty() {
         return Err(AppError::Validation(
             "primary key must not be empty for UPDATE or DELETE".into(),

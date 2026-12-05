@@ -1,0 +1,606 @@
+//! Run these tests against disposable databases; they create and drop `dt_*` objects.
+//! `cargo test --manifest-path src-tauri/Cargo.toml --test docker_drivers_integration -- --ignored`
+//!
+//! Expose PostgreSQL 16, MySQL 8.4, and MariaDB 11.4 on loopback. Export
+//! `DBTINKER_TEST_PG_PORT`, `DBTINKER_TEST_MYSQL_PORT`, `DBTINKER_TEST_MARIADB_PORT`,
+//! `DBTINKER_TEST_DB_NAME`, `DBTINKER_TEST_DB_USER` and `DBTINKER_TEST_DB_PASSWORD`.
+//! Give the user DDL and routine permissions in the disposable database.
+//! On MySQL/MariaDB with binary logging enabled, configure the fixture to permit
+//! deterministic functions by this user.
+//!
+//! TLS tests require `DBTINKER_TEST_TLS_CA` (a PEM bundle). Configure both PostgreSQL
+//! and MySQL with certificates covering `localhost` and their SSH target DNS names,
+//! with no IP SAN for `127.0.0.1`.
+//!
+//! For SSH tests expose an OpenSSH server on `DBTINKER_TEST_SSH_PORT` with password and
+//! encrypted private-key auth enabled. Export `DBTINKER_TEST_SSH_USER`,
+//! `DBTINKER_TEST_SSH_PASSWORD`, `DBTINKER_TEST_SSH_PRIVATE_KEY` (path),
+//! `DBTINKER_TEST_SSH_PASSPHRASE`, and `DBTINKER_TEST_SSH_KNOWN_HOSTS` (verified
+//! `[127.0.0.1]:port` entry).
+//! Set `DBTINKER_TEST_SSH_PG_TARGET` and `DBTINKER_TEST_SSH_MYSQL_TARGET` to their DNS
+//! names as seen by the bastion, reachable on ports 5432 and 3306 respectively.
+//! Add a test name before `-- --ignored` to run only the matching fixtures.
+use dbtinker_lib::{
+    drivers::{connect_profile, connect_profile_with_fingerprint, SqlSession},
+    error::AppError,
+    types::*,
+};
+use std::sync::{atomic::AtomicBool, Arc};
+fn env(name: &str) -> String {
+    std::env::var(format!("DBTINKER_TEST_{name}")).unwrap()
+}
+fn profile(engine: Engine, port: &str) -> ConnectionProfile {
+    ConnectionProfile {
+        id: "fixture".into(),
+        name: "fixture".into(),
+        engine,
+        host: Some("localhost".into()),
+        port: Some(env(port).parse().unwrap()),
+        database: Some(env("DB_NAME")),
+        username: Some(env("DB_USER")),
+        file_path: None,
+        ssl_mode: SslMode::Prefer,
+        ca_cert_path: None,
+        ssh: None,
+        env_tag: None,
+        read_only: false,
+        save_secret: false,
+    }
+}
+fn secrets() -> ResolvedSecrets {
+    ResolvedSecrets {
+        db_password: Some(env("DB_PASSWORD")),
+        ..Default::default()
+    }
+}
+async fn run(session: &Arc<dyn SqlSession>, sql: &str) -> StatementResult {
+    let r = session
+        .execute_statements("run", vec![sql.into()], 100)
+        .await
+        .unwrap()
+        .results
+        .remove(0);
+    assert!(r.error.is_none(), "{sql} {:?}", r.error);
+    r
+}
+
+async fn contract(engine: Engine, port: &str) {
+    let mut p = profile(engine, port);
+    let dir = tempfile::tempdir().unwrap();
+    let hosts = dir.path().join("hosts");
+    let db = connect_profile(&p, &secrets(), &hosts, HostKeyPolicy::Strict)
+        .await
+        .unwrap();
+    let s = db.open_sql_session("editor".into()).await.unwrap();
+    let pg = engine == Engine::Postgres;
+    let schema = if pg { "public".into() } else { env("DB_NAME") };
+    for sql in [
+        "DROP VIEW IF EXISTS dt_view",
+        "DROP TABLE IF EXISTS dt_decimal_pk",
+        "DROP TABLE IF EXISTS dt_binary_pk",
+        "DROP TABLE IF EXISTS dt_rows",
+        "DROP TABLE IF EXISTS dt_parent",
+        "DROP FUNCTION IF EXISTS dt_func",
+        "CREATE TABLE dt_parent (id INT PRIMARY KEY)",
+        "INSERT INTO dt_parent VALUES (1)",
+    ] {
+        run(&s, sql).await;
+    }
+    let (numeric, json, blob, bytes) = if pg {
+        ("NUMERIC", "JSONB", "BYTEA", "decode('00ff','hex')")
+    } else {
+        ("DECIMAL(65,10)", "JSON", "BLOB", "X'00ff'")
+    };
+    run(&s,&format!("CREATE TABLE dt_rows (id BIGINT PRIMARY KEY, pid INT REFERENCES dt_parent(id), amount {numeric}, doc {json}, payload {blob}, CONSTRAINT dt_fk FOREIGN KEY(pid) REFERENCES dt_parent(id), CONSTRAINT dt_nonnegative CHECK (amount >= 0))")).await;
+    run(&s, "CREATE INDEX dt_amt ON dt_rows(amount)").await;
+    let decimal = "1234567890123456789012345678901234567890.1234567890";
+    run(
+        &s,
+        &format!("INSERT INTO dt_rows VALUES (9007199254740993,1,{decimal},'{{\"a\":1}}',{bytes})"),
+    )
+    .await;
+    run(&s, "CREATE VIEW dt_view AS SELECT * FROM dt_rows").await;
+    run(
+        &s,
+        if pg {
+            "CREATE FUNCTION dt_func() RETURNS int LANGUAGE sql AS 'SELECT 1'"
+        } else {
+            "CREATE FUNCTION dt_func() RETURNS INT DETERMINISTIC RETURN 1"
+        },
+    )
+    .await;
+    let tree = db.introspect_schema().await.unwrap();
+    let n = tree.schemas.iter().find(|n| n.name == schema).unwrap();
+    assert!(
+        n.tables.iter().any(|t| t.name == "dt_rows")
+            && n.views.iter().any(|t| t.name == "dt_view")
+            && n.functions.iter().any(|f| f.contains("dt_func"))
+    );
+    let st = db
+        .get_table_structure(Some(&schema), "dt_rows")
+        .await
+        .unwrap();
+    assert!(
+        st.columns[0].is_primary_key
+            && !st.foreign_keys.is_empty()
+            && st.indexes.iter().any(|i| i.name == "dt_amt")
+            && st.ddl.to_uppercase().contains("CREATE TABLE")
+            && st
+                .check_constraints
+                .iter()
+                .any(|check| check.name == "dt_nonnegative")
+    );
+    for (kind, name) in [
+        (ObjectKind::View, "dt_view"),
+        (ObjectKind::Function, "dt_func"),
+    ] {
+        assert!(db
+            .get_object_definition(kind, Some(&schema), name)
+            .await
+            .unwrap()
+            .definition_sql
+            .contains(name));
+    }
+    let req = TablePageRequest {
+        schema: Some(schema.clone()),
+        table: "dt_rows".into(),
+        filters: vec![],
+        raw_where: None,
+        sorts: vec![],
+        page: 1,
+        page_size: 10,
+    };
+    let page = db.fetch_table_page(&req).await.unwrap();
+    let row = &page.rows[0];
+    assert_eq!(row[0], CellValue::Int("9007199254740993".into()));
+    assert_eq!(row[2], CellValue::Decimal(decimal.into()));
+    assert!(
+        matches!(&row[3],CellValue::Json{value,..} | CellValue::Text{value,..} if value.contains("\"a\""))
+    );
+    assert_eq!(row[4], CellValue::binary_from_bytes(&[0, 255]));
+    let pk = page.row_keys[0].clone();
+    assert_eq!(pk, vec![("id".into(), row[0].clone())]);
+    assert_eq!(
+        db.fetch_table_cell_value(&TableCellFetchRequest {
+            schema: req.schema.clone(),
+            table: req.table.clone(),
+            column: "amount".into(),
+            pk: pk.clone()
+        })
+        .await
+        .unwrap(),
+        row[2]
+    );
+    let edit = StagedOp::Update {
+        pk: pk.clone(),
+        changes: vec![("pid".into(), CellValue::Int("1".into()))],
+    };
+    assert_eq!(
+        db.commit_staged_changes(Some(&schema), "dt_rows", &[edit])
+            .await
+            .unwrap()
+            .updated,
+        1
+    );
+    run(&s, "INSERT INTO dt_rows (id, pid) VALUES (42, 1)").await;
+    let other = db
+        .open_sql_session("concurrent-delete".into())
+        .await
+        .unwrap();
+    run(&other, "DELETE FROM dt_rows WHERE id = 42").await;
+    other.close().await.unwrap();
+    let missing = StagedOp::Delete {
+        pk: vec![("id".into(), CellValue::Int("42".into()))],
+    };
+    assert!(matches!(
+        db.commit_staged_changes(
+            Some(&schema),
+            "dt_rows",
+            &[StagedOp::Delete { pk }, missing]
+        )
+        .await,
+        Err(AppError::ConcurrentModification { .. })
+    ));
+    run(
+        &s,
+        "CREATE TABLE dt_decimal_pk (id DECIMAL(60,10) PRIMARY KEY, caption VARCHAR(32))",
+    )
+    .await;
+    let neighbor = "1234567890123456789012345678901234567890.1234567891";
+    run(
+        &s,
+        &format!("INSERT INTO dt_decimal_pk VALUES ({decimal}, 'first'), ({neighbor}, 'second')"),
+    )
+    .await;
+    let dec_key = vec![("id".into(), CellValue::Decimal(neighbor.into()))];
+    assert_eq!(
+        db.fetch_table_cell_value(&TableCellFetchRequest {
+            schema: Some(schema.clone()),
+            table: "dt_decimal_pk".into(),
+            column: "caption".into(),
+            pk: dec_key.clone(),
+        })
+        .await
+        .unwrap(),
+        CellValue::text_from_str("second")
+    );
+    assert_eq!(
+        db.commit_staged_changes(
+            Some(&schema),
+            "dt_decimal_pk",
+            &[StagedOp::Update {
+                pk: dec_key,
+                changes: vec![("caption".into(), CellValue::text_from_str("changed"))],
+            }]
+        )
+        .await
+        .unwrap()
+        .updated,
+        1
+    );
+    let (binary_type, binary_literal) = if pg {
+        ("BYTEA", "decode(repeat('ab', 128), 'hex')")
+    } else {
+        ("VARBINARY(128)", "UNHEX(REPEAT('ab', 128))")
+    };
+    run(
+        &s,
+        &format!("CREATE TABLE dt_binary_pk (id {binary_type} PRIMARY KEY, label VARCHAR(32))"),
+    )
+    .await;
+    run(
+        &s,
+        &format!("INSERT INTO dt_binary_pk VALUES ({binary_literal}, 'wide-key')"),
+    )
+    .await;
+    let binary_page = db
+        .fetch_table_page(&TablePageRequest {
+            table: "dt_binary_pk".into(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    assert!(matches!(&binary_page.rows[0][0],
+        CellValue::Binary { byte_len: 128, preview_hex } if preview_hex.len() == 64));
+    assert!(matches!(&binary_page.row_keys[0][0].1,
+        CellValue::Binary { byte_len: 128, preview_hex } if preview_hex == &"ab".repeat(128)));
+    let value = db
+        .fetch_table_cell_value(&TableCellFetchRequest {
+            schema: Some(schema.clone()),
+            table: "dt_binary_pk".into(),
+            column: "label".into(),
+            pk: binary_page.row_keys[0].clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(value, CellValue::text_from_str("wide-key"));
+    let sql = "SELECT REPEAT('x', 20000) AS body UNION ALL SELECT 'two' UNION ALL SELECT 'three'";
+    let capped = s
+        .execute_statements("capped", vec![sql.into()], 1)
+        .await
+        .unwrap()
+        .results
+        .remove(0);
+    assert!(capped.truncated);
+    assert_eq!(capped.rows.len(), 1);
+    let id = capped.result_id.unwrap();
+    assert!(matches!(
+        &capped.rows[0][0],
+        CellValue::Text {
+            truncated: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        s.fetch_buffered_cell(&id, 0, 0).await.unwrap(),
+        CellValue::Text {
+            truncated: false,
+            byte_len: 20000,
+            ..
+        }
+    ));
+    run(&s, "BEGIN").await;
+    assert!(s.in_transaction());
+    run(&s, "SAVEPOINT before_delete").await;
+    run(&s, "DELETE FROM dt_rows").await;
+    run(
+        &s,
+        if pg {
+            "ROLLBACK /* the transaction is still open */ TO before_delete"
+        } else {
+            "ROLLBACK TO before_delete"
+        },
+    )
+    .await;
+    assert!(s.in_transaction());
+    let failed = s
+        .execute_statements("failure", vec!["SELECT * FROM dt_nonexistent".into()], 1)
+        .await
+        .unwrap();
+    assert!(failed.stopped_on_error);
+    assert!(s.in_transaction());
+    run(&s, "ROLLBACK").await;
+    assert!(!s.in_transaction());
+    for format in [
+        ExportFormat::Csv,
+        ExportFormat::Json,
+        ExportFormat::SqlInsert,
+    ] {
+        let dest = dir.path().join("rows");
+        let ex = TableExportRequest {
+            schema: req.schema.clone(),
+            table: req.table.clone(),
+            format,
+            scope: ExportScope::FullTable,
+            filters: vec![],
+            raw_where: None,
+            sorts: vec![],
+            page: 1,
+            page_size: 1,
+            dest_path: dest.to_string_lossy().into_owned(),
+        };
+        assert_eq!(
+            db.stream_table_export(&ex, Arc::new(AtomicBool::new(false)), Box::new(|_| {}))
+                .await
+                .unwrap()
+                .rows_exported,
+            1
+        );
+        assert!(std::fs::read_to_string(dest).unwrap().contains(decimal));
+    }
+    let dest = dir.path().join("cancelled-export");
+    std::fs::write(&dest, "previous export").unwrap();
+    let req = TableExportRequest {
+        schema: Some(schema.clone()),
+        table: "dt_parent".into(),
+        format: ExportFormat::Csv,
+        scope: ExportScope::Filtered,
+        filters: vec![],
+        raw_where: Some(if pg {
+            "pg_sleep(15) IS NULL".into()
+        } else {
+            "SLEEP(15) = 0".into()
+        }),
+        sorts: vec![],
+        page: 1,
+        page_size: 10,
+        dest_path: dest.to_string_lossy().into_owned(),
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_flag = cancel.clone();
+    let stop = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+    });
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        db.stream_table_export(&req, cancel, Box::new(|_| {})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, Err(AppError::QueryCancelled));
+    stop.await.unwrap();
+    assert_eq!(std::fs::read_to_string(dest).unwrap(), "previous export");
+
+    let slow = s.clone();
+    let job = tokio::spawn(async move {
+        slow.execute_statements(
+            "slow",
+            vec![if pg {
+                "SELECT pg_sleep(15)".into()
+            } else {
+                "SELECT SLEEP(15)".into()
+            }],
+            1,
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    s.cancel_execution("previous").await.unwrap();
+    assert!(!job.is_finished());
+    s.cancel_execution("slow").await.unwrap();
+    let batch = tokio::time::timeout(std::time::Duration::from_secs(4), job)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.results[0].error, Some(AppError::QueryCancelled));
+    run(&s, "SELECT 1").await;
+    run(&s, "BEGIN").await;
+    db.disconnect().await.unwrap();
+    assert!(!s.in_transaction());
+    assert!(matches!(
+        s.execute_statements("after-disconnect", vec!["SELECT 1".into()], 1)
+            .await,
+        Err(AppError::Connection(_))
+    ));
+    p.read_only = true;
+    let ro = connect_profile(&p, &secrets(), &hosts, HostKeyPolicy::Strict)
+        .await
+        .unwrap();
+    let s = ro.open_sql_session("ro".into()).await.unwrap();
+    let r = s
+        .execute_statements("ro", vec!["INSERT INTO dt_parent VALUES (2)".into()], 1)
+        .await
+        .unwrap();
+    assert!(r.stopped_on_error);
+    assert_eq!(r.results[0].error, Some(AppError::ReadOnlyBlocked));
+    s.close().await.unwrap();
+    ro.disconnect().await.unwrap();
+}
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn postgres_full_driver_contract() {
+    contract(Engine::Postgres, "PG_PORT").await
+}
+#[tokio::test]
+#[ignore = "requires disposable MySQL"]
+async fn mysql_full_driver_contract() {
+    contract(Engine::Mysql, "MYSQL_PORT").await
+}
+#[tokio::test]
+#[ignore = "requires disposable MariaDB"]
+async fn mariadb_full_driver_contract() {
+    contract(Engine::Mysql, "MARIADB_PORT").await
+}
+
+async fn verify_direct_tls(engine: Engine, port: &str) {
+    let mut profile = profile(engine, port);
+    profile.ca_cert_path = Some(env("TLS_CA"));
+    let dir = tempfile::tempdir().unwrap();
+    let hosts = dir.path().join("known_hosts");
+    profile.ssl_mode = SslMode::VerifyFull;
+    let db = connect_profile(&profile, &secrets(), &hosts, HostKeyPolicy::Strict)
+        .await
+        .unwrap();
+    let session = db.open_sql_session("verified-tls".into()).await.unwrap();
+    let sql = if engine == Engine::Postgres {
+        "SELECT ssl AS encrypted, version FROM pg_stat_ssl WHERE pid=pg_backend_pid()"
+    } else {
+        "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
+    };
+    let result = run(&session, sql).await;
+    if engine == Engine::Postgres {
+        assert_eq!(result.rows[0][0], CellValue::Bool(true));
+    }
+    assert!(matches!(&result.rows[0][1], CellValue::Text { value, .. } if !value.is_empty()));
+    session.close().await.unwrap();
+    db.disconnect().await.unwrap();
+
+    profile.host = Some("127.0.0.1".into());
+    assert!(matches!(
+        connect_profile(&profile, &secrets(), &hosts, HostKeyPolicy::Strict).await,
+        Err(AppError::Connection(_))
+    ));
+    profile.ssl_mode = SslMode::VerifyCa;
+    let db = connect_profile(&profile, &secrets(), &hosts, HostKeyPolicy::Strict)
+        .await
+        .unwrap();
+    db.disconnect().await.unwrap();
+    profile.ca_cert_path = Some(
+        dir.path()
+            .join("missing-ca.pem")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    assert!(matches!(
+        connect_profile(&profile, &secrets(), &hosts, HostKeyPolicy::Strict).await,
+        Err(AppError::Connection(_))
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL TLS fixture"]
+async fn postgres_verified_tls() {
+    verify_direct_tls(Engine::Postgres, "PG_PORT").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL TLS fixture"]
+async fn mysql_verified_tls() {
+    verify_direct_tls(Engine::Mysql, "MYSQL_PORT").await;
+}
+
+fn ssh_profile(
+    engine: Engine,
+    target: &str,
+    port: u16,
+    auth_method: SshAuthMethod,
+) -> ConnectionProfile {
+    let mut profile = profile(engine, "SSH_PORT");
+    profile.port = Some(port);
+    profile.host = Some(env(target));
+    profile.ssl_mode = SslMode::VerifyFull;
+    profile.ca_cert_path = Some(env("TLS_CA"));
+    profile.ssh = Some(SshConfig {
+        host: "127.0.0.1".into(),
+        port: env("SSH_PORT").parse().unwrap(),
+        username: env("SSH_USER"),
+        auth_method,
+        private_key_path: match auth_method {
+            SshAuthMethod::PrivateKey => Some(env("SSH_PRIVATE_KEY")),
+            SshAuthMethod::Password => None,
+        },
+    });
+    profile
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable OpenSSH bastion and PostgreSQL TLS fixture"]
+async fn postgres_verified_tls_over_ssh_with_private_key() {
+    let profile = ssh_profile(
+        Engine::Postgres,
+        "SSH_PG_TARGET",
+        5432,
+        SshAuthMethod::PrivateKey,
+    );
+    let mut secrets = secrets();
+    secrets.ssh_passphrase = Some(env("SSH_PASSPHRASE"));
+    let hosts = env("SSH_KNOWN_HOSTS");
+    let db = connect_profile(&profile, &secrets, hosts.as_ref(), HostKeyPolicy::Strict)
+        .await
+        .unwrap();
+    let session = db.open_sql_session("pg-over-ssh".into()).await.unwrap();
+    let result = run(
+        &session,
+        "SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()",
+    )
+    .await;
+    assert_eq!(result.rows[0][0], CellValue::Bool(true));
+    session.close().await.unwrap();
+    db.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable OpenSSH bastion and MySQL TLS fixture"]
+async fn mysql_verified_tls_over_ssh_with_password_and_pinned_consent() {
+    let profile = ssh_profile(
+        Engine::Mysql,
+        "SSH_MYSQL_TARGET",
+        3306,
+        SshAuthMethod::Password,
+    );
+    let mut secrets = secrets();
+    secrets.ssh_password = Some(env("SSH_PASSWORD"));
+    let dir = tempfile::tempdir().unwrap();
+    let hosts = dir.path().join("known_hosts");
+    let fingerprint = match connect_profile(&profile, &secrets, &hosts, HostKeyPolicy::Strict).await
+    {
+        Err(AppError::UnknownSshHostKey {
+            fingerprint_sha256, ..
+        }) => fingerprint_sha256,
+        Err(error) => panic!("expected an unknown SSH key, got {error}"),
+        Ok(_) => panic!("an unknown SSH key was accepted"),
+    };
+    assert!(fingerprint.starts_with("SHA256:"));
+    let rejected = connect_profile_with_fingerprint(
+        &profile,
+        &secrets,
+        &hosts,
+        HostKeyPolicy::TrustAndSave,
+        Some("SHA256:wrong"),
+    )
+    .await;
+    assert!(
+        matches!(rejected, Err(AppError::Connection(error)) if error.contains("changed since fingerprint approval"))
+    );
+    assert!(!hosts.exists());
+    let db = connect_profile_with_fingerprint(
+        &profile,
+        &secrets,
+        &hosts,
+        HostKeyPolicy::TrustAndSave,
+        Some(&fingerprint),
+    )
+    .await
+    .unwrap();
+    let session = db.open_sql_session("my-over-ssh".into()).await.unwrap();
+    let result = run(&session, "SHOW SESSION STATUS LIKE 'Ssl_cipher'").await;
+    assert!(matches!(&result.rows[0][1], CellValue::Text { value, .. } if !value.is_empty()));
+    session.close().await.unwrap();
+    db.disconnect().await.unwrap();
+    let db = connect_profile(&profile, &secrets, &hosts, HostKeyPolicy::Strict)
+        .await
+        .unwrap();
+    db.disconnect().await.unwrap();
+}

@@ -1,0 +1,959 @@
+mod cell;
+mod tls;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use futures_util::TryStreamExt;
+use tokio::sync::Mutex;
+use tokio_postgres::error::{ErrorPosition, SqlState};
+use tokio_postgres::types::ToSql;
+use tokio_postgres::{CancelToken, Client, Config, GenericClient, Row};
+use tokio_postgres_rustls::MakeRustlsConnect;
+
+use super::network::*;
+use super::{
+    clamp_sql_row_limit, truncate_cell_for_page, DatabaseDriver, ExportProgressFn,
+    ResultBufferStore, SqlSession,
+};
+use crate::error::AppError;
+use crate::export::build_export_query;
+use crate::sql::dml::build_staged_statements;
+use crate::sql::{
+    build_table_count, build_table_select, quote_ident, quote_qualified, validate_ident,
+};
+use crate::ssh::SshTunnel;
+use crate::types::*;
+use cell::{row_cell, row_cells, Param};
+
+const ENGINE: Engine = Engine::Postgres;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct Settings {
+    config: Config,
+    tls: MakeRustlsConnect,
+    read_only: bool,
+}
+
+impl Settings {
+    async fn open(&self) -> Result<Client, AppError> {
+        let (client, connection) =
+            tokio::time::timeout(CONNECT_TIMEOUT, self.config.connect(self.tls.clone()))
+                .await
+                .map_err(|_| AppError::Connection("PostgreSQL handshake timed out".into()))?
+                .map_err(connection_error)?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        if self.read_only {
+            client
+                .batch_execute("SET default_transaction_read_only = on")
+                .await
+                .map_err(connection_error)?;
+        }
+        Ok(client)
+    }
+}
+
+pub struct PostgresDriver {
+    settings: Settings,
+    browse: Mutex<Option<Client>>,
+    sessions: Sessions<PostgresSession>,
+    tunnel: Mutex<Option<SshTunnel>>,
+}
+
+impl PostgresDriver {
+    pub async fn connect(
+        profile: &ConnectionProfile,
+        db_password: Option<&str>,
+        tunnel: Option<SshTunnel>,
+    ) -> Result<Self, AppError> {
+        let (host, port) = endpoint(profile)?;
+        let mut config = Config::new();
+        config
+            .host(host)
+            .port(tunnel.as_ref().map_or(port, SshTunnel::local_port));
+        if tunnel.is_some() {
+            config.hostaddr(std::net::Ipv4Addr::LOCALHOST.into());
+        }
+        if let Some(user) = &profile.username {
+            config.user(user);
+        }
+        if let Some(database) = &profile.database {
+            config.dbname(database);
+        }
+        if let Some(password) = db_password {
+            config.password(password);
+        }
+        config
+            .connect_timeout(CONNECT_TIMEOUT)
+            .ssl_mode(match profile.ssl_mode {
+                SslMode::Disable => tokio_postgres::config::SslMode::Disable,
+                SslMode::Prefer => tokio_postgres::config::SslMode::Prefer,
+                _ => tokio_postgres::config::SslMode::Require,
+            });
+        let settings = Settings {
+            config,
+            tls: tls::connector(profile)?,
+            read_only: profile.read_only,
+        };
+        let client = settings.open().await?;
+        Ok(Self {
+            settings,
+            browse: Mutex::new(Some(client)),
+            sessions: Sessions::default(),
+            tunnel: Mutex::new(tunnel),
+        })
+    }
+
+    async fn browsing(&self) -> Result<tokio::sync::MappedMutexGuard<'_, Client>, AppError> {
+        tokio::sync::MutexGuard::try_map(self.browse.lock().await, Option::as_mut)
+            .map_err(|_| AppError::Connection("PostgreSQL connection is closed".into()))
+    }
+}
+
+fn connection_error(error: tokio_postgres::Error) -> AppError {
+    let mut message = format!("PostgreSQL: {error}");
+    let mut cause = std::error::Error::source(&error);
+    while let Some(error) = cause {
+        message.push_str(&format!(": {error}"));
+        cause = error.source();
+    }
+    AppError::Connection(message)
+}
+
+fn map_error(error: tokio_postgres::Error) -> AppError {
+    match error.code() {
+        Some(&SqlState::QUERY_CANCELED) => AppError::QueryCancelled,
+        Some(&SqlState::READ_ONLY_SQL_TRANSACTION) => AppError::ReadOnlyBlocked,
+        _ if error.is_closed() => connection_error(error),
+        _ => sql_error(
+            error
+                .as_db_error()
+                .map(|err| err.message().to_owned())
+                .unwrap_or_else(|| error.to_string()),
+        ),
+    }
+}
+
+fn statement_error(error: tokio_postgres::Error, statement: &str) -> AppError {
+    let position = match error.as_db_error().and_then(|err| err.position()) {
+        Some(ErrorPosition::Original(position)) => Some(*position),
+        _ => None,
+    };
+    match (map_error(error), position) {
+        (AppError::Sql { message, .. }, Some(position)) => {
+            let (mut line, mut column) = (1, 1);
+            for ch in statement.chars().take(position.saturating_sub(1) as usize) {
+                if ch == '\n' {
+                    line += 1;
+                    column = 1;
+                } else {
+                    column += 1;
+                }
+            }
+            AppError::Sql {
+                message,
+                line: Some(line),
+                column: Some(column),
+            }
+        }
+        (error, _) => error,
+    }
+}
+
+fn bind(params: &[CellValue]) -> Vec<Param<'_>> {
+    params.iter().map(Param).collect()
+}
+
+async fn effective_schema(client: &Client, schema: Option<&str>) -> Result<String, AppError> {
+    if let Some(schema) = schema.filter(|schema| !schema.is_empty()) {
+        return Ok(schema.to_owned());
+    }
+    client
+        .query_one("SELECT current_schema()::text", &[])
+        .await
+        .map_err(map_error)?
+        .try_get::<_, Option<String>>(0)
+        .map_err(map_error)?
+        .ok_or_else(|| AppError::Validation("PostgreSQL search_path has no current schema".into()))
+}
+
+fn kind_of(relkind: &str) -> ObjectKind {
+    if matches!(relkind, "v" | "m") {
+        ObjectKind::View
+    } else {
+        ObjectKind::Table
+    }
+}
+
+async fn read_indexes(
+    client: &impl GenericClient,
+    oid: u32,
+) -> Result<(Vec<IndexInfo>, Vec<String>), AppError> {
+    const SQL: &str = "
+        SELECT c.relname, i.indisunique, i.indisprimary, am.amname,
+               ARRAY(SELECT coalesce(a.attname, pg_get_indexdef(i.indexrelid, k.n::int, true))
+                     FROM unnest(i.indkey) WITH ORDINALITY k(attnum, n)
+                     LEFT JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum
+                     WHERE k.n <= i.indnkeyatts ORDER BY k.n),
+               CASE WHEN con.oid IS NULL THEN pg_get_indexdef(i.indexrelid) END
+        FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+        JOIN pg_am am ON am.oid=c.relam
+        LEFT JOIN pg_constraint con ON con.conindid=i.indexrelid
+             AND con.conrelid=i.indrelid AND con.contype IN ('p','u','x')
+        WHERE i.indrelid=$1 ORDER BY i.indisprimary DESC, c.relname";
+    let mut indexes = Vec::new();
+    let mut ddl = Vec::new();
+    for row in client.query(SQL, &[&oid]).await.map_err(map_error)? {
+        indexes.push(IndexInfo {
+            name: row.get(0),
+            unique: row.get(1),
+            primary: row.get(2),
+            index_type: Some(row.get(3)),
+            columns: row.get(4),
+        });
+        if let Some(sql) = row.get(5) {
+            ddl.push(sql);
+        }
+    }
+    Ok((indexes, ddl))
+}
+
+async fn read_structure(
+    client: &Client,
+    schema: &str,
+    name: &str,
+) -> Result<TableStructure, AppError> {
+    let rel = client
+        .query_opt(
+            "
+        SELECT c.oid, c.relkind::text, c.relpersistence::text, pg_get_partkeydef(c.oid)
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind IN ('r','p','v','m','f')",
+            &[&schema, &name],
+        )
+        .await
+        .map_err(map_error)?
+        .ok_or_else(|| {
+            AppError::Validation(format!("PostgreSQL object '{schema}.{name}' was not found"))
+        })?;
+    let oid: u32 = rel.get(0);
+    let relkind: &str = rel.get(1);
+    let kind = kind_of(relkind);
+    let (indexes, index_ddl) = read_indexes(client, oid).await?;
+    let pk = primary_key(&indexes);
+    let mut foreign_keys = Vec::new();
+    let mut checks = Vec::new();
+    let mut constraints = Vec::new();
+    for row in client.query("
+        SELECT con.conname, con.contype::text, pg_get_constraintdef(con.oid, true),
+             ARRAY(SELECT a.attname FROM unnest(con.conkey) WITH ORDINALITY k(attnum,n)
+                   JOIN pg_attribute a ON a.attrelid=con.conrelid AND a.attnum=k.attnum ORDER BY k.n),
+             n.nspname, target.relname,
+             ARRAY(SELECT a.attname FROM unnest(con.confkey) WITH ORDINALITY k(attnum,n)
+                   JOIN pg_attribute a ON a.attrelid=con.confrelid AND a.attnum=k.attnum ORDER BY k.n),
+             con.confdeltype::text, con.confupdtype::text, pg_get_expr(con.conbin, con.conrelid)
+        FROM pg_constraint con LEFT JOIN pg_class target ON con.confrelid=target.oid
+        LEFT JOIN pg_namespace n ON n.oid=target.relnamespace
+        WHERE con.conrelid=$1 AND con.contype IN ('p','u','f','c','x')
+        ORDER BY con.conname",
+        &[&oid]).await.map_err(map_error)? {
+        let name: String = row.get(0);
+        let definition: String = row.get(2);
+        constraints.push(format!("CONSTRAINT {} {definition}", quote_ident(ENGINE, &name)));
+        match row.get::<_, &str>(1) {
+            "f" => foreign_keys.push(ForeignKeyInfo {
+                name, columns: row.get(3), referenced_schema: row.get(4), referenced_table: row.get(5),
+                referenced_columns: row.get(6), on_delete: fk_action(row.get(7)), on_update: fk_action(row.get(8)),
+            }),
+            "c" => checks.push(CheckConstraintInfo { name, expression: row.get(9) }),
+            _ => {}
+        }
+    }
+    let mut columns = Vec::new();
+    let mut definitions = Vec::new();
+    for row in client.query("
+        SELECT a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
+             pg_get_expr(d.adbin, d.adrelid), col_description(a.attrelid, a.attnum),
+             a.attidentity::text, a.attgenerated::text,
+             CASE WHEN a.attcollation<>t.typcollation THEN quote_ident(n.nspname)||'.'||quote_ident(coll.collname) END
+        FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
+        LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+        LEFT JOIN pg_collation coll ON coll.oid=a.attcollation
+        LEFT JOIN pg_namespace n ON n.oid=coll.collnamespace
+        WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",
+        &[&oid]).await.map_err(map_error)? {
+        let name: String = row.get(0);
+        let data_type: String = row.get(1);
+        let nullable: bool = row.get(2);
+        let default_expr: Option<String> = row.get(3);
+        let mut definition = format!("{} {data_type}", quote_ident(ENGINE, &name));
+        if let Some(collation) = row.get::<_, Option<&str>>(7) {
+            definition.push_str(&format!(" COLLATE {collation}"));
+        }
+        if !nullable { definition.push_str(" NOT NULL"); }
+        let identity: &str = row.get(5);
+        let generated: &str = row.get(6);
+        if !identity.is_empty() {
+            let when = if identity == "a" { "ALWAYS" } else { "BY DEFAULT" };
+            definition.push_str(&format!(" GENERATED {when} AS IDENTITY"));
+        } else if let Some(expr) = &default_expr {
+            match generated {
+                "s" => definition.push_str(&format!(" GENERATED ALWAYS AS ({expr}) STORED")),
+                "v" => definition.push_str(&format!(" GENERATED ALWAYS AS ({expr}) VIRTUAL")),
+                _ => definition.push_str(&format!(" DEFAULT {expr}")),
+            }
+        }
+        definitions.push(definition);
+        columns.push(ColumnInfo {
+            is_primary_key: pk.contains(&name),
+            is_foreign_key: foreign_keys.iter().any(|fk| fk.columns.contains(&name)),
+            name, data_type, nullable, default_expr, comment: row.get(4),
+        });
+    }
+    definitions.extend(constraints);
+    let qualified = quote_qualified(ENGINE, Some(schema), name);
+    let ddl = if kind == ObjectKind::View {
+        let view: String = client
+            .query_one("SELECT pg_get_viewdef($1::oid, true)", &[&oid])
+            .await
+            .map_err(map_error)?
+            .get(0);
+        let keyword = if relkind == "m" {
+            "MATERIALIZED VIEW"
+        } else {
+            "VIEW"
+        };
+        format!("CREATE {keyword} {qualified} AS\n{view}")
+    } else {
+        let table = match rel.get::<_, &str>(2) {
+            "u" => "UNLOGGED TABLE",
+            "t" => "TEMPORARY TABLE",
+            _ => "TABLE",
+        };
+        let partition = rel
+            .get::<_, Option<&str>>(3)
+            .map(|expr| format!(" PARTITION BY {expr}"))
+            .unwrap_or_default();
+        let mut sql = format!(
+            "CREATE {table} {qualified} (\n    {}\n){partition};",
+            definitions.join(",\n    ")
+        );
+        for index in index_ddl {
+            sql.push_str(&format!("\n{index};"));
+        }
+        sql
+    };
+    Ok(TableStructure {
+        schema: Some(schema.into()),
+        name: name.into(),
+        kind,
+        columns,
+        indexes,
+        foreign_keys,
+        check_constraints: checks,
+        ddl,
+    })
+}
+
+fn fk_action(code: &str) -> Option<String> {
+    Some(
+        match code {
+            "a" => "NO ACTION",
+            "r" => "RESTRICT",
+            "c" => "CASCADE",
+            "n" => "SET NULL",
+            "d" => "SET DEFAULT",
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
+async fn relation_pk(
+    client: &impl GenericClient,
+    schema: &str,
+    name: &str,
+) -> Result<Vec<String>, AppError> {
+    let row = client
+        .query_opt(
+            "
+        SELECT ARRAY(SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY k(attnum,n)
+                     JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum
+                     WHERE k.n <= i.indnkeyatts ORDER BY k.n)
+        FROM pg_class c JOIN pg_namespace ns ON ns.oid=c.relnamespace
+        LEFT JOIN pg_index i ON i.indrelid=c.oid AND i.indisprimary
+        WHERE ns.nspname=$1 AND c.relname=$2 AND c.relkind IN ('r','p','f')",
+            &[&schema, &name],
+        )
+        .await
+        .map_err(map_error)?;
+    Ok(row.map(|row| row.get(0)).unwrap_or_default())
+}
+
+async fn browse_rows(
+    client: &Client,
+    sql: &str,
+    cells: &[CellValue],
+) -> Result<Vec<Row>, AppError> {
+    let params = bind(cells);
+    let params: Vec<&(dyn ToSql + Sync)> = params.iter().map(|value| value as _).collect();
+    client.query(sql, &params).await.map_err(map_error)
+}
+
+#[async_trait]
+impl DatabaseDriver for PostgresDriver {
+    fn engine(&self) -> Engine {
+        ENGINE
+    }
+
+    fn is_read_only(&self) -> bool {
+        self.settings.read_only
+    }
+
+    async fn introspect_schema(&self) -> Result<SchemaTree, AppError> {
+        let client = self.browsing().await?;
+        let mut schemas = BTreeMap::new();
+        for row in client
+            .query(
+                "
+            SELECT nspname FROM pg_namespace
+            WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
+            AND has_schema_privilege(oid, 'USAGE') ORDER BY nspname",
+                &[],
+            )
+            .await
+            .map_err(map_error)?
+        {
+            let name: String = row.get(0);
+            schemas.insert(name.clone(), new_schema(name));
+        }
+        for row in client.query("
+            SELECT n.nspname, c.relname, c.relkind::text, c.reltuples::float8,
+                   ARRAY(SELECT a.attname FROM pg_attribute a
+                         WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum),
+                   ARRAY(SELECT a.attname FROM pg_index i, unnest(i.indkey) WITH ORDINALITY k(attnum,n)
+                         JOIN pg_attribute a ON a.attnum=k.attnum
+                         WHERE i.indrelid=c.oid AND a.attrelid=c.oid AND i.indisprimary
+                               AND k.n <= i.indnkeyatts ORDER BY k.n)
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE c.relkind IN ('r','p','v','m','f') AND n.nspname NOT LIKE 'pg_%'
+                  AND n.nspname <> 'information_schema' ORDER BY n.nspname,c.relname", &[]).await.map_err(map_error)? {
+            let schema: String = row.get(0);
+            let Some(node) = schemas.get_mut(&schema) else { continue };
+            let kind = kind_of(row.get(2));
+            let estimate: f64 = row.get(3);
+            let table = TableSummary {
+                schema: Some(schema), name: row.get(1), kind, columns: row.get(4), primary_key: row.get(5),
+                estimated_rows: (estimate >= 0.0 && kind == ObjectKind::Table).then_some(estimate as u64),
+            };
+            if kind == ObjectKind::View { node.views.push(table); } else { node.tables.push(table); }
+        }
+        for row in client
+            .query(
+                "
+            SELECT ns.nspname, p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+            FROM pg_proc p JOIN pg_namespace ns ON ns.oid=p.pronamespace
+            WHERE p.prokind IN ('f','p','w') AND ns.nspname NOT LIKE 'pg_%'
+                  AND ns.nspname <> 'information_schema' ORDER BY 1,2",
+                &[],
+            )
+            .await
+            .map_err(map_error)?
+        {
+            if let Some(node) = schemas.get_mut(row.get::<_, &str>(0)) {
+                node.functions.push(row.get(1));
+            }
+        }
+        Ok(SchemaTree {
+            engine: ENGINE,
+            schemas: schemas.into_values().collect(),
+        })
+    }
+
+    async fn get_table_structure(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<TableStructure, AppError> {
+        let client = self.browsing().await?;
+        let schema = effective_schema(&client, schema).await?;
+        read_structure(&client, &schema, table).await
+    }
+
+    async fn get_object_definition(
+        &self,
+        kind: ObjectKind,
+        schema: Option<&str>,
+        name: &str,
+    ) -> Result<ObjectDefinition, AppError> {
+        let client = self.browsing().await?;
+        let schema = effective_schema(&client, schema).await?;
+        let (object_name, signature, definition_sql) = if kind == ObjectKind::Function {
+            let rows = client.query("
+                SELECT p.proname, p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
+                       pg_get_functiondef(p.oid)
+                FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname=$1 AND p.prokind IN ('f','p','w') AND
+                    (p.proname=$2 OR p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'=$2)
+                ORDER BY p.oid LIMIT 2", &[&schema, &name]).await.map_err(map_error)?;
+            let [row] = rows.as_slice() else {
+                return Err(AppError::Validation(format!(
+                    "function '{name}' was not found or is overloaded; use its full signature"
+                )));
+            };
+            (row.get(0), Some(row.get(1)), row.get(2))
+        } else {
+            let structure = read_structure(&client, &schema, name).await?;
+            if structure.kind != kind {
+                return Err(AppError::Validation(format!(
+                    "unexpected object kind for '{name}'"
+                )));
+            }
+            (structure.name, None, structure.ddl)
+        };
+        Ok(ObjectDefinition {
+            kind,
+            schema: Some(schema),
+            name: object_name,
+            signature,
+            definition_sql,
+        })
+    }
+
+    async fn fetch_table_page(&self, req: &TablePageRequest) -> Result<TablePage, AppError> {
+        let client = self.browsing().await?;
+        let schema = effective_schema(&client, req.schema.as_deref()).await?;
+        let mut req = req.clone();
+        req.schema = Some(schema.clone());
+        let structure = read_structure(&client, &schema, &req.table).await?;
+        let mut query = build_table_select(ENGINE, &req)?;
+        project_table_columns(ENGINE, &structure.columns, &mut query.sql);
+        let rows = browse_rows(&client, &query.sql, &query.params).await?;
+        let rows = rows.iter().map(row_cells).collect::<Result<Vec<_>, _>>()?;
+        let estimate: Option<f64> = client
+            .query_opt(
+                "
+            SELECT c.reltuples::float8 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname=$1 AND c.relname=$2",
+                &[&schema, &req.table],
+            )
+            .await
+            .map_err(map_error)?
+            .map(|row| row.get(0));
+        let estimate = large_table_estimate(
+            &req,
+            structure.kind,
+            estimate
+                .filter(|value| *value >= 0.0)
+                .map(|value| value as u64),
+            rows.len(),
+        );
+        let count = if let Some(estimate) = estimate {
+            estimate
+        } else {
+            let count = build_table_count(ENGINE, &req)?;
+            let rows = browse_rows(&client, &count.sql, &count.params).await?;
+            rows[0].get::<_, i64>(0) as u64
+        };
+        Ok(table_page(
+            &req,
+            structure,
+            rows,
+            count,
+            estimate.is_some(),
+            self.is_read_only(),
+        ))
+    }
+
+    async fn fetch_table_cell_value(
+        &self,
+        req: &TableCellFetchRequest,
+    ) -> Result<CellValue, AppError> {
+        let client = self.browsing().await?;
+        let schema = effective_schema(&client, req.schema.as_deref()).await?;
+        validate_ident("column", &req.column)?;
+        validate_row_key(&req.pk, &relation_pk(&*client, &schema, &req.table).await?)?;
+        let query = keyed_select(
+            ENGINE,
+            Some(&schema),
+            &req.table,
+            &quote_ident(ENGINE, &req.column),
+            &req.pk,
+        )?;
+        let rows = browse_rows(&client, &query.sql, &query.params).await?;
+        let row = rows
+            .first()
+            .ok_or_else(|| AppError::Validation("target row not found for primary key".into()))?;
+        row_cell(row, 0)
+    }
+
+    async fn peek_foreign_key(&self, req: &FkPeekRequest) -> Result<Option<RowRecord>, AppError> {
+        let client = self.browsing().await?;
+        let key = fk_key(req)?;
+        let query = keyed_select(
+            ENGINE,
+            req.referenced_schema.as_deref(),
+            &req.referenced_table,
+            "*",
+            &key,
+        )?;
+        let rows = browse_rows(&client, &query.sql, &query.params).await?;
+        rows.first()
+            .map(|row| {
+                Ok(RowRecord {
+                    columns: row
+                        .columns()
+                        .iter()
+                        .map(|column| column.name().to_owned())
+                        .collect(),
+                    values: row_cells(row)?.iter().map(truncate_cell_for_page).collect(),
+                })
+            })
+            .transpose()
+    }
+
+    async fn commit_staged_changes(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        ops: &[StagedOp],
+    ) -> Result<CommitSummary, AppError> {
+        if self.is_read_only() {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let started = Instant::now();
+        let mut summary = empty_commit();
+        if ops.is_empty() {
+            return Ok(summary);
+        }
+        let mut client = self.browsing().await?;
+        let schema = effective_schema(&client, schema).await?;
+        let table = quote_qualified(ENGINE, Some(&schema), name);
+        let (delete_count, update_count) = staged_key_counts(ops);
+        let statements = build_staged_statements(ENGINE, Some(&schema), name, ops)?;
+        let transaction = client.transaction().await.map_err(map_error)?;
+        // Keep the identity definition stable until all the keyed writes finish.
+        transaction
+            .batch_execute(&format!("LOCK TABLE {table} IN ROW EXCLUSIVE MODE"))
+            .await
+            .map_err(map_error)?;
+        let key = relation_pk(&transaction, &schema, name).await?;
+        if key.is_empty() {
+            return Err(AppError::Validation(
+                "staged changes require a table primary key".into(),
+            ));
+        }
+        validate_staged_keys(ops, &key)?;
+        let outcome = async {
+            for (i, statement) in statements.iter().enumerate() {
+                let params = bind(&statement.params);
+                let params: Vec<&(dyn ToSql + Sync)> =
+                    params.iter().map(|value| value as _).collect();
+                let affected = transaction
+                    .execute(&statement.sql, &params)
+                    .await
+                    .map_err(map_error)?;
+                record_affected(&mut summary, i, delete_count, update_count, affected)?;
+            }
+            Ok::<_, AppError>(())
+        }
+        .await;
+        if let Err(err) = outcome {
+            transaction.rollback().await.map_err(map_error)?;
+            return Err(err);
+        }
+        transaction.commit().await.map_err(map_error)?;
+        summary.elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(summary)
+    }
+
+    async fn stream_table_export(
+        &self,
+        req: &TableExportRequest,
+        cancel: Arc<AtomicBool>,
+        on_progress: ExportProgressFn,
+    ) -> Result<ExportSummary, AppError> {
+        drop(self.browsing().await?);
+        let client = self.settings.open().await?;
+        let mut req = req.clone();
+        req.schema = Some(effective_schema(&client, req.schema.as_deref()).await?);
+        let query = build_export_query(ENGINE, &req)?;
+        let cancel_token = client.cancel_token();
+        let cancel_query = || cancel_token.cancel_query(self.settings.tls.clone());
+        let statement = tokio::select! {
+            _ = wait_for_cancel(&cancel) => {
+                let _ = cancel_query().await;
+                return Err(AppError::QueryCancelled);
+            }
+            result = client.prepare(&query.sql) => result.map_err(map_error)?,
+        };
+        let params = bind(&query.params);
+        let stream = tokio::select! {
+            _ = wait_for_cancel(&cancel) => {
+                let _ = cancel_query().await;
+                return Err(AppError::QueryCancelled);
+            }
+            result = client.query_raw(&statement, params) => result.map_err(map_error)?,
+        };
+        let columns = statement
+            .columns()
+            .iter()
+            .map(|column| column.name().to_owned())
+            .collect();
+        let (send, writer) = export_writer(req, ENGINE, columns, cancel.clone(), on_progress);
+        tokio::pin!(stream);
+        loop {
+            let row = tokio::select! {
+                _ = wait_for_cancel(&cancel) => {
+                    let _ = cancel_query().await;
+                    break;
+                }
+                result = stream.try_next() => result,
+            };
+            let next = match row {
+                Ok(Some(row)) => row_cells(&row),
+                Ok(None) => {
+                    let _ = send.send(None).await;
+                    break;
+                }
+                Err(err) => Err(map_error(err)),
+            };
+            let is_err = next.is_err();
+            if send.send(Some(next)).await.is_err() || is_err {
+                break;
+            }
+        }
+        drop(send);
+        finish_export(writer).await
+    }
+
+    async fn open_sql_session(&self, _session_id: String) -> Result<Arc<dyn SqlSession>, AppError> {
+        let connected = self.browsing().await?;
+        let client = self.settings.open().await?;
+        let cancel = client.cancel_token();
+        let session = Arc::new(PostgresSession {
+            client: Mutex::new(Some(client)),
+            active: Mutex::default(),
+            in_transaction: AtomicBool::default(),
+            buffer: ResultBufferStore::new(),
+            cancel,
+            tls: self.settings.tls.clone(),
+        });
+        self.sessions.register(&session)?;
+        drop(connected);
+        Ok(session)
+    }
+
+    async fn disconnect(&self) -> Result<(), AppError> {
+        self.browse.lock().await.take();
+        for session in self.sessions.take()? {
+            let _ = session.close().await;
+        }
+        if let Some(tunnel) = self.tunnel.lock().await.take() {
+            tunnel.close().await;
+        }
+        Ok(())
+    }
+}
+
+struct PostgresSession {
+    client: Mutex<Option<Client>>,
+    active: Mutex<Option<ActiveExecution>>,
+    in_transaction: AtomicBool,
+    buffer: ResultBufferStore,
+    cancel: CancelToken,
+    tls: MakeRustlsConnect,
+}
+
+/// Recognizes successful transaction commands, including savepoints and transaction chaining.
+fn update_transaction(state: &AtomicBool, mut sql: &str) {
+    let mut words = Vec::new();
+    while words.len() < 6 {
+        sql = sql.trim_start();
+        if let Some(rest) = sql.strip_prefix("--") {
+            sql = rest.split_once('\n').map_or("", |(_, next)| next);
+        } else if let Some(rest) = sql.strip_prefix("/*") {
+            let mut depth = 1;
+            let mut remaining = rest.as_bytes();
+            while let [first, second, ..] = remaining {
+                match (*first, *second) {
+                    (b'/', b'*') => {
+                        depth += 1;
+                        remaining = &remaining[2..];
+                    }
+                    (b'*', b'/') => {
+                        remaining = &remaining[2..];
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => remaining = &remaining[1..],
+                }
+            }
+            if depth != 0 {
+                break;
+            }
+            sql = &rest[rest.len() - remaining.len()..];
+        } else {
+            let end = sql
+                .find(|ch: char| !ch.is_ascii_alphabetic())
+                .unwrap_or(sql.len());
+            if end == 0 {
+                break;
+            }
+            words.push(sql[..end].to_ascii_uppercase());
+            sql = &sql[end..];
+        }
+    }
+    let get = |idx: usize| words.get(idx).map(String::as_str).unwrap_or_default();
+    match get(0) {
+        "BEGIN" => state.store(true, Ordering::Release),
+        "START" if get(1) == "TRANSACTION" => state.store(true, Ordering::Release),
+        "COMMIT" | "END" | "ABORT" | "ROLLBACK" => {
+            if get(1) == "PREPARED" || get(1) == "TO" || get(2) == "TO" {
+                return;
+            }
+            let chain = words
+                .windows(2)
+                .any(|pair| pair[0] == "AND" && pair[1] == "CHAIN");
+            state.store(chain, Ordering::Release);
+        }
+        "PREPARE" if get(1) == "TRANSACTION" => state.store(false, Ordering::Release),
+        _ => {}
+    }
+}
+
+async fn execute_one(client: &Client, sql: &str, limit: usize) -> Result<StatementData, AppError> {
+    let statement = client
+        .prepare(sql)
+        .await
+        .map_err(|err| statement_error(err, sql))?;
+    let columns: Vec<_> = statement
+        .columns()
+        .iter()
+        .map(|column| column.name().to_owned())
+        .collect();
+    let stream = client
+        .query_raw(&statement, std::iter::empty::<&str>())
+        .await
+        .map_err(|err| statement_error(err, sql))?;
+    tokio::pin!(stream);
+    let mut rows = Vec::new();
+    let mut truncated = false;
+    while let Some(row) = stream
+        .try_next()
+        .await
+        .map_err(|err| statement_error(err, sql))?
+    {
+        if rows.len() < limit {
+            rows.push(row_cells(&row)?);
+        } else {
+            truncated = true;
+        }
+    }
+    let affected = if columns.is_empty() {
+        stream.rows_affected()
+    } else {
+        None
+    };
+    Ok(StatementData {
+        columns,
+        rows,
+        affected,
+        truncated,
+    })
+}
+
+#[async_trait]
+impl SqlSession for PostgresSession {
+    async fn execute_statements(
+        &self,
+        exec_id: &str,
+        statements: Vec<String>,
+        limit: usize,
+    ) -> Result<ExecutionBatchResult, AppError> {
+        let guard = self.client.lock().await;
+        let client = guard
+            .as_ref()
+            .ok_or_else(|| AppError::Connection("PostgreSQL session is closed".into()))?;
+        self.buffer.clear();
+        let started = Instant::now();
+        let limit = clamp_sql_row_limit(limit);
+        let mut results = Vec::with_capacity(statements.len());
+        for sql in statements {
+            begin_execution(&self.active, exec_id).await;
+            let statement_started = Instant::now();
+            let mut result = execute_one(client, &sql, limit).await;
+            if result.is_ok() {
+                update_transaction(&self.in_transaction, &sql);
+            }
+            if end_execution(&self.active).await && result.is_ok() {
+                result = Err(AppError::QueryCancelled);
+            }
+            let failed = result.is_err();
+            results.push(statement_result(
+                &self.buffer,
+                sql,
+                limit,
+                statement_started,
+                result,
+            ));
+            if failed {
+                break;
+            }
+        }
+        Ok(batch_result(results, started, self.in_transaction()))
+    }
+
+    async fn cancel_execution(&self, exec_id: &str) -> Result<(), AppError> {
+        let mut guard = self.active.lock().await;
+        if let Some(active) = guard
+            .as_mut()
+            .filter(|active| active.id == exec_id && !active.cancelled)
+        {
+            self.cancel
+                .cancel_query(self.tls.clone())
+                .await
+                .map_err(connection_error)?;
+            active.cancelled = true;
+        }
+        Ok(())
+    }
+
+    fn in_transaction(&self) -> bool {
+        self.in_transaction.load(Ordering::Acquire)
+    }
+
+    async fn fetch_buffered_cell(
+        &self,
+        id: &str,
+        row: usize,
+        column: usize,
+    ) -> Result<CellValue, AppError> {
+        self.buffer.get_cell(id, row, column)
+    }
+
+    async fn export_buffered_result(
+        &self,
+        id: &str,
+        format: ExportFormat,
+        table: &str,
+        path: &Path,
+    ) -> Result<ExportSummary, AppError> {
+        self.buffer.export_result(ENGINE, id, format, table, path)
+    }
+
+    async fn close(&self) -> Result<(), AppError> {
+        self.client.lock().await.take();
+        self.buffer.clear();
+        self.in_transaction.store(false, Ordering::Release);
+        Ok(())
+    }
+}

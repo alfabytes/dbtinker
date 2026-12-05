@@ -1,3 +1,6 @@
+pub mod mysql;
+mod network;
+pub mod postgres;
 pub mod sqlite;
 
 use std::collections::HashMap;
@@ -15,6 +18,80 @@ use crate::types::{
     ExportSummary, FkPeekRequest, ObjectDefinition, ObjectKind, RowRecord, SchemaTree, StagedOp,
     TableCellFetchRequest, TableExportRequest, TablePage, TablePageRequest, TableStructure,
 };
+
+/// Opens and tests the configured database and its optional single-hop tunnel.
+pub async fn connect_profile(
+    profile: &crate::types::ConnectionProfile,
+    secrets: &crate::types::ResolvedSecrets,
+    known_hosts_path: &Path,
+    trust_policy: crate::types::HostKeyPolicy,
+) -> Result<Arc<dyn DatabaseDriver>, AppError> {
+    connect_profile_with_fingerprint(profile, secrets, known_hosts_path, trust_policy, None).await
+}
+
+/// Opens a profile and binds an interactive SSH trust retry to the approved host key.
+pub async fn connect_profile_with_fingerprint(
+    profile: &crate::types::ConnectionProfile,
+    secrets: &crate::types::ResolvedSecrets,
+    known_hosts_path: &Path,
+    trust_policy: crate::types::HostKeyPolicy,
+    expected_fingerprint: Option<&str>,
+) -> Result<Arc<dyn DatabaseDriver>, AppError> {
+    use crate::ssh::SshTunnel;
+    use crate::types::{SecretKind, SshAuthMethod};
+
+    if profile.engine == Engine::Sqlite {
+        let path = profile
+            .file_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| AppError::Validation("SQLite file path is required".into()))?;
+        return Ok(Arc::new(sqlite::SqliteDriver::connect(
+            Path::new(path),
+            profile.read_only,
+        )?));
+    }
+
+    let (host, port) = network::endpoint(profile)?;
+    let tunnel = if let Some(config) = &profile.ssh {
+        let secret =
+            match config.auth_method {
+                SshAuthMethod::Password => {
+                    Some(secrets.ssh_password.as_deref().ok_or_else(|| {
+                        AppError::SecretRequired {
+                            profile_id: profile.id.clone(),
+                            missing: vec![SecretKind::SshPassword],
+                        }
+                    })?)
+                }
+                SshAuthMethod::PrivateKey => secrets.ssh_passphrase.as_deref(),
+            };
+        Some(
+            SshTunnel::start_with_fingerprint(
+                config,
+                secret,
+                host,
+                port,
+                known_hosts_path,
+                trust_policy,
+                expected_fingerprint,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let pwd = secrets.db_password.as_deref();
+    match profile.engine {
+        Engine::Postgres => Ok(Arc::new(
+            postgres::PostgresDriver::connect(profile, pwd, tunnel).await?,
+        )),
+        Engine::Mysql => Ok(Arc::new(
+            mysql::MysqlDriver::connect(profile, pwd, tunnel).await?,
+        )),
+        Engine::Sqlite => unreachable!(),
+    }
+}
 
 /// Default ad-hoc SQL result row cap when `0` is passed.
 pub const DEFAULT_SQL_ROW_LIMIT: usize = 1_000;
