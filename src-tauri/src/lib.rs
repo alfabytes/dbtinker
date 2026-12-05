@@ -179,6 +179,7 @@ pub fn run() {
             export::export_table,
             export::export_sql_result,
             export::cancel_export,
+            workspace::get_sql_activity,
             workspace::load_workspace,
             workspace::save_workspace,
             workspace::confirm_app_close,

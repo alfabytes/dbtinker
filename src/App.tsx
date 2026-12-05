@@ -1,0 +1,683 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ipc,
+  type AppCloseRequest,
+  type AppError,
+  type ConnectionProfile,
+  type HostKeyPolicy,
+  type ResolvedSecrets,
+  type SavedQuery,
+  type SecretKind,
+} from "./lib/ipc";
+import { resolveTheme, watchTheme } from "./lib/themes";
+import { useConnectionsStore } from "./state/connections";
+import { useWorkspaceStore } from "./state/workspace";
+import { useStagedEditsStore } from "./state/staged-edits";
+import { ConnectionBar } from "./components/ConnectionBar/ConnectionBar";
+import {
+  ConnectionModal,
+  type ConnectionIntent,
+} from "./components/ConnectionModal/ConnectionModal";
+import { PromptSecretModal } from "./components/ConnectionModal/PromptSecretModal";
+import { SshHostKeyModal } from "./components/ConnectionModal/SshHostKeyModal";
+import { Modal } from "./components/ConnectionModal/Modal";
+import {
+  SchemaSidebar,
+  openSavedQuery,
+  openSchemaObject,
+} from "./components/SchemaSidebar/SchemaSidebar";
+import {
+  SplitWorkspace,
+  type WorkspaceSlots,
+} from "./components/SplitWorkspace/SplitWorkspace";
+import {
+  CommandPalette,
+  type PaletteItem,
+} from "./components/CommandPalette/CommandPalette";
+
+type Attempt = {
+  profile: ConnectionProfile;
+  secrets: ResolvedSecrets;
+  intent: ConnectionIntent;
+  policy?: HostKeyPolicy;
+  fingerprint?: string;
+  persisted: boolean;
+};
+type Prompt =
+  | { kind: "secret"; missing: SecretKind[] }
+  | {
+      kind: "host";
+      data: Extract<AppError, { kind: "unknownSshHostKey" }>["data"];
+    };
+function errorMessage(error: unknown): string {
+  if (error && typeof error === "object" && "kind" in error) {
+    const value = error as AppError;
+    if ("data" in value && typeof value.data === "string") return value.data;
+    if (value.kind === "sql") return value.data.message;
+    return value.kind === "keychainUnavailable"
+      ? "The OS keychain is unavailable."
+      : `Connection failed (${value.kind}).`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+const sessionIds = (request: AppCloseRequest) => [
+  ...new Set([
+    ...request.openTransactionSessionIds,
+    ...request.runningSqlSessionIds,
+  ]),
+];
+
+export default function App({ slots }: { slots?: WorkspaceSlots }) {
+  const connections = useConnectionsStore();
+  const workspace = useWorkspaceStore();
+  const [ready, setReady] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([]);
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [editor, setEditor] = useState<{ profile?: ConnectionProfile }>();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [modalMessage, setModalMessage] = useState("");
+  const [prompt, setPrompt] = useState<Prompt>();
+  const attempt = useRef<Attempt | null>(null);
+  const lifecycleBusy = useRef(false);
+  const active = connections.activeConnectionId
+    ? connections.openConnections[connections.activeConnectionId]
+    : undefined;
+  const report = useCallback(
+    (error: unknown) => setNotice(errorMessage(error)),
+    [],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      const results = await Promise.allSettled([
+        useConnectionsStore.getState().loadProfiles(),
+        useConnectionsStore.getState().checkKeychain(),
+        ipc.loadWorkspace(),
+        ipc.listSavedQueries(),
+      ]);
+      if (cancelled) return;
+      if (results[2].status === "fulfilled")
+        useWorkspaceStore.getState().restoreWorkspace(results[2].value);
+      if (results[3].status === "fulfilled") setSavedQueries(results[3].value);
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure?.status === "rejected") report(failure.reason);
+      setReady(true);
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [report]);
+  useEffect(() => watchTheme(workspace.theme), [workspace.theme]);
+  const toggleTheme = () =>
+    workspace.setTheme(
+      resolveTheme(workspace.theme) === "dark" ? "light" : "dark",
+    );
+  const toggleSidebar = () => {
+    const state = useWorkspaceStore.getState();
+    state.setSidebarOpen(!state.sidebarOpen);
+  };
+
+  function cancelAttempt() {
+    attempt.current = null;
+    setPrompt(undefined);
+    setBusy(false);
+  }
+  async function runAttempt(current: Attempt) {
+    if (attempt.current !== current) return;
+    setBusy(true);
+    setPrompt(undefined);
+    setModalMessage("");
+    setNotice("");
+    try {
+      if (current.intent === "test") {
+        await ipc.testConnection(
+          current.profile,
+          current.secrets,
+          current.policy,
+          current.fingerprint,
+        );
+        if (attempt.current !== current) return;
+        setModalMessage("Connection successful.");
+      } else {
+        if (!current.persisted) {
+          try {
+            current.profile = await useConnectionsStore
+              .getState()
+              .saveProfile(
+                current.profile,
+                current.profile.saveSecret ? current.secrets : undefined,
+              );
+          } catch (error) {
+            if ((error as AppError)?.kind !== "keychainUnavailable")
+              throw error;
+            useConnectionsStore.setState({ keychainAvailable: false });
+            current.profile = await useConnectionsStore
+              .getState()
+              .saveProfile({ ...current.profile, saveSecret: false });
+            setNotice(
+              "Keychain unavailable. Credentials are being used in memory only.",
+            );
+          }
+          current.persisted = true;
+        }
+        if (attempt.current !== current) return;
+        if (current.intent === "connect") {
+          const connection = await useConnectionsStore
+            .getState()
+            .connect(
+              current.profile.id,
+              current.secrets,
+              current.policy,
+              current.fingerprint,
+            );
+          if (attempt.current !== current) return;
+          for (const tab of Object.values(useWorkspaceStore.getState().tabs)) {
+            if (tab.profileId === current.profile.id)
+              useWorkspaceStore
+                .getState()
+                .updateTab(tab.id, {
+                  connectionId: connection.connectionId,
+                  disconnected: false,
+                });
+          }
+          void useConnectionsStore
+            .getState()
+            .refreshSchema(connection.connectionId)
+            .catch(report);
+        }
+        setEditor(undefined);
+        setManagerOpen(false);
+      }
+      if (attempt.current === current) {
+        attempt.current = null;
+        setBusy(false);
+      }
+    } catch (error) {
+      if (attempt.current !== current) return;
+      const value = error as AppError;
+      if (value?.kind === "secretRequired")
+        setPrompt({ kind: "secret", missing: value.data.missing });
+      else if (value?.kind === "unknownSshHostKey")
+        setPrompt({ kind: "host", data: value.data });
+      else {
+        attempt.current = null;
+        setBusy(false);
+        setModalMessage(errorMessage(error));
+        report(error);
+      }
+    }
+  }
+  function submit(
+    profile: ConnectionProfile,
+    secrets: ResolvedSecrets,
+    intent: ConnectionIntent,
+  ) {
+    const current: Attempt = { profile, secrets, intent, persisted: false };
+    attempt.current = current;
+    void runAttempt(current);
+  }
+  function reconnect(profileId: string) {
+    if (busy) return;
+    const profile = useConnectionsStore
+      .getState()
+      .profiles.find((profile) => profile.id === profileId);
+    if (!profile) {
+      setNotice(
+        "This tab’s connection profile is unavailable. Add a connection first.",
+      );
+      setManagerOpen(true);
+      return;
+    }
+    const current: Attempt = {
+      profile,
+      secrets: {},
+      intent: "connect",
+      persisted: true,
+    };
+    attempt.current = current;
+    void runAttempt(current);
+  }
+  function retrySecrets(secrets: ResolvedSecrets) {
+    const current = attempt.current;
+    if (current) {
+      current.secrets = { ...current.secrets, ...secrets };
+      void runAttempt(current);
+    }
+  }
+  function trust(policy: HostKeyPolicy) {
+    const current = attempt.current;
+    if (current && prompt?.kind === "host") {
+      current.policy = policy;
+      current.fingerprint = prompt.data.fingerprintSha256;
+      void runAttempt(current);
+    }
+  }
+
+  const closeTab = useCallback(
+    async (paneId: string, tabId: string) => {
+      if (lifecycleBusy.current) return;
+      lifecycleBusy.current = true;
+      try {
+        const tab = useWorkspaceStore.getState().tabs[tabId];
+        if (!tab) return;
+        const activity = await ipc.getSqlActivity();
+        const work = useWorkspaceStore
+          .getState()
+          .hasUnsavedWork(useStagedEditsStore.getState(), sessionIds(activity));
+        if (
+          (work.dirtyTabs.includes(tabId) || work.openTxTabs.includes(tabId)) &&
+          !window.confirm(
+            "Close this tab? Staged edits will be discarded and active SQL work will be stopped and rolled back.",
+          )
+        )
+          return;
+        if (tab.type === "sql")
+          await ipc.closeSqlSession(tab.sessionId ?? tab.id);
+        useStagedEditsStore.getState().clearTab(tabId);
+        useWorkspaceStore.getState().closeTab(paneId, tabId);
+        await useWorkspaceStore.getState().flushWorkspace();
+      } catch (error) {
+        report(error);
+      } finally {
+        lifecycleBusy.current = false;
+      }
+    },
+    [report],
+  );
+  const closeApp = useCallback(
+    async (activity: AppCloseRequest) => {
+      if (lifecycleBusy.current) return;
+      lifecycleBusy.current = true;
+      try {
+        const ids = sessionIds(activity);
+        const work = useWorkspaceStore
+          .getState()
+          .hasUnsavedWork(useStagedEditsStore.getState(), ids);
+        if (
+          (work.dirtyTabs.length || work.openTxTabs.length) &&
+          !window.confirm(
+            "Quit DBTinker? Staged edits will be discarded and active SQL work will be stopped and rolled back. SQL scratchpads are saved.",
+          )
+        )
+          return;
+        for (const tab of Object.values(useWorkspaceStore.getState().tabs)) {
+          if (tab.type === "sql")
+            await ipc.closeSqlSession(tab.sessionId ?? tab.id);
+        }
+        await useWorkspaceStore.getState().flushWorkspace();
+        await ipc.confirmAppClose(
+          ids,
+          useWorkspaceStore.getState().snapshotWorkspace(),
+        );
+      } catch (error) {
+        report(error);
+      } finally {
+        lifecycleBusy.current = false;
+      }
+    },
+    [report],
+  );
+  useEffect(() => {
+    if (!ready) return;
+    let disposed = false;
+    const cleanups: Array<() => void> = [];
+    const register = (promise: Promise<() => void>) => {
+      void promise
+        .then((unlisten) => {
+          if (disposed) unlisten();
+          else cleanups.push(unlisten);
+        })
+        .catch(report);
+    };
+    const closeActive = () => {
+      const state = useWorkspaceStore.getState();
+      if (state.activeTabId)
+        void closeTab(state.activePaneId, state.activeTabId);
+    };
+    register(
+      ipc.onAppCloseRequested((request) => {
+        void closeApp(request);
+      }),
+    );
+    register(ipc.onCloseTabRequested(closeActive));
+    function keydown(event: KeyboardEvent) {
+      if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        document.querySelector('[role="dialog"]')
+      )
+        return;
+      if (event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        toggleSidebar();
+      }
+      if (event.key.toLowerCase() === "w") {
+        event.preventDefault();
+        closeActive();
+      }
+    }
+    document.addEventListener("keydown", keydown);
+    return () => {
+      disposed = true;
+      cleanups.forEach((cleanup) => cleanup());
+      document.removeEventListener("keydown", keydown);
+    };
+  }, [ready, closeApp, closeTab, report]);
+
+  async function disconnect(connectionId: string) {
+    if (lifecycleBusy.current) return false;
+    lifecycleBusy.current = true;
+    try {
+      const tabs = Object.values(useWorkspaceStore.getState().tabs).filter(
+        (tab) => tab.connectionId === connectionId,
+      );
+      const work = useWorkspaceStore
+        .getState()
+        .hasUnsavedWork(
+          useStagedEditsStore.getState(),
+          sessionIds(await ipc.getSqlActivity()),
+        );
+      if (
+        tabs.some(
+          (tab) =>
+            work.dirtyTabs.includes(tab.id) || work.openTxTabs.includes(tab.id),
+        ) &&
+        !window.confirm(
+          "Disconnect? Staged edits will be discarded and active SQL work will be stopped and rolled back.",
+        )
+      )
+        return false;
+      for (const tab of tabs) {
+        if (tab.type === "sql")
+          await ipc.closeSqlSession(tab.sessionId ?? tab.id);
+      }
+      try {
+        await useConnectionsStore.getState().disconnect(connectionId);
+      } finally {
+        for (const tab of tabs) {
+          useStagedEditsStore.getState().clearTab(tab.id);
+          useWorkspaceStore
+            .getState()
+            .updateTab(tab.id, {
+              connectionId: undefined,
+              disconnected: true,
+              ...(tab.type === "sql"
+                ? { sessionId: undefined, inTransaction: false }
+                : {}),
+            });
+        }
+        await useWorkspaceStore.getState().flushWorkspace();
+      }
+      return true;
+    } catch (error) {
+      report(error);
+      return false;
+    } finally {
+      lifecycleBusy.current = false;
+    }
+  }
+  async function deleteProfile(profile: ConnectionProfile) {
+    if (!window.confirm(`Delete “${profile.name}”?`)) return;
+    const connected = Object.values(
+      useConnectionsStore.getState().openConnections,
+    ).find((connection) => connection.profileId === profile.id);
+    if (connected && !(await disconnect(connected.connectionId))) return;
+    try {
+      await useConnectionsStore.getState().deleteProfile(profile.id);
+    } catch (error) {
+      report(error);
+    }
+  }
+  function newQuery(paneId?: string) {
+    const state = useConnectionsStore.getState();
+    const connection = state.activeConnectionId
+      ? state.openConnections[state.activeConnectionId]
+      : undefined;
+    if (!connection) {
+      setManagerOpen(true);
+      return;
+    }
+    useWorkspaceStore
+      .getState()
+      .openTab(
+        {
+          id: crypto.randomUUID(),
+          title: "Untitled query",
+          type: "sql",
+          profileId: connection.profileId,
+          connectionId: connection.connectionId,
+          disconnected: false,
+          sql: "",
+        },
+        paneId,
+      );
+  }
+  async function refresh() {
+    try {
+      if (active) await connections.refreshSchema(active.connectionId);
+      setSavedQueries(await ipc.listSavedQueries());
+    } catch (error) {
+      report(error);
+    }
+  }
+  useEffect(() => {
+    if (paletteOpen)
+      void ipc.listSavedQueries().then(setSavedQueries).catch(report);
+  }, [paletteOpen, report]);
+  const commands: PaletteItem[] = [
+    { id: "new-query", label: "New Query Tab", onSelect: () => newQuery() },
+    {
+      id: "split-right",
+      label: "Split Right",
+      onSelect: () => workspace.splitPane(workspace.activePaneId, "horizontal"),
+    },
+    {
+      id: "split-down",
+      label: "Split Down",
+      onSelect: () => workspace.splitPane(workspace.activePaneId, "vertical"),
+    },
+    { id: "sidebar", label: "Toggle Sidebar", onSelect: toggleSidebar },
+    { id: "theme", label: "Toggle Theme", onSelect: toggleTheme },
+    { id: "refresh", label: "Refresh Schema", onSelect: () => void refresh() },
+    {
+      id: "connection",
+      label: "New Connection",
+      onSelect: () => {
+        setModalMessage("");
+        setEditor({});
+      },
+    },
+    ...connections.profiles.map((profile) => ({
+      id: `connection:${profile.id}`,
+      label: profile.name,
+      detail: profile.engine,
+      onSelect: () => reconnect(profile.id),
+    })),
+    ...savedQueries.map((query) => ({
+      id: `query:${query.id}`,
+      label: query.title,
+      detail: "Saved query",
+      onSelect: () => {
+        const scope = Object.values(connections.openConnections).find(
+          (connection) =>
+            connection.profileId === query.connectionId ||
+            connection.connectionId === query.connectionId,
+        );
+        openSavedQuery(query, query.connectionId ? scope : active);
+      },
+    })),
+  ];
+  if (active)
+    for (const node of connections.schemaCache[active.connectionId]?.schemas ??
+      []) {
+      for (const [kind, names] of [
+        ["table", node.tables.map((table) => table.name)],
+        ["view", node.views.map((view) => view.name)],
+        ["function", node.functions],
+      ] as const) {
+        for (const name of names)
+          commands.push({
+            id: JSON.stringify([kind, node.name, name]),
+            label: `${node.name}.${name}`,
+            detail: kind,
+            onSelect: () => openSchemaObject(active, kind, node.name, name),
+          });
+      }
+    }
+  return (
+    <div className="app-shell" aria-busy={!ready || busy}>
+      <ConnectionBar
+        connections={Object.values(connections.openConnections)}
+        activeId={connections.activeConnectionId}
+        sidebarOpen={workspace.sidebarOpen}
+        onActivate={connections.setActiveConnection}
+        onConnect={() => setManagerOpen(true)}
+        onEdit={() => {
+          const profile = connections.profiles.find(
+            (profile) => profile.id === active?.profileId,
+          );
+          if (profile) {
+            setEditor({ profile });
+            setModalMessage("");
+          }
+        }}
+        onDisconnect={() => {
+          if (active) void disconnect(active.connectionId);
+        }}
+        onSearch={() => setPaletteOpen(true)}
+        onToggleTheme={toggleTheme}
+        onToggleSidebar={toggleSidebar}
+      />
+      {notice && (
+        <div role="status" className="app-notice">
+          <span>{notice}</span>
+          <button onClick={() => setNotice("")} aria-label="Dismiss message">
+            ×
+          </button>
+        </div>
+      )}
+      {!ready ? (
+        <div className="loading-state">Opening workspace…</div>
+      ) : (
+        <div className="app-body">
+          {workspace.sidebarOpen && (
+            <SchemaSidebar
+              connection={active}
+              schema={
+                active
+                  ? connections.schemaCache[active.connectionId]
+                  : undefined
+              }
+              savedQueries={savedQueries}
+              onRefresh={() => void refresh()}
+              onNewConnection={() => setManagerOpen(true)}
+            />
+          )}
+          <SplitWorkspace
+            slots={slots}
+            onReconnect={reconnect}
+            onCloseTab={(paneId, tabId) => void closeTab(paneId, tabId)}
+            onNewQuery={newQuery}
+          />
+        </div>
+      )}
+      {managerOpen && !editor && !prompt && (
+        <Modal title="Connections" onCancel={() => setManagerOpen(false)}>
+          <div className="saved-connections">
+            {connections.profiles.map((profile) => (
+              <div className="saved-connection" key={profile.id}>
+                <span
+                  className="env-dot"
+                  style={{
+                    backgroundColor: profile.envTag?.color ?? "var(--muted)",
+                  }}
+                />
+                <div>
+                  <strong>{profile.name}</strong>
+                  <small>
+                    {profile.engine === "sqlite"
+                      ? profile.filePath
+                      : `${profile.username ? `${profile.username}@` : ""}${profile.host ?? ""}${profile.database ? ` / ${profile.database}` : ""}`}
+                  </small>
+                </div>
+                <button disabled={busy} onClick={() => reconnect(profile.id)}>
+                  Connect {profile.name}
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    setEditor({ profile });
+                    setModalMessage("");
+                  }}
+                >
+                  Edit
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => void deleteProfile(profile)}
+                >
+                  Delete
+                </button>
+              </div>
+            ))}
+            {!connections.profiles.length && (
+              <p className="muted">No saved connections.</p>
+            )}
+          </div>
+          <div className="modal-actions">
+            <button onClick={() => setManagerOpen(false)}>Close</button>
+            <button
+              className="primary"
+              onClick={() => {
+                setEditor({});
+                setModalMessage("");
+              }}
+            >
+              New connection
+            </button>
+          </div>
+        </Modal>
+      )}
+      {editor && (
+        <div hidden={!!prompt}>
+          <ConnectionModal
+            key={editor.profile?.id ?? "new"}
+            profile={editor.profile}
+            keychainAvailable={connections.keychainAvailable}
+            busy={busy}
+            message={modalMessage}
+            onSubmit={submit}
+            onCancel={() => {
+              cancelAttempt();
+              setEditor(undefined);
+            }}
+          />
+        </div>
+      )}
+      {prompt?.kind === "secret" && (
+        <PromptSecretModal
+          missing={prompt.missing}
+          onSubmit={retrySecrets}
+          onCancel={cancelAttempt}
+        />
+      )}
+      {prompt?.kind === "host" && (
+        <SshHostKeyModal
+          {...prompt.data}
+          onTrustOnce={() => trust("trust_once")}
+          onTrustAndSave={() => trust("trust_and_save")}
+          onCancel={cancelAttempt}
+        />
+      )}
+      <CommandPalette
+        items={commands}
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+      />
+    </div>
+  );
+}

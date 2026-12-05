@@ -327,6 +327,7 @@ export const ipc = {
   onExportProgress: (onProgress: (progress: ExportProgress) => void) =>
     listen<ExportProgress>('export-progress', ({ payload }) => onProgress(payload)),
 
+  getSqlActivity: () => invoke<AppCloseRequest>('get_sql_activity'),
   loadWorkspace: () => invoke<WorkspaceSnapshot>('load_workspace'),
   saveWorkspace: (snapshot: WorkspaceSnapshot) => invoke<void>('save_workspace', { snapshot }),
   confirmAppClose: (confirmedSessionIds?: string[], snapshot?: WorkspaceSnapshot) =>

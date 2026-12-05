@@ -1,0 +1,407 @@
+import {
+  act,
+  within,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import {
+  ipc,
+  type AppCloseRequest,
+  type ConnectionProfile,
+} from "../../lib/ipc";
+import { useWorkspaceStore } from "../../state/workspace";
+import { useConnectionsStore } from "../../state/connections";
+import { useStagedEditsStore } from "../../state/staged-edits";
+import App from "../../App";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn().mockResolvedValue("/tmp/local.sqlite"),
+}));
+let onAppClose: (request: AppCloseRequest) => void;
+let onCloseTab: () => void;
+const profile: ConnectionProfile = {
+  id: "local",
+  name: "Local",
+  engine: "postgres",
+  host: "localhost",
+  sslMode: "prefer",
+  readOnly: false,
+  saveSecret: false,
+};
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(openDialog).mockResolvedValue("/tmp/local.sqlite");
+  useConnectionsStore.setState({
+    profiles: [],
+    openConnections: {},
+    schemaCache: {},
+    activeConnectionId: null,
+    keychainAvailable: false,
+  });
+  useWorkspaceStore
+    .getState()
+    .restoreWorkspace({ tabs: [], sidebarOpen: true });
+  useStagedEditsStore.setState({ tabs: {} });
+  vi.spyOn(ipc, "listProfiles").mockResolvedValue([profile]);
+  vi.spyOn(ipc, "keychainStatus").mockResolvedValue({ available: false });
+  vi.spyOn(ipc, "listSavedQueries").mockResolvedValue([]);
+  vi.spyOn(ipc, "loadWorkspace").mockResolvedValue({
+    tabs: [
+      {
+        id: "sql",
+        type: "sql",
+        title: "Scratchpad",
+        profileId: "local",
+        sql: "SELECT 1;",
+      },
+    ],
+    sidebarOpen: true,
+  });
+  vi.spyOn(ipc, "saveWorkspace").mockResolvedValue();
+  vi.spyOn(ipc, "onAppCloseRequested").mockImplementation(async (callback) => {
+    onAppClose = callback;
+    return () => {};
+  });
+  vi.spyOn(ipc, "onCloseTabRequested").mockImplementation(async (callback) => {
+    onCloseTab = callback;
+    return () => {};
+  });
+  vi.spyOn(ipc, "getSqlActivity").mockResolvedValue({
+    openTransactionSessionIds: [],
+    runningSqlSessionIds: [],
+  });
+  vi.spyOn(ipc, "connectProfile").mockResolvedValue({
+    connectionId: "live",
+    profileId: "local",
+    name: "Local",
+    engine: "postgres",
+    readOnly: false,
+  });
+  vi.spyOn(ipc, "introspectSchema").mockResolvedValue({
+    engine: "postgres",
+    schemas: [],
+  });
+  vi.spyOn(ipc, "closeSqlSession").mockResolvedValue();
+  vi.spyOn(ipc, "confirmAppClose").mockResolvedValue();
+});
+afterEach(cleanup);
+
+it("loads disconnected scratchpads without connecting, then reconnects only on intent", async () => {
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  expect(ipc.connectProfile).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql).toMatchObject({
+      connectionId: "live",
+      disconnected: false,
+    }),
+  );
+});
+
+it("retains a supplied database password across missing SSH secrets and fingerprint approval without writing it to a profile", async () => {
+  vi.spyOn(ipc, "saveProfile").mockImplementation(async (value) => value);
+  vi.mocked(ipc.connectProfile)
+    .mockRejectedValueOnce({
+      kind: "secretRequired",
+      data: { profileId: "local", missing: ["ssh_password"] },
+    })
+    .mockRejectedValueOnce({
+      kind: "unknownSshHostKey",
+      data: {
+        host: "ssh.example",
+        port: 22,
+        keyType: "ssh-ed25519",
+        fingerprintSha256: "SHA256:verified",
+      },
+    });
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  fireEvent.click(
+    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
+  fireEvent.change(screen.getByLabelText("Password"), {
+    target: { value: "db-secret" },
+  });
+  fireEvent.click(screen.getByText("SSH tunnel"));
+  fireEvent.click(screen.getByLabelText("Use SSH tunnel"));
+  fireEvent.change(screen.getByLabelText("SSH host"), {
+    target: { value: "ssh.example" },
+  });
+  fireEvent.change(screen.getByLabelText("SSH username"), {
+    target: { value: "alice" },
+  });
+  fireEvent.change(screen.getByLabelText("Authentication"), {
+    target: { value: "password" },
+  });
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Connect" }),
+  );
+  const credentials = await screen.findByRole("dialog", {
+    name: "Credentials required",
+  });
+  fireEvent.change(within(credentials).getByLabelText("SSH password"), {
+    target: { value: "ssh-secret" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByText("SHA256:verified");
+  fireEvent.click(screen.getByRole("button", { name: "Trust once" }));
+  await waitFor(() =>
+    expect(ipc.connectProfile).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { dbPassword: "db-secret", sshPassword: "ssh-secret" },
+      "trust_once",
+      "SHA256:verified",
+    ),
+  );
+  expect(ipc.saveProfile).toHaveBeenCalledWith(
+    expect.objectContaining({ saveSecret: false }),
+    undefined,
+  );
+});
+
+it("guards native tab close with backend running SQL and staged edits, then closes the SQL session and flushes", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(false);
+  vi.mocked(ipc.getSqlActivity).mockResolvedValue({
+    openTransactionSessionIds: [],
+    runningSqlSessionIds: ["sql"],
+  });
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  act(() => {
+    useStagedEditsStore.getState().stageInsertRow("sql", []);
+  });
+  onCloseTab();
+  await waitFor(() => expect(window.confirm).toHaveBeenCalled());
+  expect(useWorkspaceStore.getState().tabs.sql).toBeTruthy();
+  expect(ipc.closeSqlSession).not.toHaveBeenCalled();
+  vi.mocked(window.confirm).mockReturnValue(true);
+  onCloseTab();
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql).toBeUndefined(),
+  );
+  expect(ipc.closeSqlSession).toHaveBeenCalledWith("sql");
+  await waitFor(() =>
+    expect(ipc.saveWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({ tabs: [] }),
+    ),
+  );
+});
+
+it("cancels app exit when work exists and, on consent, flushes the final snapshot before authorizing backend shutdown", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  onAppClose({
+    openTransactionSessionIds: ["sql"],
+    runningSqlSessionIds: ["backend-only"],
+  });
+  await waitFor(() => expect(window.confirm).toHaveBeenCalled());
+  expect(ipc.confirmAppClose).not.toHaveBeenCalled();
+  vi.mocked(window.confirm).mockReturnValue(true);
+  onAppClose({
+    openTransactionSessionIds: ["sql"],
+    runningSqlSessionIds: ["backend-only"],
+  });
+  await waitFor(() =>
+    expect(ipc.confirmAppClose).toHaveBeenCalledWith(
+      ["sql", "backend-only"],
+      expect.objectContaining({
+        tabs: [
+          expect.objectContaining({ sql: "SELECT 1;", disconnected: true }),
+        ],
+      }),
+    ),
+  );
+  expect(ipc.closeSqlSession).toHaveBeenCalledWith("sql");
+  expect(
+    vi.mocked(ipc.saveWorkspace).mock.invocationCallOrder.at(-1)!,
+  ).toBeLessThan(vi.mocked(ipc.confirmAppClose).mock.invocationCallOrder[0]);
+});
+
+it("connects SQLite through the native file picker without asking for a password", async () => {
+  vi.spyOn(ipc, "saveProfile").mockImplementation(async (value) => value);
+  vi.mocked(ipc.connectProfile).mockResolvedValue({
+    connectionId: "sqlite",
+    profileId: "new",
+    name: "SQLite",
+    engine: "sqlite",
+    readOnly: false,
+  });
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  fireEvent.click(
+    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
+  fireEvent.change(screen.getByLabelText("Engine"), {
+    target: { value: "sqlite" },
+  });
+  expect(screen.queryByLabelText("Password")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
+  await waitFor(() =>
+    expect(
+      (screen.getByLabelText("Database file") as HTMLInputElement).value,
+    ).toBe("/tmp/local.sqlite"),
+  );
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Connect" }),
+  );
+  await waitFor(() =>
+    expect(ipc.saveProfile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        engine: "sqlite",
+        filePath: "/tmp/local.sqlite",
+        saveSecret: false,
+      }),
+      undefined,
+    ),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(ipc.connectProfile).toHaveBeenCalledWith(
+    expect.any(String),
+    {},
+    undefined,
+    undefined,
+  );
+});
+
+it("confirms staged edits on quit even without any backend SQL sessions", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  act(() => {
+    useStagedEditsStore.getState().stageInsertRow("sql", []);
+  });
+  onAppClose({ openTransactionSessionIds: [], runningSqlSessionIds: [] });
+  await waitFor(() => expect(window.confirm).toHaveBeenCalledOnce());
+  expect(ipc.confirmAppClose).not.toHaveBeenCalled();
+});
+
+it("keeps Ctrl+B and Ctrl+W available through DOM shortcuts", async () => {
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  fireEvent.keyDown(document, { key: "b", ctrlKey: true });
+  expect(
+    screen.queryByRole("complementary", { name: "Schema browser" }),
+  ).toBeNull();
+  fireEvent.keyDown(document, { key: "w", ctrlKey: true });
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql).toBeUndefined(),
+  );
+  expect(ipc.getSqlActivity).toHaveBeenCalledOnce();
+});
+
+it("guards disconnect using backend SQL activity and leaves tabs disconnected after cleanup fails", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(false);
+  vi.spyOn(ipc, "disconnectProfile").mockRejectedValue({
+    kind: "connection",
+    data: "Transport already closed",
+  });
+  vi.mocked(ipc.getSqlActivity).mockResolvedValue({
+    openTransactionSessionIds: [],
+    runningSqlSessionIds: ["sql"],
+  });
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+  await waitFor(() => expect(window.confirm).toHaveBeenCalledOnce());
+  expect(ipc.disconnectProfile).not.toHaveBeenCalled();
+  vi.mocked(window.confirm).mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql.disconnected).toBe(true),
+  );
+  expect(useConnectionsStore.getState().openConnections.live).toBeUndefined();
+  expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+});
+
+it("tests a connection with explicit fingerprint approval and never saves the tested profile", async () => {
+  const save = vi.spyOn(ipc, "saveProfile");
+  vi.spyOn(ipc, "testConnection")
+    .mockRejectedValueOnce({
+      kind: "unknownSshHostKey",
+      data: {
+        host: "ssh.example",
+        port: 22,
+        keyType: "ssh-ed25519",
+        fingerprintSha256: "SHA256:test-only",
+      },
+    })
+    .mockResolvedValue();
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  fireEvent.click(
+    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
+  fireEvent.click(screen.getByText("SSH tunnel"));
+  fireEvent.click(screen.getByLabelText("Use SSH tunnel"));
+  fireEvent.change(screen.getByLabelText("SSH host"), {
+    target: { value: "ssh.example" },
+  });
+  fireEvent.change(screen.getByLabelText("SSH username"), {
+    target: { value: "alice" },
+  });
+  fireEvent.change(screen.getByLabelText("Private key"), {
+    target: { value: "/tmp/id_ed25519" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+  await screen.findByText("SHA256:test-only");
+  fireEvent.click(screen.getByRole("button", { name: "Trust and save" }));
+  await screen.findByText("Connection successful.");
+  expect(ipc.testConnection).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      ssh: expect.objectContaining({ host: "ssh.example" }),
+    }),
+    {},
+    "trust_and_save",
+    "SHA256:test-only",
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect(ipc.connectProfile).not.toHaveBeenCalled();
+});
+
+it("falls back to memory-only connection if the keychain disappears during save", async () => {
+  vi.mocked(ipc.keychainStatus).mockResolvedValue({ available: true });
+  vi.spyOn(ipc, "saveProfile")
+    .mockRejectedValueOnce({ kind: "keychainUnavailable", data: "Unavailable" })
+    .mockImplementation(async (value) => value);
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  fireEvent.click(
+    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
+  fireEvent.change(screen.getByLabelText("Password"), {
+    target: { value: "runtime-only" },
+  });
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Connect" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(ipc.saveProfile).toHaveBeenLastCalledWith(
+    expect.objectContaining({ saveSecret: false }),
+    undefined,
+  );
+  expect(ipc.connectProfile).toHaveBeenLastCalledWith(
+    expect.any(String),
+    { dbPassword: "runtime-only" },
+    undefined,
+    undefined,
+  );
+  expect(useConnectionsStore.getState().keychainAvailable).toBe(false);
+});

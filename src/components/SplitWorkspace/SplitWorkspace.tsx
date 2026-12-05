@@ -1,0 +1,193 @@
+import { useRef, type ReactNode } from "react";
+import { Database } from "lucide-react";
+import type {
+  DefinitionTab,
+  SplitNode,
+  SqlTab,
+  TableTab,
+  WorkspaceTab,
+} from "../../lib/ipc";
+import { useWorkspaceStore } from "../../state/workspace";
+import { useConnectionsStore } from "../../state/connections";
+import { PaneTabBar } from "./PaneTabBar";
+
+export interface WorkspaceSlots {
+  table?: (tab: TableTab) => ReactNode;
+  definition?: (tab: DefinitionTab) => ReactNode;
+  sql?: (tab: SqlTab) => ReactNode;
+}
+export interface SplitWorkspaceProps {
+  slots?: WorkspaceSlots;
+  onReconnect: (profileId: string) => void;
+  onCloseTab: (paneId: string, tabId: string) => void;
+  onNewQuery: (paneId: string) => void;
+}
+export function SplitWorkspace(props: SplitWorkspaceProps) {
+  const layout = useWorkspaceStore((state) => state.layout);
+  return (
+    <main className="split-workspace" aria-label="Workspace">
+      <WorkspaceNode node={layout} {...props} />
+    </main>
+  );
+}
+function WorkspaceNode({
+  node,
+  ...props
+}: SplitWorkspaceProps & { node: SplitNode }) {
+  const workspace = useWorkspaceStore();
+  const { profiles, openConnections } = useConnectionsStore();
+  const container = useRef<HTMLDivElement>(null);
+  if (node.type === "split") {
+    const horizontal = node.direction === "horizontal";
+    function resize(event: React.PointerEvent<HTMLDivElement>) {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      const root = container.current!;
+      const move = (e: PointerEvent) => {
+        const box = root.getBoundingClientRect();
+        workspace.resizeSplit(
+          node.id,
+          horizontal
+            ? (e.clientX - box.left) / box.width
+            : (e.clientY - box.top) / box.height,
+        );
+      };
+      const stop = () => {
+        root.removeEventListener("pointermove", move);
+        root.removeEventListener("pointerup", stop);
+        root.removeEventListener("pointercancel", stop);
+      };
+      root.addEventListener("pointermove", move);
+      root.addEventListener("pointerup", stop);
+      root.addEventListener("pointercancel", stop);
+    }
+    return (
+      <div
+        ref={container}
+        className={`workspace-branch ${horizontal ? "horizontal" : "vertical"}`}
+      >
+        <div className="split-child" style={{ flex: node.ratio }}>
+          <WorkspaceNode node={node.first} {...props} />
+        </div>
+        <div
+          className="split-divider"
+          role="separator"
+          aria-label={horizontal ? "Resize columns" : "Resize rows"}
+          aria-orientation={horizontal ? "vertical" : "horizontal"}
+          aria-valuemin={15}
+          aria-valuemax={85}
+          aria-valuenow={Math.round(node.ratio * 100)}
+          tabIndex={0}
+          onPointerDown={resize}
+          onKeyDown={(event) => {
+            if (
+              ["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].includes(
+                event.key,
+              )
+            ) {
+              event.preventDefault();
+              workspace.resizeSplit(
+                node.id,
+                node.ratio +
+                  (["ArrowLeft", "ArrowUp"].includes(event.key) ? -0.05 : 0.05),
+              );
+            }
+          }}
+        />
+        <div className="split-child" style={{ flex: 1 - node.ratio }}>
+          <WorkspaceNode node={node.second} {...props} />
+        </div>
+      </div>
+    );
+  }
+  const tab = node.activeTabId ? workspace.tabs[node.activeTabId] : undefined;
+  const connected =
+    tab &&
+    !tab.disconnected &&
+    tab.connectionId &&
+    openConnections[tab.connectionId];
+  function content(tab: WorkspaceTab) {
+    if (!connected)
+      return (
+        <div className="pane-placeholder">
+          <Database size={25} strokeWidth={1.3} />
+          <strong>Disconnected</strong>
+          <p>
+            {profiles.find((profile) => profile.id === tab.profileId)?.name ??
+              "Connection unavailable"}
+          </p>
+          <button
+            className="primary"
+            onClick={() => props.onReconnect(tab.profileId)}
+          >
+            Reconnect
+          </button>
+        </div>
+      );
+    const rendered =
+      tab.type === "table"
+        ? props.slots?.table?.(tab)
+        : tab.type === "sql"
+          ? props.slots?.sql?.(tab)
+          : props.slots?.definition?.(tab);
+    return (
+      rendered ?? (
+        <div className="pane-placeholder">
+          <Database size={25} strokeWidth={1.3} />
+          <strong>{tab.title}</strong>
+          <p>
+            {tab.type === "table"
+              ? "Table selected. Data and structure views will appear here."
+              : tab.type === "definition"
+                ? "Definition selected. SQL source will appear here."
+                : "Query workspace ready. The SQL editor will appear here."}
+          </p>
+          {tab.type === "sql" && tab.sql && (
+            <pre className="scratchpad-preview">{tab.sql}</pre>
+          )}
+        </div>
+      )
+    );
+  }
+  return (
+    <section
+      className={`workspace-pane ${workspace.activePaneId === node.id ? "focused" : ""}`}
+      aria-label="Workspace pane"
+      onFocusCapture={() => {
+        if (workspace.activePaneId !== node.id)
+          workspace.setActivePane(node.id);
+      }}
+      onPointerDown={() => {
+        if (workspace.activePaneId !== node.id)
+          workspace.setActivePane(node.id);
+      }}
+    >
+      <PaneTabBar
+        pane={node}
+        tabs={workspace.tabs}
+        profiles={profiles}
+        onCloseTab={props.onCloseTab}
+        onNewQuery={props.onNewQuery}
+      />
+      <div
+        id={`content-${node.id}`}
+        role={tab ? "tabpanel" : undefined}
+        aria-labelledby={tab ? `tab-${tab.id}` : undefined}
+        className="pane-content"
+      >
+        {tab ? (
+          content(tab)
+        ) : (
+          <div className="pane-placeholder">
+            <Database size={28} strokeWidth={1.2} />
+            <strong>Open a table or start a query</strong>
+            <p>Use the sidebar or search to begin.</p>
+            <button onClick={() => props.onNewQuery(node.id)}>
+              New Query Tab
+            </button>
+            <kbd>⌘ / Ctrl K to search</kbd>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

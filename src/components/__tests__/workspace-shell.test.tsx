@@ -1,0 +1,208 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ConnectionModal } from "../ConnectionModal/ConnectionModal";
+import { SshHostKeyModal } from "../ConnectionModal/SshHostKeyModal";
+import { SchemaSidebar } from "../SchemaSidebar/SchemaSidebar";
+import { SplitWorkspace } from "../SplitWorkspace/SplitWorkspace";
+import { CommandPalette } from "../CommandPalette/CommandPalette";
+import { useConnectionsStore } from "../../state/connections";
+import { useWorkspaceStore } from "../../state/workspace";
+import type { ConnectionProfile, SchemaTree } from "../../lib/ipc";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn().mockResolvedValue("/tmp/local.sqlite"),
+}));
+const profile: ConnectionProfile = {
+  id: "local",
+  name: "Local",
+  engine: "postgres",
+  host: "localhost",
+  port: 5432,
+  sslMode: "prefer",
+  readOnly: false,
+  saveSecret: false,
+  envTag: { label: "Dev", color: "#34a873" },
+};
+const connection = {
+  connectionId: "live",
+  profileId: "local",
+  name: "Local",
+  engine: "postgres" as const,
+  readOnly: false,
+};
+const schema: SchemaTree = {
+  engine: "postgres",
+  schemas: [
+    {
+      name: "public",
+      tables: [{ name: "users", kind: "table", columns: [], primaryKey: [] }],
+      views: [
+        { name: "active_users", kind: "view", columns: [], primaryKey: [] },
+      ],
+      functions: ["calculate_total"],
+    },
+  ],
+};
+
+beforeEach(() => {
+  useWorkspaceStore
+    .getState()
+    .restoreWorkspace({ tabs: [], sidebarOpen: true });
+  useConnectionsStore.setState({
+    profiles: [profile],
+    openConnections: { live: connection },
+    activeConnectionId: "live",
+    schemaCache: { live: schema },
+  });
+});
+afterEach(cleanup);
+
+it("prefills a postgres URI without offering unavailable keychain storage", () => {
+  render(
+    <ConnectionModal
+      keychainAvailable={false}
+      onSubmit={vi.fn()}
+      onCancel={vi.fn()}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText("Connection URI"), {
+    target: {
+      value:
+        "postgres://alice:secret@db.example:5440/warehouse?sslmode=require",
+    },
+  });
+  expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe(
+    "db.example",
+  );
+  expect((screen.getByLabelText("Port") as HTMLInputElement).value).toBe(
+    "5440",
+  );
+  expect((screen.getByLabelText("Username") as HTMLInputElement).value).toBe(
+    "alice",
+  );
+  expect((screen.getByLabelText("Database") as HTMLInputElement).value).toBe(
+    "warehouse",
+  );
+  expect((screen.getByLabelText("SSL mode") as HTMLSelectElement).value).toBe(
+    "require",
+  );
+  expect(screen.queryByLabelText("Save password in OS keychain")).toBeNull();
+  expect(screen.getByText(/memory only/i)).toBeTruthy();
+});
+
+it("shows the exact SSH fingerprint and requires an explicit trust choice", () => {
+  const once = vi.fn(),
+    save = vi.fn(),
+    cancel = vi.fn();
+  render(
+    <SshHostKeyModal
+      host="ssh.example"
+      port={22}
+      keyType="ssh-ed25519"
+      fingerprintSha256="SHA256:abc123"
+      onTrustOnce={once}
+      onTrustAndSave={save}
+      onCancel={cancel}
+    />,
+  );
+  expect(screen.getByText("SHA256:abc123")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Trust once" }));
+  fireEvent.click(screen.getByRole("button", { name: "Trust and save" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(once).toHaveBeenCalledOnce();
+  expect(save).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+it("filters all schema objects and saved queries, opening typed tabs", () => {
+  render(
+    <SchemaSidebar
+      connection={connection}
+      schema={schema}
+      savedQueries={[
+        { id: "q", title: "Revenue", sql: "SELECT 1;", updatedAt: "" },
+      ]}
+    />,
+  );
+  const filter = screen.getByRole("searchbox", { name: "Filter schema" });
+  fireEvent.change(filter, { target: { value: "users" } });
+  expect(screen.queryByRole("button", { name: "calculate_total" })).toBeNull();
+  expect(screen.getByRole("button", { name: "active_users" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "users" }));
+  expect(Object.values(useWorkspaceStore.getState().tabs)).toContainEqual(
+    expect.objectContaining({
+      type: "table",
+      table: "users",
+      connectionId: "live",
+    }),
+  );
+  fireEvent.change(filter, { target: { value: "calculate" } });
+  fireEvent.click(screen.getByRole("button", { name: "calculate_total" }));
+  expect(Object.values(useWorkspaceStore.getState().tabs)).toContainEqual(
+    expect.objectContaining({
+      type: "definition",
+      kind: "function",
+      name: "calculate_total",
+    }),
+  );
+  fireEvent.change(filter, { target: { value: "rev" } });
+  expect(screen.getByRole("button", { name: "Revenue" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "users" })).toBeNull();
+});
+
+it("restores disconnected panes with explicit reconnect and profile environment dots", () => {
+  useWorkspaceStore
+    .getState()
+    .restoreWorkspace({
+      tabs: [
+        {
+          id: "t",
+          type: "table",
+          title: "users",
+          table: "users",
+          profileId: "local",
+        },
+      ],
+      sidebarOpen: true,
+    });
+  const reconnect = vi.fn();
+  render(
+    <SplitWorkspace
+      onReconnect={reconnect}
+      onCloseTab={vi.fn()}
+      onNewQuery={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("Disconnected")).toBeTruthy();
+  expect(
+    screen.getByLabelText("Dev environment").getAttribute("style"),
+  ).toContain("rgb(52, 168, 115)");
+  fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  expect(reconnect).toHaveBeenCalledWith("local");
+});
+
+it("opens with Cmd+K, fuzzy-filters objects and actions, and executes with Enter", () => {
+  const execute = vi.fn();
+  render(
+    <CommandPalette
+      items={[
+        "public.users",
+        "Revenue",
+        "Split Right",
+        "New Query Tab",
+        "Toggle Theme",
+      ].map((label) => ({ id: label, label, onSelect: () => execute(label) }))}
+    />,
+  );
+  fireEvent.keyDown(document, { key: "k", metaKey: true });
+  const search = screen.getByRole("combobox", { name: "Search commands" });
+  fireEvent.change(search, { target: { value: "splrt" } });
+  expect(screen.getByRole("option", { name: "Split Right" })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: "Revenue" })).toBeNull();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(execute).toHaveBeenCalledWith("Split Right");
+  expect(screen.queryByRole("combobox")).toBeNull();
+});

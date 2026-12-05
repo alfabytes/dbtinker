@@ -7,7 +7,7 @@ use crate::AppState;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct AppCloseRequest {
+pub(crate) struct AppCloseRequest {
     pub open_transaction_session_ids: Vec<String>,
     pub running_sql_session_ids: Vec<String>,
 }
@@ -117,6 +117,12 @@ pub(crate) fn emit_close_request(app: &AppHandle) {
     if let Err(error) = app.emit("app-close-requested", request) {
         eprintln!("[dbtinker] could not forward close request: {error}");
     }
+}
+
+#[tauri::command]
+pub(crate) fn get_sql_activity(state: State<'_, AppState>) -> Result<AppCloseRequest, AppError> {
+    let lifecycle = state.lifecycle()?;
+    Ok(AppCloseRequest::from_state(&state, &lifecycle))
 }
 
 #[tauri::command]
