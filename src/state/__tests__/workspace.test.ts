@@ -35,8 +35,8 @@ describe('workspace', () => {
     state().resizeSplit(root.id, 1);
     expect(state().layout).toMatchObject({ ratio: 0.85 });
     state().moveTab(first, right, 'right', 0);
-    state().moveTab(right, bottom, 'right', 0);
     state().openTab(tab('top'), right);
+    state().moveTab(right, bottom, 'right', 0);
     expect(state().layout).toMatchObject({
       first: { tabIds: ['left'] },
       second: { first: { tabIds: ['top'] }, second: { tabIds: ['right'] } },
@@ -46,6 +46,46 @@ describe('workspace', () => {
       first: { tabIds: ['left'] },
       second: { type: 'pane', id: right, tabIds: ['top'] },
     });
+  });
+
+  it('closePane removes a split pane and its tabs while ignoring the sole root pane', () => {
+    const state = useWorkspaceStore.getState;
+    const first = state().activePaneId;
+    state().openTab(tab('keep'), first);
+    // Sole root pane cannot be closed.
+    state().closePane(first);
+    expect(state().layout).toMatchObject({ type: 'pane', id: first, tabIds: ['keep'] });
+
+    const second = state().splitPane(first, 'horizontal')!;
+    state().openTab(tab('drop-1'), second);
+    state().openTab(tab('drop-2'), second);
+    state().closePane(second);
+
+    expect(state().layout).toMatchObject({ type: 'pane', id: first, tabIds: ['keep'] });
+    expect(state().activePaneId).toBe(first);
+    expect(state().activeTabId).toBe('keep');
+    expect(state().tabs['drop-1']).toBeUndefined();
+    expect(state().tabs['drop-2']).toBeUndefined();
+    expect(state().tabs.keep).toBeDefined();
+  });
+
+  it('moveTab collapses the source split pane when its last tab is moved to another pane', () => {
+    const state = useWorkspaceStore.getState;
+    const first = state().activePaneId;
+    state().openTab(tab('left'), first);
+    const second = state().splitPane(first, 'horizontal')!;
+    state().openTab(tab('solo'), second);
+
+    state().moveTab(second, first, 'solo', 1);
+
+    expect(state().layout).toMatchObject({
+      type: 'pane',
+      id: first,
+      tabIds: ['left', 'solo'],
+      activeTabId: 'solo',
+    });
+    expect(state().activePaneId).toBe(first);
+    expect(state().activeTabId).toBe('solo');
   });
 
   it('restores split tabs and scratchpads without connecting, even if a saved tab was active', () => {

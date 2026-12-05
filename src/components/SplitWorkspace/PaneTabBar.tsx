@@ -6,13 +6,17 @@ export function PaneTabBar({
   pane,
   tabs,
   profiles,
+  canClosePane = false,
   onCloseTab,
+  onClosePane,
   onNewQuery,
 }: {
   pane: LeafPane;
   tabs: Record<string, WorkspaceTab>;
   profiles: ConnectionProfile[];
+  canClosePane?: boolean;
   onCloseTab: (paneId: string, tabId: string) => void;
+  onClosePane?: (paneId: string) => void;
   onNewQuery: (paneId: string) => void;
 }) {
   const workspace = useWorkspaceStore();
@@ -107,6 +111,16 @@ export function PaneTabBar({
         >
           <Rows2 size={14} />
         </button>
+        {canClosePane && onClosePane && (
+          <button
+            className="icon-button"
+            aria-label="Close pane"
+            title="Close pane"
+            onClick={() => onClosePane(pane.id)}
+          >
+            <X size={14} />
+          </button>
+        )}
       </div>
     </div>
   );

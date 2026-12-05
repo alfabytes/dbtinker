@@ -27,6 +27,7 @@ interface WorkspaceState {
   openTab: (tab: WorkspaceTab, paneId?: string) => void;
   updateTab: (tabId: string, patch: TabPatch) => void;
   closeTab: (paneId: string, tabId: string) => void;
+  closePane: (paneId: string) => void;
   moveTab: (fromPane: string, toPane: string, tabId: string, targetIndex: number) => void;
   setActivePane: (paneId: string) => void;
   setActiveTab: (paneId: string, tabId: string) => void;
@@ -208,6 +209,17 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       delete remainingTabs[tabId];
       persist({ ...selectPane(next, active), tabs: remainingTabs });
     },
+    closePane: (paneId) => {
+      const { layout, tabs, activePaneId } = get();
+      if (layout.type !== 'split') return;
+      const pane = findPane(layout, (leaf) => leaf.id === paneId);
+      if (!pane) return;
+      const next = removePane(layout, paneId);
+      const active = findPane(next, (leaf) => leaf.id === activePaneId) ?? firstPane(next);
+      const remainingTabs = { ...tabs };
+      for (const id of pane.tabIds) delete remainingTabs[id];
+      persist({ ...selectPane(next, active), tabs: remainingTabs });
+    },
     moveTab: (fromPane, toPane, tabId, targetIndex) => {
       const { layout } = get();
       const source = findPane(layout, (pane) => pane.id === fromPane);
@@ -216,9 +228,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       const stripped = withoutTab(source, tabId);
       const tabIds = [...(source === target ? stripped.tabIds : target.tabIds)];
       tabIds.splice(Math.max(0, Math.min(tabIds.length, targetIndex)), 0, tabId);
-      const next = updateNode(layout, fromPane, () => stripped);
       const pane = { ...target, tabIds, activeTabId: tabId };
-      persist(selectPane(updateNode(next, toPane, () => pane), pane));
+      let next = updateNode(layout, fromPane, () => stripped);
+      next = updateNode(next, toPane, () => pane);
+      if (fromPane !== toPane && stripped.tabIds.length === 0 && next.type === 'split') {
+        next = removePane(next, fromPane);
+      }
+      persist(selectPane(next, pane));
     },
     setActivePane: (paneId) => {
       const { layout } = get();

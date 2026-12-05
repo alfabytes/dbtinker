@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConnectionModal } from "../ConnectionModal/ConnectionModal";
 import { SshHostKeyModal } from "../ConnectionModal/SshHostKeyModal";
@@ -205,4 +205,37 @@ it("opens with Cmd+K, fuzzy-filters objects and actions, and executes with Enter
   fireEvent.keyDown(search, { key: "Enter" });
   expect(execute).toHaveBeenCalledWith("Split Right");
   expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+it("shows a Close pane button only when split and invokes onClosePane", () => {
+  useWorkspaceStore.getState().restoreWorkspace({ tabs: [], sidebarOpen: true });
+  const onClosePane = vi.fn();
+  const { rerender } = render(
+    <SplitWorkspace
+      onReconnect={vi.fn()}
+      onCloseTab={vi.fn()}
+      onClosePane={onClosePane}
+      onNewQuery={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "Close pane" })).toBeNull();
+
+  let secondId = "";
+  act(() => {
+    secondId = useWorkspaceStore
+      .getState()
+      .splitPane(useWorkspaceStore.getState().activePaneId, "horizontal")!;
+  });
+  rerender(
+    <SplitWorkspace
+      onReconnect={vi.fn()}
+      onCloseTab={vi.fn()}
+      onClosePane={onClosePane}
+      onNewQuery={vi.fn()}
+    />,
+  );
+  const closeButtons = screen.getAllByRole("button", { name: "Close pane" });
+  expect(closeButtons).toHaveLength(2);
+  fireEvent.click(closeButtons[1]!);
+  expect(onClosePane).toHaveBeenCalledWith(secondId);
 });

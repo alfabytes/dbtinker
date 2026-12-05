@@ -627,3 +627,98 @@ it("immediately shows a query saved in SqlEditorTab inside SchemaSidebar without
     listCallsBefore,
   );
 });
+
+it("closes an empty split pane on Cmd+W without closing the sole root pane", async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
+  );
+
+  // Split right creates an empty focused pane
+  fireEvent.click(screen.getByRole("button", { name: "Split right" }));
+  expect(useWorkspaceStore.getState().layout.type).toBe("split");
+  expect(useWorkspaceStore.getState().activeTabId).toBeNull();
+
+  // Cmd+W closes the empty split pane
+  fireEvent.keyDown(document, { key: "w", metaKey: true });
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().layout.type).toBe("pane"),
+  );
+
+  // Closing the last tab leaves an empty sole root pane; Cmd+W must be a safe no-op
+  fireEvent.keyDown(document, { key: "w", metaKey: true });
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql).toBeUndefined(),
+  );
+  fireEvent.keyDown(document, { key: "w", metaKey: true });
+  expect(useWorkspaceStore.getState().layout.type).toBe("pane");
+});
+
+it("guards closing a split pane with dirty staged edits or open SQL transaction and proceeds when closeSqlSession fails", async () => {
+  vi.spyOn(ipc, "closeSqlSession").mockRejectedValue({
+    kind: "connection",
+    data: "SSH tunnel dropped",
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
+  );
+
+  let secondPaneId = "";
+  act(() => {
+    secondPaneId = useWorkspaceStore
+      .getState()
+      .splitPane(useWorkspaceStore.getState().activePaneId, "horizontal")!;
+    useWorkspaceStore.getState().openTab(
+      {
+        id: "dirty-table",
+        type: "table",
+        title: "items",
+        table: "items",
+        profileId: "local",
+        connectionId: "live",
+        disconnected: false,
+      },
+      secondPaneId,
+    );
+    useWorkspaceStore.getState().openTab(
+      {
+        id: "tx-sql",
+        type: "sql",
+        title: "Tx Query",
+        profileId: "local",
+        connectionId: "live",
+        disconnected: false,
+        sql: "BEGIN;",
+        inTransaction: true,
+      },
+      secondPaneId,
+    );
+    useStagedEditsStore.getState().stageInsertRow("dirty-table", []);
+  });
+
+  const confirm = vi
+    .spyOn(window, "confirm")
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(true);
+
+  const closePaneButtons = screen.getAllByRole("button", { name: "Close pane" });
+  fireEvent.click(closePaneButtons[1]!);
+
+  // Guard prompts before discarding dirty edits + open transaction
+  await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+  expect(useWorkspaceStore.getState().layout.type).toBe("split");
+  expect(useWorkspaceStore.getState().tabs["dirty-table"]).toBeDefined();
+
+  // Confirming closes the pane even when closeSqlSession rejects
+  fireEvent.click(closePaneButtons[1]!);
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().layout.type).toBe("pane"),
+  );
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(useWorkspaceStore.getState().tabs["dirty-table"]).toBeUndefined();
+  expect(useWorkspaceStore.getState().tabs["tx-sql"]).toBeUndefined();
+  expect(useStagedEditsStore.getState().pendingCount("dirty-table")).toBe(0);
+});

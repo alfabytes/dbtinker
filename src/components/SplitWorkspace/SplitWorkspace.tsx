@@ -23,20 +23,26 @@ export interface SplitWorkspaceProps {
   slots?: WorkspaceSlots;
   onReconnect: (profileId: string, tabId: string) => void;
   onCloseTab: (paneId: string, tabId: string) => void;
+  onClosePane?: (paneId: string) => void;
   onNewQuery: (paneId: string) => void;
 }
 export function SplitWorkspace(props: SplitWorkspaceProps) {
   const layout = useWorkspaceStore((state) => state.layout);
   return (
     <main className="split-workspace" aria-label="Workspace">
-      <WorkspaceNode node={layout} {...props} />
+      <WorkspaceNode
+        node={layout}
+        rootIsSplit={layout.type === "split"}
+        {...props}
+      />
     </main>
   );
 }
 function WorkspaceNode({
   node,
+  rootIsSplit,
   ...props
-}: SplitWorkspaceProps & { node: SplitNode }) {
+}: SplitWorkspaceProps & { node: SplitNode; rootIsSplit: boolean }) {
   const workspace = useWorkspaceStore();
   const { profiles, openConnections } = useConnectionsStore();
   const container = useRef<HTMLDivElement>(null);
@@ -69,7 +75,11 @@ function WorkspaceNode({
         className={`workspace-branch ${horizontal ? "horizontal" : "vertical"}`}
       >
         <div className="split-child" style={{ flex: node.ratio }}>
-          <WorkspaceNode node={node.first} {...props} />
+          <WorkspaceNode
+            node={node.first}
+            rootIsSplit={rootIsSplit}
+            {...props}
+          />
         </div>
         <div
           className="split-divider"
@@ -97,7 +107,11 @@ function WorkspaceNode({
           }}
         />
         <div className="split-child" style={{ flex: 1 - node.ratio }}>
-          <WorkspaceNode node={node.second} {...props} />
+          <WorkspaceNode
+            node={node.second}
+            rootIsSplit={rootIsSplit}
+            {...props}
+          />
         </div>
       </div>
     );
@@ -180,7 +194,9 @@ function WorkspaceNode({
         pane={node}
         tabs={workspace.tabs}
         profiles={profiles}
+        canClosePane={rootIsSplit}
         onCloseTab={props.onCloseTab}
+        onClosePane={props.onClosePane}
         onNewQuery={props.onNewQuery}
       />
       <div

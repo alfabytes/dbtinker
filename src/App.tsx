@@ -7,6 +7,7 @@ import {
   type HostKeyPolicy,
   type ResolvedSecrets,
   type SecretKind,
+  type SplitNode,
 } from "./lib/ipc";
 import { resolveTheme, watchTheme } from "./lib/themes";
 import { useConnectionsStore } from "./state/connections";
@@ -65,6 +66,12 @@ const sessionIds = (request: AppCloseRequest) => [
     ...request.runningSqlSessionIds,
   ]),
 ];
+function findPaneTabIds(node: SplitNode, paneId: string): string[] | null {
+  if (node.type === "pane") return node.id === paneId ? node.tabIds : null;
+  return (
+    findPaneTabIds(node.first, paneId) ?? findPaneTabIds(node.second, paneId)
+  );
+}
 
 export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const connections = useConnectionsStore();
@@ -331,6 +338,72 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     },
     [report],
   );
+  const closePane = useCallback(
+    async (paneId: string) => {
+      if (lifecycleBusy.current) return;
+      const snapshot = useWorkspaceStore.getState();
+      if (snapshot.layout.type !== "split") return;
+      const paneTabIds = findPaneTabIds(snapshot.layout, paneId);
+      if (!paneTabIds) return;
+      lifecycleBusy.current = true;
+      let release: (() => void) | undefined;
+      try {
+        if (paneTabIds.length > 0) {
+          release = useStagedEditsStore
+            .getState()
+            .lockTabsForClose(paneTabIds);
+          if (!release) {
+            setNotice(
+              "A table commit is in progress. Wait for it to finish, then retry.",
+            );
+            return;
+          }
+          const activity = await ipc.getSqlActivity();
+          const work = useWorkspaceStore
+            .getState()
+            .hasUnsavedWork(
+              useStagedEditsStore.getState(),
+              sessionIds(activity),
+            );
+          const hasDirty = paneTabIds.some(
+            (id) =>
+              work.dirtyTabs.includes(id) || work.openTxTabs.includes(id),
+          );
+          if (
+            hasDirty &&
+            !window.confirm(
+              "Close this pane? Staged edits will be discarded and active SQL work will be stopped and rolled back.",
+            )
+          )
+            return;
+          const liveTabs = useWorkspaceStore.getState().tabs;
+          const sqlTabs = paneTabIds
+            .map((id) => liveTabs[id])
+            .filter((tab): tab is Extract<typeof tab, { type: "sql" }> =>
+              tab?.type === "sql",
+            );
+          const closeResults = await Promise.allSettled(
+            sqlTabs.map((tab) => ipc.closeSqlSession(tab.sessionId ?? tab.id)),
+          );
+          const failedClose = closeResults.find(
+            (result) => result.status === "rejected",
+          );
+          if (failedClose?.status === "rejected") report(failedClose.reason);
+          for (const id of paneTabIds) {
+            useStagedEditsStore.getState().clearTab(id);
+          }
+        }
+        useWorkspaceStore.getState().closePane(paneId);
+        await useWorkspaceStore.getState().flushWorkspace();
+      } catch (error) {
+        report(error);
+      } finally {
+        release?.();
+        lifecycleBusy.current = false;
+      }
+    },
+    [report],
+  );
   const closeApp = useCallback(
     async (activity: AppCloseRequest) => {
       if (lifecycleBusy.current) return;
@@ -402,6 +475,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       const state = useWorkspaceStore.getState();
       if (state.activeTabId)
         void closeTab(state.activePaneId, state.activeTabId);
+      else if (state.layout.type === "split")
+        void closePane(state.activePaneId);
     };
     register(
       ipc.onAppCloseRequested((request) => {
@@ -431,7 +506,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       cleanups.forEach((cleanup) => cleanup());
       document.removeEventListener("keydown", keydown);
     };
-  }, [ready, closeApp, closeTab, report]);
+  }, [ready, closeApp, closePane, closeTab, report]);
 
   async function disconnect(connectionId: string) {
     if (lifecycleBusy.current) return false;
@@ -663,6 +738,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             slots={slots}
             onReconnect={reconnect}
             onCloseTab={(paneId, tabId) => void closeTab(paneId, tabId)}
+            onClosePane={(paneId) => void closePane(paneId)}
             onNewQuery={newQuery}
           />
         </div>
