@@ -1,0 +1,776 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DataGridTab } from "../DataGrid/DataGridTab";
+import { DefinitionView } from "../DefinitionView/DefinitionView";
+import { SplitWorkspace } from "../SplitWorkspace/SplitWorkspace";
+import {
+  ipc,
+  type CellValue,
+  type ColumnInfo,
+  type TablePage,
+  type TableTab,
+} from "../../lib/ipc";
+import { useStagedEditsStore } from "../../state/staged-edits";
+import { useConnectionsStore } from "../../state/connections";
+import { useWorkspaceStore } from "../../state/workspace";
+import { save } from "@tauri-apps/plugin-dialog";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  save: vi.fn().mockResolvedValue("/tmp/users.csv"),
+}));
+const text = (value: string, truncated = false): CellValue => ({
+  kind: "text",
+  value: { value, truncated, byteLen: value.length },
+});
+const column = (name: string, dataType = "text", extra = {}): ColumnInfo => ({
+  name,
+  dataType,
+  nullable: true,
+  isPrimaryKey: false,
+  isForeignKey: false,
+  ...extra,
+});
+const tab: TableTab = {
+  id: "users",
+  title: "users",
+  type: "table",
+  table: "users",
+  schema: "public",
+  profileId: "local",
+  connectionId: "live",
+};
+let page: TablePage;
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(save).mockResolvedValue("/tmp/users.csv");
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1400);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+  useStagedEditsStore.setState({ tabs: {} });
+  useWorkspaceStore
+    .getState()
+    .restoreWorkspace({ tabs: [], sidebarOpen: true });
+  useWorkspaceStore.getState().openTab(tab);
+  useConnectionsStore.setState({
+    openConnections: {
+      live: {
+        connectionId: "live",
+        profileId: "local",
+        name: "Local",
+        engine: "postgres",
+        readOnly: false,
+      },
+    },
+  });
+  page = {
+    columns: [
+      column("id", "bigint", { isPrimaryKey: true }),
+      column("name"),
+      column("empty"),
+      column("missing"),
+      column("active", "boolean"),
+      column("data", "bytea"),
+    ],
+    rows: [
+      [
+        { kind: "int", value: "9007199254740993" },
+        text("Alice"),
+        text(""),
+        { kind: "null" },
+        { kind: "bool", value: true },
+        { kind: "binary", value: { byteLen: 12, previewHex: "abcd" } },
+      ],
+    ],
+    rowKeys: [[["id", { kind: "int", value: "9007199254740993" }]]],
+    primaryKey: ["id"],
+    foreignKeys: [],
+    page: 1,
+    pageSize: 100,
+    totalRows: 200,
+    totalRowsEstimated: false,
+    editable: true,
+  };
+  vi.spyOn(ipc, "fetchTablePage").mockImplementation(async () => page);
+  vi.spyOn(ipc, "fetchTableCellValue").mockResolvedValue(text("full value"));
+  vi.spyOn(ipc, "previewStagedChanges").mockResolvedValue([
+    "UPDATE users SET name = 'Bob';",
+  ]);
+  vi.spyOn(ipc, "commitStagedChanges").mockResolvedValue({
+    deleted: 0,
+    updated: 1,
+    inserted: 0,
+    elapsedMs: 1,
+  });
+  vi.spyOn(ipc, "getTableStructure").mockImplementation(async () => ({
+    name: "users",
+    kind: "table",
+    columns: page.columns,
+    indexes: [
+      { name: "users_pk", columns: ["id"], unique: true, primary: true },
+    ],
+    foreignKeys: [
+      {
+        name: "team_fk",
+        columns: ["team"],
+        referencedTable: "teams",
+        referencedColumns: ["id"],
+        onDelete: "CASCADE",
+      },
+    ],
+    checkConstraints: [{ name: "positive", expression: "id > 0" }],
+    ddl: "CREATE TABLE users (id bigint);",
+  }));
+  vi.spyOn(ipc, "onExportProgress").mockResolvedValue(vi.fn());
+});
+afterEach(cleanup);
+async function editName() {
+  fireEvent.doubleClick(
+    await screen.findByRole("gridcell", { name: "name: Alice" }),
+  );
+  fireEvent.change(screen.getByLabelText("Edit name"), {
+    target: { value: "Bob" },
+  });
+  fireEvent.keyDown(screen.getByLabelText("Edit name"), { key: "Enter" });
+}
+it("distinguishes lossless cell kinds and fetches truncated content with the exact row key", async () => {
+  page.rows[0][1] = text("short…", true);
+  page.rowKeys[0] = [["id", text("untruncated primary key")]];
+  render(<DataGridTab tab={tab} />);
+  expect(await screen.findByText("9007199254740993")).toBeTruthy();
+  for (const value of ["NULL", '""', "true", "<binary 12 bytes>"])
+    expect(screen.getByText(value)).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Inspect truncated value" }),
+  );
+  expect(await screen.findByText("full value")).toBeTruthy();
+  expect(ipc.fetchTableCellValue).toHaveBeenCalledWith("live", {
+    schema: "public",
+    table: "users",
+    column: "name",
+    pk: [["id", text("untruncated primary key")]],
+  });
+});
+it("stages, previews and retains edits on commit failure, then commits with Cmd+S", async () => {
+  vi.mocked(ipc.commitStagedChanges).mockRejectedValueOnce({
+    kind: "sql",
+    data: { message: "constraint failed" },
+  });
+  render(<DataGridTab tab={tab} />);
+  await editName();
+  expect(screen.getByText("1 pending change")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Preview SQL" }));
+  expect(
+    await screen.findByText("UPDATE users SET name = 'Bob';"),
+  ).toBeTruthy();
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Commit/ }));
+  expect(await screen.findByText("constraint failed")).toBeTruthy();
+  expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(1);
+  fireEvent.keyDown(screen.getByRole("region", { name: "users data" }), {
+    key: "s",
+    metaKey: true,
+  });
+  await waitFor(() =>
+    expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(0),
+  );
+  expect(ipc.commitStagedChanges).toHaveBeenLastCalledWith(
+    "live",
+    "public",
+    "users",
+    [
+      {
+        op: "update",
+        pk: [["id", { kind: "int", value: "9007199254740993" }]],
+        changes: [["name", text("Bob")]],
+      },
+    ],
+  );
+});
+it("guards page, sort and filter transitions with Commit, Discard and Cancel", async () => {
+  render(<DataGridTab tab={tab} />);
+  await editName();
+  fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+  const guard = screen.getByRole("dialog", { name: "Pending changes" });
+  expect(within(guard).getByRole("button", { name: "Commit" })).toBeTruthy();
+  fireEvent.click(within(guard).getByRole("button", { name: "Cancel" }));
+  expect(ipc.fetchTablePage).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Sort name" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Discard" }),
+  );
+  await waitFor(() =>
+    expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(0),
+  );
+});
+it.each(["no_primary_key", "read_only_connection", "missing_row_key"])(
+  "blocks unsafe inline editing for %s",
+  async (reason) => {
+    if (reason === "missing_row_key") page.rowKeys = [[]];
+    else if (reason === "no_primary_key")
+      Object.assign(page, { editable: false, readOnlyReason: reason });
+    else
+      useConnectionsStore.setState({
+        openConnections: {
+          live: {
+            ...useConnectionsStore.getState().openConnections.live,
+            readOnly: true,
+          },
+        },
+      });
+    render(<DataGridTab tab={tab} />);
+    fireEvent.doubleClick(
+      await screen.findByRole("gridcell", { name: "name: Alice" }),
+    );
+    expect(screen.queryByLabelText("Edit name")).toBeNull();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Delete row 1",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    if (reason !== "missing_row_key")
+      expect(screen.getByText(/Read-only/)).toBeTruthy();
+  },
+);
+it("resolves full composite FK values and opens the referenced table with all filters", async () => {
+  page.columns = [
+    column("id"),
+    column("team", "text", { isForeignKey: true }),
+    column("tenant"),
+  ];
+  page.rows = [
+    [
+      text("pk preview", true),
+      text("team preview", true),
+      { kind: "int", value: "9007199254740993" },
+    ],
+  ];
+  page.rowKeys = [[["id", text("full pk")]]];
+  page.foreignKeys = [
+    {
+      name: "team_fk",
+      columns: ["tenant", "team"],
+      referencedSchema: "org",
+      referencedTable: "teams",
+      referencedColumns: ["tenant_id", "name"],
+    },
+  ];
+  vi.mocked(ipc.fetchTableCellValue).mockResolvedValue(text("full team"));
+  vi.spyOn(ipc, "peekForeignKey").mockResolvedValue({
+    columns: ["name"],
+    values: [text("Team A")],
+  });
+  render(<DataGridTab tab={tab} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Peek team_fk from team" }),
+  );
+  expect(await screen.findByText("Team A")).toBeTruthy();
+  expect(ipc.peekForeignKey).toHaveBeenCalledWith("live", {
+    referencedSchema: "org",
+    referencedTable: "teams",
+    referencedColumns: ["tenant_id", "name"],
+    values: [{ kind: "int", value: "9007199254740993" }, text("full team")],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Open table filtered" }));
+  expect(Object.values(useWorkspaceStore.getState().tabs)).toContainEqual(
+    expect.objectContaining({
+      table: "teams",
+      connectionId: "live",
+      filters: [
+        { column: "tenant_id", op: "eq", value: "9007199254740993" },
+        { column: "name", op: "eq", value: "full team" },
+      ],
+    }),
+  );
+});
+it("renders read-only structure metadata and copyable DDL", async () => {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+  });
+  render(<DataGridTab tab={tab} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
+  for (const value of [
+    "users_pk",
+    "team_fk",
+    "positive",
+    "CREATE TABLE users (id bigint);",
+  ])
+    expect(await screen.findByText(value)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "+ Add Row" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Copy SQL" }));
+  expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+    "CREATE TABLE users (id bigint);",
+  );
+});
+it("exports through native Save, reports progress and cancels the running export", async () => {
+  let progress: Parameters<typeof ipc.onExportProgress>[0] = () => {};
+  vi.mocked(ipc.onExportProgress).mockImplementation(async (fn) => {
+    progress = fn;
+    return vi.fn();
+  });
+  vi.spyOn(ipc, "exportTable").mockImplementation(async (_id, exportId) => {
+    progress({ exportId, rowsExported: 150 });
+    return new Promise(() => {});
+  });
+  vi.spyOn(ipc, "cancelExport").mockResolvedValue(undefined);
+  render(<DataGridTab tab={tab} />);
+  await waitFor(() =>
+    expect(
+      (screen.getByRole("button", { name: "Export" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Export" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Choose destination & export" }),
+  );
+  expect(await screen.findByText("150 rows exported")).toBeTruthy();
+  expect(save).toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel export" }));
+  await waitFor(() =>
+    expect(ipc.cancelExport).toHaveBeenCalledWith(expect.any(String)),
+  );
+});
+it("opens a definition in a SQL tab on the same connection", async () => {
+  vi.spyOn(ipc, "getObjectDefinition").mockResolvedValue({
+    name: "total",
+    kind: "function",
+    signature: "total(integer)",
+    definitionSql: "CREATE FUNCTION total() RETURNS int;",
+  });
+  render(
+    <DefinitionView
+      tab={{ ...tab, type: "definition", name: "total", kind: "function" }}
+    />,
+  );
+  expect(await screen.findByText("total(integer)")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open in SQL Editor" }));
+  expect(Object.values(useWorkspaceStore.getState().tabs)).toContainEqual(
+    expect.objectContaining({
+      type: "sql",
+      profileId: "local",
+      connectionId: "live",
+      sql: "CREATE FUNCTION total() RETURNS int;",
+    }),
+  );
+});
+
+it("saves the active inline draft before Cmd+S commits", async () => {
+  render(<DataGridTab tab={tab} />);
+  fireEvent.keyDown(
+    await screen.findByRole("gridcell", { name: "name: Alice" }),
+    { key: "Enter" },
+  );
+  fireEvent.change(screen.getByLabelText("Edit name"), {
+    target: { value: "Draft" },
+  });
+  fireEvent.keyDown(screen.getByLabelText("Edit name"), {
+    key: "s",
+    metaKey: true,
+  });
+  await waitFor(() =>
+    expect(ipc.commitStagedChanges).toHaveBeenCalledWith(
+      "live",
+      "public",
+      "users",
+      [
+        {
+          op: "update",
+          pk: [["id", { kind: "int", value: "9007199254740993" }]],
+          changes: [["name", text("Draft")]],
+        },
+      ],
+    ),
+  );
+});
+it("retains changes and the navigation guard after a failed guarded commit", async () => {
+  vi.mocked(ipc.commitStagedChanges).mockRejectedValueOnce({
+    kind: "concurrentModification",
+    data: { expected: 1, actual: 0 },
+  });
+  render(<DataGridTab tab={tab} />);
+  await editName();
+  fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Commit" }),
+  );
+  await screen.findByText("concurrentModification");
+  expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(1);
+  expect(ipc.fetchTablePage).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("dialog", { name: "Pending changes" })).toBeTruthy();
+});
+it("uses exact row snapshots for deletes even after editing the visible key", async () => {
+  page.rows[0][0] = text("key preview", true);
+  page.rowKeys[0] = [["id", text("full original key")]];
+  render(<DataGridTab tab={tab} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Delete row 1" }));
+  expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toEqual([
+    { op: "delete", pk: [["id", text("full original key")]] },
+  ]);
+});
+it.each([
+  [
+    "postgres",
+    "boolean",
+    { kind: "bool", value: true },
+    "false",
+    { kind: "bool", value: false },
+  ],
+  [
+    "mysql",
+    "tinyint(1)",
+    { kind: "int", value: "1" },
+    "0",
+    { kind: "int", value: "0" },
+  ],
+  [
+    "sqlite",
+    "BOOLEAN",
+    { kind: "int", value: "1" },
+    "0",
+    { kind: "int", value: "0" },
+  ],
+  [
+    "postgres",
+    "numeric",
+    { kind: "decimal", value: "1.00" },
+    "9007199254740993.001",
+    { kind: "decimal", value: "9007199254740993.001" },
+  ],
+  [
+    "postgres",
+    "bigint",
+    { kind: "null" },
+    "9007199254740993",
+    { kind: "int", value: "9007199254740993" },
+  ],
+] as const)(
+  "preserves typed edits for %s %s",
+  async (_engine, type, value, input, expected) => {
+    page.columns[1].dataType = type;
+    page.rows[0][1] = value;
+    render(<DataGridTab tab={tab} />);
+    fireEvent.doubleClick(
+      await screen.findByRole("gridcell", {
+        name: `name: ${value.kind === "null" ? "NULL" : value.value}`,
+      }),
+    );
+    fireEvent.change(screen.getByLabelText("Edit name"), {
+      target: { value: input },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toEqual([
+      {
+        op: "update",
+        pk: [["id", { kind: "int", value: "9007199254740993" }]],
+        changes: [["name", expected]],
+      },
+    ]);
+  },
+);
+it("blocks generated columns and distinguishes omitted insert values from NULL", async () => {
+  page.columns[0].isGenerated = true;
+  render(<DataGridTab tab={tab} />);
+  fireEvent.doubleClick(
+    await screen.findByRole("gridcell", { name: "id: 9007199254740993" }),
+  );
+  expect(screen.queryByLabelText("Edit id")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "+ Add Row" }));
+  expect(screen.getAllByText("DEFAULT").length).toBe(6);
+  fireEvent.doubleClick(
+    screen.getAllByRole("gridcell", { name: "name: NULL" })[0],
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Set NULL" }));
+  expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toEqual([
+    { op: "insert", values: [["name", { kind: "null" }]] },
+  ]);
+});
+it("virtualizes rows and columns instead of mounting the full table", async () => {
+  page.columns = Array.from({ length: 100 }, (_, index) =>
+    column(`column_${index}`),
+  );
+  page.rows = Array.from({ length: 1000 }, () =>
+    Array.from({ length: 100 }, () => text("value")),
+  );
+  page.rowKeys = page.rows.map((_, index) => [
+    ["id", { kind: "int", value: String(index) }],
+  ]);
+  render(<DataGridTab tab={tab} />);
+  await screen.findByRole("button", { name: "Sort column_0" });
+  expect(screen.getAllByRole("row").length).toBeLessThan(40);
+  expect(screen.getAllByRole("columnheader").length).toBeLessThan(15);
+  expect(screen.queryByRole("button", { name: "Sort column_99" })).toBeNull();
+});
+it("mounts the actual table view by default while preserving slot overrides", async () => {
+  const props = {
+    onReconnect: vi.fn(),
+    onCloseTab: vi.fn(),
+    onNewQuery: vi.fn(),
+  };
+  const { rerender } = render(<SplitWorkspace {...props} />);
+  expect(await screen.findByRole("grid", { name: "users" })).toBeTruthy();
+  rerender(
+    <SplitWorkspace {...props} slots={{ table: () => <p>Custom table</p> }} />,
+  );
+  expect(screen.getByText("Custom table")).toBeTruthy();
+});
+it("commits only the active table when the global Save shortcut is used", async () => {
+  render(<DataGridTab tab={tab} />);
+  await editName();
+  const other = { ...tab, id: "other", table: "other" };
+  useWorkspaceStore.getState().openTab(other);
+  fireEvent.keyDown(document, { key: "s", metaKey: true });
+  expect(ipc.commitStagedChanges).not.toHaveBeenCalled();
+  useWorkspaceStore
+    .getState()
+    .setActiveTab(useWorkspaceStore.getState().activePaneId, tab.id);
+  fireEvent.keyDown(document, { key: "s", metaKey: true });
+  await waitFor(() =>
+    expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(0),
+  );
+});
+it("applies structured filters, raw WHERE, page size and additive sorting on the server", async () => {
+  render(<DataGridTab tab={tab} />);
+  await screen.findByRole("gridcell", { name: "name: Alice" });
+  fireEvent.click(screen.getByRole("button", { name: "+ Filter" }));
+  fireEvent.change(screen.getByLabelText("Filter column 1"), {
+    target: { value: "name" },
+  });
+  fireEvent.change(screen.getByLabelText("Filter value 1"), {
+    target: { value: "Alice" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+  await waitFor(() =>
+    expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+      "live",
+      expect.objectContaining({
+        filters: [{ column: "name", op: "eq", value: "Alice" }],
+        page: 1,
+      }),
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      (screen.getByRole("button", { name: "Sort id" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Sort id" }));
+  await waitFor(() =>
+    expect(
+      (screen.getByRole("button", { name: "Sort name" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Sort name" }), {
+    shiftKey: true,
+  });
+  await waitFor(() =>
+    expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+      "live",
+      expect.objectContaining({
+        sorts: [
+          { column: "id", desc: false },
+          { column: "name", desc: false },
+        ],
+      }),
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      (screen.getByLabelText("Rows per page") as HTMLSelectElement).disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Sort id" }), {
+    shiftKey: true,
+  });
+  await waitFor(() =>
+    expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+      "live",
+      expect.objectContaining({
+        sorts: [
+          { column: "id", desc: true },
+          { column: "name", desc: false },
+        ],
+      }),
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      (screen.getByLabelText("Rows per page") as HTMLSelectElement).disabled,
+    ).toBe(false),
+  );
+  fireEvent.change(screen.getByLabelText("Rows per page"), {
+    target: { value: "500" },
+  });
+  await waitFor(() =>
+    expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+      "live",
+      expect.objectContaining({ pageSize: 500 }),
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      (
+        screen
+          .getByRole("button", { name: "Apply filters" })
+          .closest("fieldset") as HTMLFieldSetElement
+      ).disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByLabelText("Raw WHERE"));
+  fireEvent.change(screen.getByLabelText("WHERE clause"), {
+    target: { value: "id > 100" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+  await waitFor(() =>
+    expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+      "live",
+      expect.objectContaining({ filters: [], rawWhere: "id > 100" }),
+    ),
+  );
+});
+it.each(["dirty", "different filters"])(
+  "keeps an existing FK target with %s intact and opens a separate filtered tab",
+  async (condition) => {
+    page.columns[1].isForeignKey = true;
+    page.foreignKeys = [
+      {
+        name: "person_fk",
+        columns: ["name"],
+        referencedTable: "people",
+        referencedColumns: ["name"],
+      },
+    ];
+    vi.spyOn(ipc, "peekForeignKey").mockResolvedValue({
+      columns: ["name"],
+      values: [text("Alice")],
+    });
+    render(<DataGridTab tab={tab} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Peek person_fk from name" }),
+    );
+    await screen.findByRole("button", { name: "Open table filtered" });
+    await screen.findByText("people", { selector: "h2" });
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole("button", {
+            name: "Open table filtered",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open table filtered" }),
+    );
+    const target = Object.values(useWorkspaceStore.getState().tabs).find(
+      (item) => item.type === "table" && item.table === "people",
+    )!;
+    if (condition === "dirty")
+      useStagedEditsStore.getState().stageInsertRow(target.id);
+    else useWorkspaceStore.getState().updateTab(target.id, { filters: [] });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Peek person_fk from name" }),
+    );
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole("button", {
+            name: "Open table filtered",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open table filtered" }),
+    );
+    expect(
+      Object.values(useWorkspaceStore.getState().tabs).filter(
+        (item) => item.type === "table" && item.table === "people",
+      ),
+    ).toHaveLength(2);
+    if (condition === "dirty")
+      expect(useStagedEditsStore.getState().pendingCount(target.id)).toBe(1);
+    else
+      expect(
+        (useWorkspaceStore.getState().tabs[target.id] as TableTab).filters,
+      ).toEqual([]);
+  },
+);
+it("fetches the complete binary FK value before peeking", async () => {
+  page.columns[1].isForeignKey = true;
+  page.foreignKeys = [
+    {
+      name: "binary_fk",
+      columns: ["name"],
+      referencedTable: "blobs",
+      referencedColumns: ["id"],
+    },
+  ];
+  page.rows[0][1] = {
+    kind: "binary",
+    value: { byteLen: 65, previewHex: "00".repeat(32) },
+  };
+  const full: CellValue = {
+    kind: "binary",
+    value: { byteLen: 65, previewHex: "00".repeat(65) },
+  };
+  vi.mocked(ipc.fetchTableCellValue).mockResolvedValue(full);
+  vi.spyOn(ipc, "peekForeignKey").mockResolvedValue({
+    columns: ["label"],
+    values: [text("Binary target")],
+  });
+  render(<DataGridTab tab={tab} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Peek binary_fk from name" }),
+  );
+  expect(await screen.findByText("Binary target")).toBeTruthy();
+  expect(ipc.peekForeignKey).toHaveBeenCalledWith(
+    "live",
+    expect.objectContaining({ values: [full] }),
+  );
+});
+it("peeks the staged FK value shown in the cell", async () => {
+  page.columns[1].isForeignKey = true;
+  page.foreignKeys = [
+    {
+      name: "name_fk",
+      columns: ["name"],
+      referencedTable: "people",
+      referencedColumns: ["name"],
+    },
+  ];
+  vi.spyOn(ipc, "peekForeignKey").mockResolvedValue({
+    columns: ["name"],
+    values: [text("Bob")],
+  });
+  render(<DataGridTab tab={tab} />);
+  await editName();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Peek name_fk from name" }),
+  );
+  await waitFor(() =>
+    expect(ipc.peekForeignKey).toHaveBeenCalledWith(
+      "live",
+      expect.objectContaining({ values: [text("Bob")] }),
+    ),
+  );
+});

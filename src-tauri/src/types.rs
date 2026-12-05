@@ -304,6 +304,8 @@ pub struct ColumnInfo {
     #[serde(default)]
     pub is_foreign_key: bool,
     #[serde(default)]
+    pub is_generated: bool,
+    #[serde(default)]
     pub comment: Option<String>,
 }
 

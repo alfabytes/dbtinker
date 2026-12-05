@@ -1126,6 +1126,14 @@ async fn generated_columns_nullable_keys_and_exact_composite_keys() {
         ["_rowid_", "computed", "k", "b", "value"]
     );
     assert_eq!(page.primary_key, ["k", "b"]);
+    let serialized_columns = serde_json::to_value(&page.columns).unwrap();
+    assert_eq!(serialized_columns[1]["isGenerated"], true);
+    assert_eq!(serialized_columns[2]["isGenerated"], false);
+    let structure = driver.get_table_structure(None, "items").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&structure.columns).unwrap()[1]["isGenerated"],
+        true
+    );
     assert_eq!(page.rows[2][1], CellValue::Int("11000".into()));
     assert!(page.row_keys[0].is_empty());
     assert!(page.row_keys[1].is_empty());

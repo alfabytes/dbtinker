@@ -10,6 +10,8 @@ import type {
 import { useWorkspaceStore } from "../../state/workspace";
 import { useConnectionsStore } from "../../state/connections";
 import { PaneTabBar } from "./PaneTabBar";
+import { DataGridTab } from "../DataGrid/DataGridTab";
+import { DefinitionView } from "../DefinitionView/DefinitionView";
 
 export interface WorkspaceSlots {
   table?: (tab: TableTab) => ReactNode;
@@ -124,11 +126,19 @@ function WorkspaceNode({
         </div>
       );
     const rendered =
-      tab.type === "table"
-        ? props.slots?.table?.(tab)
-        : tab.type === "sql"
-          ? props.slots?.sql?.(tab)
-          : props.slots?.definition?.(tab);
+      tab.type === "table" ? (
+        props.slots?.table ? (
+          props.slots.table(tab)
+        ) : (
+          <DataGridTab key={tab.id} tab={tab} />
+        )
+      ) : tab.type === "sql" ? (
+        props.slots?.sql?.(tab)
+      ) : props.slots?.definition ? (
+        props.slots.definition(tab)
+      ) : (
+        <DefinitionView key={tab.id} tab={tab} />
+      );
     return (
       rendered ?? (
         <div className="pane-placeholder">

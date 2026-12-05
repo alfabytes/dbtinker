@@ -95,6 +95,7 @@ export interface ColumnInfo {
   defaultExpr?: string | null;
   isPrimaryKey: boolean;
   isForeignKey: boolean;
+  isGenerated?: boolean;
   comment?: string | null;
 }
 

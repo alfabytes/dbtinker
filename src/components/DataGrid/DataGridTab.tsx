@@ -1,0 +1,847 @@
+import { useEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  ipc,
+  type CellValue,
+  type ColumnInfo,
+  type ForeignKeyInfo,
+  type RowKey,
+  type SortSpec,
+  type TablePage,
+  type TablePageRequest,
+  type TableTab,
+} from "../../lib/ipc";
+import { useConnectionsStore } from "../../state/connections";
+import { stagedRowId, useStagedEditsStore } from "../../state/staged-edits";
+import { useWorkspaceStore } from "../../state/workspace";
+import { Modal } from "../ConnectionModal/Modal";
+import { CellRenderer } from "./CellRenderer";
+import {
+  CellInspectorPopover,
+  type CellInspectorPopoverProps,
+} from "./CellInspectorPopover";
+import { CellEditor } from "./CellEditor";
+import { FilterBar } from "./FilterBar";
+import { StructureView } from "./StructureView";
+import { StagedChangesBar } from "./StagedChangesBar";
+import { FkQuickPeekPopover } from "./FkQuickPeekPopover";
+import { ExportModal } from "./ExportModal";
+import { cellText, errorText, isTruncated, needsFullValue } from "./cells";
+import "./data-grid.css";
+
+type Editing = {
+  row: number;
+  column: number;
+  value: CellValue;
+  original: CellValue;
+  pk: RowKey;
+  insertId?: string;
+};
+type Peek = { foreignKey: ForeignKeyInfo; row: CellValue[]; pk: RowKey };
+const emptyKey: RowKey = [];
+const rowHeight = 34;
+const columnWidth = 190;
+function reasonLabel(reason?: string | null) {
+  if (reason === "no_primary_key") return "Read-only (no primary key)";
+  if (reason === "view") return "Read-only (view)";
+  return reason ? `Read-only (${reason.replaceAll("_", " ")})` : "Read-only";
+}
+export function DataGridTab({ tab }: { tab: TableTab }) {
+  const [view, setView] = useState<"data" | "structure">("data");
+  const [request, setRequest] = useState<TablePageRequest>({
+    schema: tab.schema,
+    table: tab.table,
+    filters: tab.filters ?? [],
+    sorts: [],
+    page: 1,
+    pageSize: 100,
+  });
+  const [page, setPage] = useState<TablePage>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [editing, setEditing] = useState<Editing>();
+  const [inspector, setInspector] =
+    useState<Omit<CellInspectorPopoverProps, "onClose">>();
+  const [peek, setPeek] = useState<Peek>();
+  const [exportOpen, setExportOpen] = useState(false);
+  const [preview, setPreview] = useState<string[]>();
+  const [transition, setTransition] = useState<() => void>();
+  const viewport = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
+  const loadVersion = useRef(0);
+  const edits = useStagedEditsStore((state) => state.tabs[tab.id]);
+  const count = useStagedEditsStore((state) => state.pendingCount(tab.id));
+  const connection = useConnectionsStore((state) =>
+    tab.connectionId ? state.openConnections[tab.connectionId] : undefined,
+  );
+  const editable =
+    !!page?.editable && !connection?.readOnly && tab.objectKind !== "view";
+  const disabled = busy || loading;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    const version = ++loadVersion.current;
+    setLoading(true);
+    setError("");
+    setEditing(undefined);
+    if (!tab.connectionId) {
+      setLoading(false);
+      return;
+    }
+    void ipc
+      .fetchTablePage(tab.connectionId, request)
+      .then((result) => {
+        if (version === loadVersion.current && mounted.current) {
+          setPage(result);
+          viewport.current?.scrollTo?.({ top: 0, left: 0 });
+        }
+      })
+      .catch((reason) => {
+        if (version === loadVersion.current && mounted.current) {
+          setPage(undefined);
+          setError(errorText(reason));
+        }
+      })
+      .finally(() => {
+        if (version === loadVersion.current && mounted.current)
+          setLoading(false);
+      });
+    return () => {
+      loadVersion.current++;
+    };
+  }, [tab.connectionId, request, revision]);
+  const columns = page?.columns ?? [];
+  const totalRowCount = (page?.rows.length ?? 0) + (edits?.inserts.length ?? 0);
+  const rowVirtualizer = useVirtualizer({
+    count: totalRowCount,
+    getScrollElement: () => viewport.current,
+    estimateSize: () => rowHeight,
+    overscan: 8,
+  });
+  const columnVirtualizer = useVirtualizer({
+    horizontal: true,
+    count: columns.length + 1,
+    getScrollElement: () => viewport.current,
+    estimateSize: (index) => (index === 0 ? 50 : columnWidth),
+    overscan: 2,
+  });
+  async function commit(): Promise<boolean> {
+    if (busyRef.current || !editable || !tab.connectionId) return false;
+    const ops = useStagedEditsStore.getState().toStagedOps(tab.id);
+    if (!ops.length) return true;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    setEditing(undefined);
+    try {
+      await ipc.commitStagedChanges(
+        tab.connectionId,
+        tab.schema,
+        tab.table,
+        ops,
+      );
+      useStagedEditsStore.getState().clearTab(tab.id);
+      if (mounted.current) setRevision((value) => value + 1);
+      return true;
+    } catch (reason) {
+      if (mounted.current) setError(errorText(reason));
+      return false;
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "s" &&
+        useWorkspaceStore.getState().activeTabId === tab.id &&
+        !document.querySelector('[role="dialog"]')
+      ) {
+        event.preventDefault();
+        void commit();
+      }
+    }
+    document.addEventListener("keydown", shortcut);
+    return () => document.removeEventListener("keydown", shortcut);
+  });
+  function guard(action: () => void) {
+    if (busyRef.current || loading) return;
+    if (useStagedEditsStore.getState().pendingCount(tab.id)) {
+      setTransition(() => action);
+      return;
+    }
+    action();
+  }
+  function changeRequest(next: TablePageRequest) {
+    guard(() => {
+      setEditing(undefined);
+      setRequest(next);
+      useWorkspaceStore.getState().updateTab(tab.id, { filters: next.filters });
+    });
+  }
+  async function previewSql() {
+    if (!tab.connectionId || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const sql = await ipc.previewStagedChanges(
+        tab.connectionId,
+        tab.schema,
+        tab.table,
+        useStagedEditsStore.getState().toStagedOps(tab.id),
+      );
+      if (mounted.current) setPreview(sql);
+    } catch (reason) {
+      if (mounted.current) setError(errorText(reason));
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+  function fullCell(column: string, pk: RowKey) {
+    return () =>
+      ipc.fetchTableCellValue(tab.connectionId!, {
+        schema: tab.schema,
+        table: tab.table,
+        column,
+        pk,
+      });
+  }
+  async function startEdit(
+    row: number,
+    col: number,
+    value: CellValue,
+    pk: RowKey,
+    insertId?: string,
+  ) {
+    const column = columns[col];
+    if (
+      disabled ||
+      !editable ||
+      (!insertId && !pk.length) ||
+      column.isGenerated ||
+      value.kind === "binary" ||
+      (pk.length && edits?.deletes[stagedRowId(pk)])
+    )
+      return;
+    const version = loadVersion.current;
+    try {
+      const full = isTruncated(value)
+        ? await fullCell(column.name, pk)()
+        : value;
+      if (
+        mounted.current &&
+        version === loadVersion.current &&
+        !busyRef.current
+      )
+        setEditing({
+          row,
+          column: col,
+          value: full,
+          original: full,
+          pk,
+          insertId,
+        });
+    } catch (reason) {
+      if (mounted.current) setError(errorText(reason));
+    }
+  }
+  function saveCell(value: CellValue) {
+    if (!editing || !editable || busyRef.current) return;
+    const store = useStagedEditsStore.getState();
+    if (editing.insertId)
+      store.updateInsertedCell(
+        tab.id,
+        editing.insertId,
+        columns[editing.column].name,
+        value,
+      );
+    else
+      store.stageCellEdit(
+        tab.id,
+        editing.pk,
+        columns[editing.column].name,
+        editing.original,
+        value,
+      );
+    setEditing(undefined);
+  }
+  function sort(column: ColumnInfo, additive: boolean) {
+    const previous = request.sorts?.find((sort) => sort.column === column.name);
+    let next: SortSpec[] = [];
+    if (additive) {
+      next = (request.sorts ?? []).flatMap((sort) =>
+        sort.column !== column.name
+          ? [sort]
+          : sort.desc
+            ? []
+            : [{ ...sort, desc: true }],
+      );
+      if (!previous) next.push({ column: column.name, desc: false });
+    } else if (!previous?.desc)
+      next = [{ column: column.name, desc: !!previous }];
+    changeRequest({ ...request, page: 1, sorts: next });
+  }
+  function focusCell(row: number, col: number) {
+    if (row < 0 || row >= totalRowCount || col < 0 || col >= columns.length)
+      return;
+    rowVirtualizer.scrollToIndex(row);
+    columnVirtualizer.scrollToIndex(col + 1);
+    requestAnimationFrame(() =>
+      viewport.current
+        ?.querySelector<HTMLElement>(
+          `[data-row="${row}"][data-column="${col}"]`,
+        )
+        ?.focus(),
+    );
+  }
+  return (
+    <section
+      className="data-grid-tab"
+      role="region"
+      aria-label={`${tab.table} data`}
+    >
+      <div className="grid-toolbar">
+        <div role="tablist" aria-label="Table view">
+          <button
+            role="tab"
+            aria-selected={view === "data"}
+            onClick={() => setView("data")}
+          >
+            Data
+          </button>
+          <button
+            role="tab"
+            aria-selected={view === "structure"}
+            onClick={() => setView("structure")}
+          >
+            Structure
+          </button>
+        </div>
+        <span className="bar-spacer" />
+        {page && !editable && (
+          <span className="read-only-badge">
+            {connection?.readOnly
+              ? "Read-only (connection)"
+              : reasonLabel(
+                  tab.objectKind === "view" ? "view" : page.readOnlyReason,
+                )}
+          </span>
+        )}
+        {view === "data" && (
+          <>
+            <button
+              disabled={disabled || !editable}
+              onClick={() =>
+                useStagedEditsStore.getState().stageInsertRow(tab.id)
+              }
+            >
+              + Add Row
+            </button>
+            <button
+              disabled={disabled || !tab.connectionId}
+              onClick={() => setExportOpen(true)}
+            >
+              Export
+            </button>
+          </>
+        )}
+      </div>
+      {error && !transition && (
+        <div className="grid-error" role="alert">
+          {error}
+        </div>
+      )}
+      {view === "structure" ? (
+        <StructureView tab={tab} />
+      ) : (
+        <>
+          <FilterBar
+            key={JSON.stringify([request.filters, request.rawWhere])}
+            columns={columns}
+            filters={request.filters ?? []}
+            rawWhere={request.rawWhere}
+            disabled={disabled}
+            onApply={(filters, rawWhere) =>
+              changeRequest({ ...request, filters, rawWhere, page: 1 })
+            }
+          />
+          {loading && (
+            <div className="grid-loading" role="status">
+              Loading rows…
+            </div>
+          )}
+          <div
+            className="grid-viewport"
+            ref={viewport}
+            role="grid"
+            aria-label={tab.table}
+            aria-busy={loading}
+            aria-rowcount={totalRowCount + 1}
+            aria-colcount={columns.length + 1}
+          >
+            <div
+              style={{
+                height: rowVirtualizer.getTotalSize() + rowHeight,
+                width: columnVirtualizer.getTotalSize(),
+                position: "relative",
+              }}
+            >
+              <div
+                className="grid-header"
+                role="row"
+                aria-rowindex={1}
+                style={{
+                  height: rowHeight,
+                  width: columnVirtualizer.getTotalSize(),
+                }}
+              >
+                {columnVirtualizer.getVirtualItems().map((virtual) => {
+                  const column = columns[virtual.index - 1];
+                  const spec = request.sorts?.find(
+                    (item) => item.column === column?.name,
+                  );
+                  const priority =
+                    (request.sorts?.findIndex(
+                      (item) => item.column === column?.name,
+                    ) ?? -1) + 1;
+                  return (
+                    <div
+                      key={virtual.key}
+                      role="columnheader"
+                      aria-colindex={virtual.index + 1}
+                      aria-sort={
+                        spec
+                          ? spec.desc
+                            ? "descending"
+                            : "ascending"
+                          : undefined
+                      }
+                      className="grid-header-cell"
+                      style={{
+                        position: "absolute",
+                        left: virtual.start,
+                        width: virtual.size,
+                        height: rowHeight,
+                      }}
+                    >
+                      {column ? (
+                        <button
+                          disabled={disabled}
+                          title="Click to sort; Shift+Click adds a sort column"
+                          aria-label={`Sort ${column.name}`}
+                          onClick={(event) => sort(column, event.shiftKey)}
+                        >
+                          {column.name}
+                          {column.isPrimaryKey && <small>PK</small>}
+                          {spec && (
+                            <span>
+                              {spec.desc ? "↓" : "↑"}
+                              {priority}
+                            </span>
+                          )}
+                        </button>
+                      ) : (
+                        <span aria-label="Row actions">#</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                const rowIndex = virtualRow.index;
+                const inserted =
+                  edits?.inserts[rowIndex - (page?.rows.length ?? 0)];
+                const row = inserted
+                  ? columns.map(
+                      (column) =>
+                        inserted.values.find(
+                          ([name]) => name === column.name,
+                        )?.[1] ?? ({ kind: "null" } as CellValue),
+                    )
+                  : page!.rows[rowIndex];
+                const pk = inserted
+                  ? emptyKey
+                  : (page?.rowKeys[rowIndex] ?? emptyKey);
+                const id =
+                  inserted?.id ??
+                  (pk.length ? stagedRowId(pk) : `row-${rowIndex}`);
+                const deleted = !!edits?.deletes[id];
+                return (
+                  <div
+                    key={id}
+                    role="row"
+                    aria-rowindex={rowIndex + 2}
+                    className={`grid-row ${inserted ? "inserted" : ""} ${deleted ? "deleted" : ""}`}
+                    style={{
+                      position: "absolute",
+                      top: virtualRow.start + rowHeight,
+                      height: rowHeight,
+                      width: columnVirtualizer.getTotalSize(),
+                    }}
+                  >
+                    {columnVirtualizer
+                      .getVirtualItems()
+                      .map((virtualColumn) => {
+                        const colIndex = virtualColumn.index - 1;
+                        const column = columns[colIndex];
+                        const style = {
+                          position: "absolute" as const,
+                          left: virtualColumn.start,
+                          width: virtualColumn.size,
+                          height: rowHeight,
+                        };
+                        if (!column)
+                          return (
+                            <div
+                              role="gridcell"
+                              aria-colindex={1}
+                              key="actions"
+                              className="grid-cell row-actions"
+                              style={style}
+                            >
+                              <button
+                                title={deleted ? "Restore row" : "Delete row"}
+                                aria-label={`${deleted ? "Restore" : "Delete"} row ${rowIndex + 1}`}
+                                disabled={
+                                  disabled ||
+                                  !editable ||
+                                  (!inserted && !pk.length)
+                                }
+                                onClick={() =>
+                                  useStagedEditsStore
+                                    .getState()
+                                    .toggleDeleteRow(tab.id, inserted?.id ?? pk)
+                                }
+                              >
+                                {deleted ? "↶" : "−"}
+                              </button>
+                            </div>
+                          );
+                        const changed = edits?.edits[id]?.cells[column.name];
+                        const value = changed?.value ?? row[colIndex];
+                        const active =
+                          editing?.row === rowIndex &&
+                          editing.column === colIndex;
+                        const fks = inserted
+                          ? []
+                          : page!.foreignKeys.filter(
+                              (fk) =>
+                                fk.columns.includes(column.name) &&
+                                fk.columns.length ===
+                                  fk.referencedColumns.length &&
+                                fk.columns.every((name) => {
+                                  const cell =
+                                    edits?.edits[id]?.cells[name]?.value ??
+                                    row[
+                                      columns.findIndex(
+                                        (item) => item.name === name,
+                                      )
+                                    ];
+                                  return (
+                                    cell &&
+                                    cell.kind !== "null" &&
+                                    (!needsFullValue(cell) || pk.length > 0)
+                                  );
+                                }),
+                            );
+                        return (
+                          <div
+                            key={column.name}
+                            role="gridcell"
+                            tabIndex={0}
+                            data-row={rowIndex}
+                            data-column={colIndex}
+                            aria-colindex={virtualColumn.index + 1}
+                            aria-label={`${column.name}: ${cellText(value)}`}
+                            aria-readonly={
+                              !editable ||
+                              (!inserted && !pk.length) ||
+                              !!column.isGenerated ||
+                              value.kind === "binary"
+                            }
+                            className={`grid-cell ${changed ? "modified" : ""} ${active ? "editing" : ""}`}
+                            style={style}
+                            onDoubleClick={() =>
+                              void startEdit(
+                                rowIndex,
+                                colIndex,
+                                value,
+                                pk,
+                                inserted?.id,
+                              )
+                            }
+                            onKeyDown={(event) => {
+                              if (
+                                active ||
+                                (event.target as HTMLElement).closest(
+                                  "button, input, textarea",
+                                )
+                              )
+                                return;
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                void startEdit(
+                                  rowIndex,
+                                  colIndex,
+                                  value,
+                                  pk,
+                                  inserted?.id,
+                                );
+                              }
+                              if (
+                                [
+                                  "ArrowDown",
+                                  "ArrowUp",
+                                  "ArrowLeft",
+                                  "ArrowRight",
+                                ].includes(event.key)
+                              ) {
+                                event.preventDefault();
+                                focusCell(
+                                  rowIndex +
+                                    (event.key === "ArrowDown"
+                                      ? 1
+                                      : event.key === "ArrowUp"
+                                        ? -1
+                                        : 0),
+                                  colIndex +
+                                    (event.key === "ArrowRight"
+                                      ? 1
+                                      : event.key === "ArrowLeft"
+                                        ? -1
+                                        : 0),
+                                );
+                              }
+                              if (
+                                event.key === "Delete" &&
+                                event.altKey &&
+                                column.nullable &&
+                                editable &&
+                                pk.length &&
+                                !deleted &&
+                                !column.isGenerated &&
+                                !disabled
+                              )
+                                useStagedEditsStore
+                                  .getState()
+                                  .stageCellEdit(
+                                    tab.id,
+                                    pk,
+                                    column.name,
+                                    value,
+                                    { kind: "null" },
+                                  );
+                            }}
+                          >
+                            {active ? (
+                              <CellEditor
+                                value={editing.value}
+                                column={column}
+                                onSave={saveCell}
+                                onCancel={() => setEditing(undefined)}
+                              />
+                            ) : (
+                              <>
+                                {inserted &&
+                                !inserted.values.some(
+                                  ([name]) => name === column.name,
+                                ) ? (
+                                  <span className="cell-default">DEFAULT</span>
+                                ) : (
+                                  <CellRenderer
+                                    value={value}
+                                    onInspect={
+                                      pk.length && tab.connectionId
+                                        ? () =>
+                                            setInspector({
+                                              value,
+                                              loadFull: fullCell(
+                                                column.name,
+                                                pk,
+                                              ),
+                                            })
+                                        : undefined
+                                    }
+                                  />
+                                )}
+                                {fks.map((fk) => (
+                                  <button
+                                    className="fk-badge"
+                                    key={fk.name}
+                                    aria-label={`Peek ${fk.name} from ${column.name}`}
+                                    onClick={() =>
+                                      setPeek({
+                                        foreignKey: fk,
+                                        row: row.map(
+                                          (cell, index) =>
+                                            edits?.edits[id]?.cells[
+                                              columns[index].name
+                                            ]?.value ?? cell,
+                                        ),
+                                        pk,
+                                      })
+                                    }
+                                  >
+                                    ↗
+                                  </button>
+                                ))}
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                );
+              })}
+            </div>
+            {!loading && page && !totalRowCount && (
+              <p className="grid-empty">No rows.</p>
+            )}
+          </div>
+          <div className="grid-pagination">
+            <button
+              aria-label="Previous page"
+              disabled={disabled || request.page <= 1}
+              onClick={() =>
+                changeRequest({ ...request, page: request.page - 1 })
+              }
+            >
+              Previous
+            </button>
+            <span>Page {request.page}</span>
+            <button
+              aria-label="Next page"
+              disabled={
+                disabled ||
+                !page ||
+                (page.totalRows != null && !page.totalRowsEstimated
+                  ? request.page * request.pageSize >= page.totalRows
+                  : page.rows.length < request.pageSize)
+              }
+              onClick={() =>
+                changeRequest({ ...request, page: request.page + 1 })
+              }
+            >
+              Next
+            </button>
+            <span className="bar-spacer" />
+            <span className="muted">
+              {page?.totalRows != null
+                ? `${page.totalRowsEstimated ? "≈ " : ""}${page.totalRows} rows`
+                : page
+                  ? `${page.rows.length} rows on page`
+                  : ""}
+            </span>
+            <label>
+              Rows per page
+              <select
+                value={request.pageSize}
+                disabled={disabled}
+                onChange={(event) =>
+                  changeRequest({
+                    ...request,
+                    page: 1,
+                    pageSize: Number(event.target.value),
+                  })
+                }
+              >
+                {[50, 100, 500, 1000].map((size) => (
+                  <option key={size}>{size}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </>
+      )}
+      <StagedChangesBar
+        count={count}
+        busy={busy}
+        readOnly={!editable}
+        onPreview={() => void previewSql()}
+        onDiscard={() => {
+          setEditing(undefined);
+          useStagedEditsStore.getState().clearTab(tab.id);
+        }}
+        onCommit={() => void commit()}
+      />
+      {transition && (
+        <Modal
+          title="Pending changes"
+          onCancel={() => {
+            if (!busy) setTransition(undefined);
+          }}
+        >
+          <p>Commit or discard pending changes before continuing.</p>
+          {error && <p role="alert">{error}</p>}
+          <div className="modal-actions">
+            <button disabled={busy} onClick={() => setTransition(undefined)}>
+              Cancel
+            </button>
+            <button
+              disabled={busy}
+              onClick={() => {
+                useStagedEditsStore.getState().clearTab(tab.id);
+                setTransition(undefined);
+                transition();
+              }}
+            >
+              Discard
+            </button>
+            <button
+              disabled={busy || !editable}
+              className="primary"
+              onClick={async () => {
+                if (await commit()) {
+                  setTransition(undefined);
+                  transition();
+                }
+              }}
+            >
+              Commit
+            </button>
+          </div>
+        </Modal>
+      )}
+      {preview && (
+        <Modal title="SQL Preview" onCancel={() => setPreview(undefined)}>
+          <pre className="ddl-preview">{preview.join("\n\n")}</pre>
+          <div className="modal-actions">
+            <button onClick={() => setPreview(undefined)}>Close</button>
+          </div>
+        </Modal>
+      )}
+      {inspector && (
+        <CellInspectorPopover
+          {...inspector}
+          onClose={() => setInspector(undefined)}
+        />
+      )}
+      {peek && (
+        <FkQuickPeekPopover
+          tab={tab}
+          columns={columns}
+          {...peek}
+          onClose={() => setPeek(undefined)}
+        />
+      )}
+      {exportOpen && tab.connectionId && (
+        <ExportModal
+          connectionId={tab.connectionId}
+          request={request}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
+    </section>
+  );
+}

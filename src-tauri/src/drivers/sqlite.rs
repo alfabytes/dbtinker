@@ -901,6 +901,7 @@ fn build_column_infos(raw_cols: &[RawColumnMeta], fks: &[ForeignKeyInfo]) -> Vec
             default_expr: c.default_expr.clone(),
             is_primary_key: c.pk_order > 0,
             is_foreign_key: fk_col_set.contains(c.name.as_str()),
+            is_generated: matches!(c.hidden, 2 | 3),
             comment: None,
         })
         .collect()
@@ -1179,6 +1180,7 @@ impl DatabaseDriver for SqliteDriver {
                         default_expr: None,
                         is_primary_key: true,
                         is_foreign_key: false,
+                        is_generated: false,
                         comment: None,
                     });
                 }

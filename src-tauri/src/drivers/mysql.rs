@@ -195,7 +195,7 @@ async fn show_create(
         })
 }
 
-type ColumnMeta = (String, String, String, Option<String>, String);
+type ColumnMeta = (String, String, String, Option<String>, String, String);
 type IndexMeta = (String, u64, Option<String>, String);
 type ForeignMeta = (String, String, String, String, String, String, String);
 
@@ -276,13 +276,16 @@ async fn read_structure(
     }
     let foreign_keys: Vec<_> = foreign_keys.into_values().collect();
     let column_rows: Vec<ColumnMeta> = conn.exec("
-        SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,COLUMN_COMMENT
+        SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,COLUMN_COMMENT,EXTRA
         FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",
         (schema, name)).await.map_err(map_error)?;
     let columns = column_rows
         .into_iter()
         .map(
-            |(name, data_type, nullable, default_expr, comment)| ColumnInfo {
+            |(name, data_type, nullable, default_expr, comment, extra)| ColumnInfo {
+                is_generated: extra.contains("VIRTUAL GENERATED")
+                    || extra.contains("STORED GENERATED")
+                    || extra.contains("PERSISTENT GENERATED"),
                 is_primary_key: pk.contains(&name),
                 is_foreign_key: foreign_keys.iter().any(|fk| fk.columns.contains(&name)),
                 name,
