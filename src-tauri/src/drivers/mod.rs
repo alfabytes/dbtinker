@@ -1,0 +1,640 @@
+pub mod sqlite;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+
+use async_trait::async_trait;
+
+use crate::error::AppError;
+use crate::export::write_rows_to_path;
+pub use crate::export::ExportProgressFn;
+use crate::types::{
+    ActiveConnection, CellValue, CommitSummary, Engine, ExecutionBatchResult, ExportFormat,
+    ExportSummary, FkPeekRequest, ObjectDefinition, ObjectKind, RowRecord, SchemaTree, StagedOp,
+    TableCellFetchRequest, TableExportRequest, TablePage, TablePageRequest, TableStructure,
+};
+
+/// Default ad-hoc SQL result row cap when `0` is passed.
+pub const DEFAULT_SQL_ROW_LIMIT: usize = 1_000;
+
+/// Maximum rows retained per ad-hoc SQL statement result buffer.
+pub const MAX_SQL_ROW_LIMIT: usize = 10_000;
+
+const MAX_BINARY_PREVIEW_HEX_CHARS: usize = 64;
+
+/// Clamps a requested SQL row limit into `1..=MAX_SQL_ROW_LIMIT` (defaulting `0` to `1_000`).
+pub fn clamp_sql_row_limit(row_limit: usize) -> usize {
+    if row_limit == 0 {
+        DEFAULT_SQL_ROW_LIMIT
+    } else {
+        row_limit.min(MAX_SQL_ROW_LIMIT)
+    }
+}
+
+/// Converts a full untruncated `CellValue` into its bounded page/statement-result representation
+/// (`Text`/`Json` capped at `TEXT_TRUNCATE_BYTES`, `Binary` hex preview capped at 32 bytes).
+pub fn truncate_cell_for_page(cell: &CellValue) -> CellValue {
+    match cell {
+        CellValue::Text { value, .. } => CellValue::text_from_str(value),
+        CellValue::Json { value, .. } => CellValue::json_from_str(value),
+        CellValue::Binary {
+            byte_len,
+            preview_hex,
+        } => {
+            if preview_hex.len() > MAX_BINARY_PREVIEW_HEX_CHARS {
+                CellValue::Binary {
+                    byte_len: *byte_len,
+                    preview_hex: preview_hex[..MAX_BINARY_PREVIEW_HEX_CHARS].to_string(),
+                }
+            } else {
+                cell.clone()
+            }
+        }
+        _ => cell.clone(),
+    }
+}
+
+#[async_trait]
+pub trait DatabaseDriver: Send + Sync {
+    fn engine(&self) -> Engine;
+    fn is_read_only(&self) -> bool;
+    async fn introspect_schema(&self) -> Result<SchemaTree, AppError>;
+    async fn get_table_structure(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<TableStructure, AppError>;
+    async fn get_object_definition(
+        &self,
+        kind: ObjectKind,
+        schema: Option<&str>,
+        name: &str,
+    ) -> Result<ObjectDefinition, AppError>;
+    async fn fetch_table_page(&self, req: &TablePageRequest) -> Result<TablePage, AppError>;
+    async fn fetch_table_cell_value(
+        &self,
+        req: &TableCellFetchRequest,
+    ) -> Result<CellValue, AppError>;
+    async fn peek_foreign_key(&self, req: &FkPeekRequest) -> Result<Option<RowRecord>, AppError>;
+    async fn commit_staged_changes(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        ops: &[StagedOp],
+    ) -> Result<CommitSummary, AppError>;
+    async fn stream_table_export(
+        &self,
+        req: &TableExportRequest,
+        cancel: Arc<AtomicBool>,
+        on_progress: ExportProgressFn,
+    ) -> Result<ExportSummary, AppError>;
+    async fn open_sql_session(&self, session_id: String) -> Result<Arc<dyn SqlSession>, AppError>;
+    async fn disconnect(&self) -> Result<(), AppError>;
+}
+
+#[async_trait]
+pub trait SqlSession: Send + Sync {
+    async fn execute_statements(
+        &self,
+        exec_id: &str,
+        statements: Vec<String>,
+        row_limit: usize,
+    ) -> Result<ExecutionBatchResult, AppError>;
+    async fn cancel_execution(&self, exec_id: &str) -> Result<(), AppError>;
+    fn in_transaction(&self) -> bool;
+    async fn fetch_buffered_cell(
+        &self,
+        result_id: &str,
+        row_idx: usize,
+        col_idx: usize,
+    ) -> Result<CellValue, AppError>;
+    async fn export_buffered_result(
+        &self,
+        result_id: &str,
+        format: ExportFormat,
+        table_name: &str,
+        dest_path: &Path,
+    ) -> Result<ExportSummary, AppError>;
+    async fn close(&self) -> Result<(), AppError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct BufferedResultSet {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<CellValue>>,
+}
+
+/// Bounded per-session store of untruncated `CellValue` rows for the most recent
+/// execution batch. Cleared immediately on re-run or session close.
+#[derive(Debug, Default)]
+pub struct ResultBufferStore {
+    results: RwLock<HashMap<String, Arc<BufferedResultSet>>>,
+}
+
+impl ResultBufferStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.results.write() {
+            guard.clear();
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.results.read().map(|g| g.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn store_result(
+        &self,
+        result_id: String,
+        columns: Vec<String>,
+        mut rows: Vec<Vec<CellValue>>,
+    ) {
+        if rows.len() > MAX_SQL_ROW_LIMIT {
+            rows.truncate(MAX_SQL_ROW_LIMIT);
+        }
+        if let Ok(mut guard) = self.results.write() {
+            guard.insert(result_id, Arc::new(BufferedResultSet { columns, rows }));
+        }
+    }
+
+    pub fn get_result(&self, result_id: &str) -> Result<Arc<BufferedResultSet>, AppError> {
+        let guard = self
+            .results
+            .read()
+            .map_err(|_| AppError::Validation("result buffer lock poisoned".into()))?;
+        guard.get(result_id).cloned().ok_or_else(|| {
+            AppError::Validation(format!(
+                "result buffer '{result_id}' is no longer available (re-run query to refresh)"
+            ))
+        })
+    }
+
+    pub fn get_cell(
+        &self,
+        result_id: &str,
+        row_idx: usize,
+        col_idx: usize,
+    ) -> Result<CellValue, AppError> {
+        let entry = self.get_result(result_id)?;
+        let row = entry.rows.get(row_idx).ok_or_else(|| {
+            AppError::Validation(format!(
+                "row index {row_idx} out of bounds (buffered {} row(s))",
+                entry.rows.len()
+            ))
+        })?;
+        let cell = row.get(col_idx).ok_or_else(|| {
+            AppError::Validation(format!(
+                "column index {col_idx} out of bounds (row has {} column(s))",
+                row.len()
+            ))
+        })?;
+        Ok(cell.clone())
+    }
+
+    pub fn export_result(
+        &self,
+        engine: Engine,
+        result_id: &str,
+        format: ExportFormat,
+        table_name: &str,
+        dest_path: &Path,
+    ) -> Result<ExportSummary, AppError> {
+        let entry = self.get_result(result_id)?;
+        let cancel = AtomicBool::new(false);
+        write_rows_to_path(
+            format,
+            engine,
+            None,
+            table_name,
+            &entry.columns,
+            entry.rows.iter().cloned().map(Ok),
+            dest_path,
+            &cancel,
+            |_| {},
+        )
+    }
+}
+
+struct RegisteredConnection {
+    meta: Option<ActiveConnection>,
+    driver: Arc<dyn DatabaseDriver>,
+}
+
+struct RegisteredSession {
+    connection_id: Option<String>,
+    session: Arc<dyn SqlSession>,
+}
+
+/// Thread-safe registry of active database drivers, pinned SQL editor sessions,
+/// and cancellable streaming export tasks.
+#[derive(Default)]
+pub struct ConnectionRegistry {
+    connections: RwLock<HashMap<String, RegisteredConnection>>,
+    sessions: RwLock<HashMap<String, RegisteredSession>>,
+    exports: RwLock<HashMap<String, Arc<AtomicBool>>>,
+}
+
+impl ConnectionRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_connection(&self, meta: ActiveConnection, driver: Arc<dyn DatabaseDriver>) {
+        if let Ok(mut guard) = self.connections.write() {
+            guard.insert(
+                meta.connection_id.clone(),
+                RegisteredConnection {
+                    meta: Some(meta),
+                    driver,
+                },
+            );
+        }
+    }
+
+    pub fn register_driver(&self, connection_id: String, driver: Arc<dyn DatabaseDriver>) {
+        if let Ok(mut guard) = self.connections.write() {
+            guard.insert(connection_id, RegisteredConnection { meta: None, driver });
+        }
+    }
+
+    pub fn get_driver(&self, connection_id: &str) -> Result<Arc<dyn DatabaseDriver>, AppError> {
+        let guard = self
+            .connections
+            .read()
+            .map_err(|_| AppError::Connection("connection registry lock poisoned".into()))?;
+        guard
+            .get(connection_id)
+            .map(|c| c.driver.clone())
+            .ok_or_else(|| {
+                AppError::Connection(format!("connection '{connection_id}' is not active"))
+            })
+    }
+
+    pub fn list_active_connections(&self) -> Vec<ActiveConnection> {
+        let Ok(guard) = self.connections.read() else {
+            return Vec::new();
+        };
+        let mut out: Vec<ActiveConnection> =
+            guard.values().filter_map(|c| c.meta.clone()).collect();
+        out.sort_by(|a, b| a.connection_id.cmp(&b.connection_id));
+        out
+    }
+
+    pub fn register_session(
+        &self,
+        connection_id: Option<String>,
+        session_id: String,
+        session: Arc<dyn SqlSession>,
+    ) {
+        if let Ok(mut guard) = self.sessions.write() {
+            guard.insert(
+                session_id,
+                RegisteredSession {
+                    connection_id,
+                    session,
+                },
+            );
+        }
+    }
+
+    pub async fn get_or_open_session(
+        &self,
+        connection_id: &str,
+        session_id: &str,
+    ) -> Result<Arc<dyn SqlSession>, AppError> {
+        let stale_session = {
+            let mut guard = self
+                .sessions
+                .write()
+                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+            if let Some(existing) = guard.get(session_id) {
+                if existing.connection_id.as_deref() == Some(connection_id) {
+                    return Ok(existing.session.clone());
+                }
+            }
+            guard.remove(session_id).map(|r| r.session)
+        };
+
+        if let Some(old) = stale_session {
+            let _ = old.close().await;
+        }
+
+        let driver = self.get_driver(connection_id)?;
+        let opened = driver.open_sql_session(session_id.to_string()).await?;
+
+        let duplicate = {
+            let mut guard = self
+                .sessions
+                .write()
+                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+            if let Some(existing) = guard.get(session_id) {
+                if existing.connection_id.as_deref() == Some(connection_id) {
+                    let winner = existing.session.clone();
+                    drop(guard);
+                    let _ = opened.close().await;
+                    return Ok(winner);
+                }
+            }
+            guard
+                .insert(
+                    session_id.to_string(),
+                    RegisteredSession {
+                        connection_id: Some(connection_id.to_string()),
+                        session: opened.clone(),
+                    },
+                )
+                .map(|r| r.session)
+        };
+
+        if let Some(prev) = duplicate {
+            let _ = prev.close().await;
+        }
+
+        Ok(opened)
+    }
+
+    pub fn get_session(&self, session_id: &str) -> Result<Arc<dyn SqlSession>, AppError> {
+        let guard = self
+            .sessions
+            .read()
+            .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+        guard
+            .get(session_id)
+            .map(|s| s.session.clone())
+            .ok_or_else(|| AppError::Connection(format!("SQL session '{session_id}' is not open")))
+    }
+
+    pub async fn reset_session(
+        &self,
+        connection_id: &str,
+        session_id: &str,
+    ) -> Result<Arc<dyn SqlSession>, AppError> {
+        self.close_session(session_id).await?;
+        self.get_or_open_session(connection_id, session_id).await
+    }
+
+    pub async fn close_session(&self, session_id: &str) -> Result<(), AppError> {
+        let removed = {
+            let mut guard = self
+                .sessions
+                .write()
+                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+            guard.remove(session_id).map(|r| r.session)
+        };
+        if let Some(session) = removed {
+            session.close().await?;
+        }
+        Ok(())
+    }
+
+    pub fn open_transaction_sessions(&self) -> Vec<String> {
+        let Ok(guard) = self.sessions.read() else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = guard
+            .iter()
+            .filter(|(_, reg)| reg.session.in_transaction())
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn register_export(&self, export_id: String) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.exports.write() {
+            if let Some(prev) = guard.insert(export_id, flag.clone()) {
+                prev.store(true, Ordering::Relaxed);
+            }
+        }
+        flag
+    }
+
+    pub fn cancel_export(&self, export_id: &str) -> bool {
+        let Ok(guard) = self.exports.read() else {
+            return false;
+        };
+        if let Some(flag) = guard.get(export_id) {
+            flag.store(true, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn unregister_export(&self, export_id: &str) {
+        if let Ok(mut guard) = self.exports.write() {
+            guard.remove(export_id);
+        }
+    }
+
+    pub async fn disconnect(&self, connection_id: &str) -> Result<(), AppError> {
+        let sessions_to_close: Vec<Arc<dyn SqlSession>> = {
+            let mut guard = self
+                .sessions
+                .write()
+                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+            let matching_ids: Vec<String> = guard
+                .iter()
+                .filter(|(_, s)| s.connection_id.as_deref() == Some(connection_id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            matching_ids
+                .into_iter()
+                .filter_map(|id| guard.remove(&id).map(|s| s.session))
+                .collect()
+        };
+
+        let driver = {
+            let mut guard = self
+                .connections
+                .write()
+                .map_err(|_| AppError::Connection("connection registry lock poisoned".into()))?;
+            guard.remove(connection_id).map(|c| c.driver)
+        };
+
+        for session in sessions_to_close {
+            let _ = session.close().await;
+        }
+
+        if let Some(drv) = driver {
+            drv.disconnect().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn disconnect_all(&self) -> Result<(), AppError> {
+        if let Ok(mut exp_guard) = self.exports.write() {
+            for flag in exp_guard.values() {
+                flag.store(true, Ordering::Relaxed);
+            }
+            exp_guard.clear();
+        }
+
+        let sessions: Vec<Arc<dyn SqlSession>> = {
+            let mut guard = self
+                .sessions
+                .write()
+                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+            guard.drain().map(|(_, s)| s.session).collect()
+        };
+
+        let drivers: Vec<Arc<dyn DatabaseDriver>> = {
+            let mut guard = self
+                .connections
+                .write()
+                .map_err(|_| AppError::Connection("connection registry lock poisoned".into()))?;
+            guard.drain().map(|(_, c)| c.driver).collect()
+        };
+
+        for session in sessions {
+            let _ = session.close().await;
+        }
+
+        let mut first_err: Option<AppError> = None;
+        for drv in drivers {
+            if let Err(err) = drv.disconnect().await {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::types::TEXT_TRUNCATE_BYTES;
+
+    #[test]
+    fn result_buffer_store_evicts_previous_batch_and_validates_bounds() {
+        let store = ResultBufferStore::new();
+        assert!(store.is_empty());
+
+        store.store_result(
+            "r1".into(),
+            vec!["id".into(), "body".into()],
+            vec![vec![
+                CellValue::Int("1".into()),
+                CellValue::Text {
+                    value: "full-untruncated-value".into(),
+                    truncated: false,
+                    byte_len: 22,
+                },
+            ]],
+        );
+        assert_eq!(store.len(), 1);
+
+        assert_eq!(
+            store.get_cell("r1", 0, 1).unwrap(),
+            CellValue::Text {
+                value: "full-untruncated-value".into(),
+                truncated: false,
+                byte_len: 22,
+            }
+        );
+        assert!(matches!(
+            store.get_cell("r1", 5, 0),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            store.get_cell("r1", 0, 5),
+            Err(AppError::Validation(_))
+        ));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let out_csv = tmp.path().join("buffered.csv");
+        let summary = store
+            .export_result(Engine::Sqlite, "r1", ExportFormat::Csv, "t", &out_csv)
+            .unwrap();
+        assert_eq!(summary.rows_exported, 1);
+        assert!(std::fs::read_to_string(&out_csv)
+            .unwrap()
+            .contains("full-untruncated-value"));
+
+        // Clearing on re-run drops prior batch immediately
+        store.clear();
+        assert!(store.is_empty());
+        assert!(matches!(
+            store.get_cell("r1", 0, 0),
+            Err(AppError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn clamps_row_limits_and_truncates_page_cells_safely() {
+        assert_eq!(clamp_sql_row_limit(0), DEFAULT_SQL_ROW_LIMIT);
+        assert_eq!(clamp_sql_row_limit(250), 250);
+        assert_eq!(clamp_sql_row_limit(99_999), MAX_SQL_ROW_LIMIT);
+
+        let full_text = CellValue::Text {
+            value: "x".repeat(TEXT_TRUNCATE_BYTES + 100),
+            truncated: false,
+            byte_len: TEXT_TRUNCATE_BYTES + 100,
+        };
+        match truncate_cell_for_page(&full_text) {
+            CellValue::Text {
+                value,
+                truncated,
+                byte_len,
+            } => {
+                assert!(truncated);
+                assert_eq!(byte_len, TEXT_TRUNCATE_BYTES + 100);
+                assert_eq!(value.len(), TEXT_TRUNCATE_BYTES);
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+
+        let full_bin = CellValue::Binary {
+            byte_len: 40,
+            preview_hex: "aa".repeat(40),
+        };
+        match truncate_cell_for_page(&full_bin) {
+            CellValue::Binary {
+                byte_len,
+                preview_hex,
+            } => {
+                assert_eq!(byte_len, 40);
+                assert_eq!(preview_hex.len(), 64);
+            }
+            other => panic!("expected Binary, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn connection_registry_tracks_and_cancels_export_flags() {
+        let reg = ConnectionRegistry::new();
+        let flag = reg.register_export("exp-1".into());
+        assert!(!flag.load(Ordering::Relaxed));
+        assert!(reg.cancel_export("exp-1"));
+        assert!(flag.load(Ordering::Relaxed));
+        reg.unregister_export("exp-1");
+        assert!(!reg.cancel_export("exp-1"));
+
+        assert!(matches!(
+            reg.get_driver("missing"),
+            Err(AppError::Connection(_))
+        ));
+        assert!(matches!(
+            reg.get_session("missing"),
+            Err(AppError::Connection(_))
+        ));
+    }
+}
