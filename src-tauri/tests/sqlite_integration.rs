@@ -1115,11 +1115,8 @@ async fn generated_columns_nullable_keys_and_exact_composite_keys() {
     );
     assert_eq!(page.primary_key, ["k", "b"]);
     assert_eq!(page.rows[2][1], CellValue::Int("11000".into()));
-    assert_eq!(
-        page.row_keys[0],
-        [("rowid".into(), CellValue::Int("1".into()))]
-    );
-    assert_ne!(page.row_keys[0], page.row_keys[1]);
+    assert!(page.row_keys[0].is_empty());
+    assert!(page.row_keys[1].is_empty());
     let fetch = |pk| TableCellFetchRequest {
         schema: None,
         table: "items".into(),
@@ -1134,6 +1131,7 @@ async fn generated_columns_nullable_keys_and_exact_composite_keys() {
         CellValue::text_from_str("large")
     );
     for key in [
+        vec![("rowid".into(), CellValue::Int("1".into()))],
         vec![
             ("k".into(), page.rows[2][2].clone()),
             ("b".into(), page.rows[2][3].clone()),
@@ -1155,29 +1153,6 @@ async fn generated_columns_nullable_keys_and_exact_composite_keys() {
             Err(AppError::Validation(_))
         ));
     }
-    let delete_first = StagedOp::Delete {
-        pk: page.row_keys[0].clone(),
-    };
-    driver
-        .commit_staged_changes(None, "items", std::slice::from_ref(&delete_first))
-        .await
-        .unwrap();
-    assert_eq!(
-        driver
-            .commit_staged_changes(None, "items", &[delete_first])
-            .await,
-        Err(AppError::ConcurrentModification {
-            expected: 1,
-            actual: 0
-        })
-    );
-    assert_eq!(
-        driver
-            .fetch_table_cell_value(&fetch(page.row_keys[1].clone()))
-            .await
-            .unwrap(),
-        CellValue::text_from_str("second")
-    );
     let shadow = driver
         .fetch_table_page(&page_request("shadowed"))
         .await
@@ -1234,6 +1209,28 @@ async fn exports_preserve_files_and_refuse_database_aliases() {
             .await
             .is_err());
         assert_eq!(std::fs::read(dest).unwrap(), original);
+    }
+    // Between transactions, SQLite may recreate any of these reserved names.
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let reserved = tmp.path().join(format!("source.db{suffix}"));
+        assert!(!reserved.exists());
+        assert!(matches!(
+            driver
+                .stream_table_export(
+                    &export_request("t", &reserved, ExportFormat::Csv),
+                    Arc::new(AtomicBool::new(false)),
+                    Box::new(|_| {}),
+                )
+                .await,
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            session
+                .export_buffered_result(id, ExportFormat::Csv, "t", &reserved)
+                .await,
+            Err(AppError::Validation(_))
+        ));
+        assert!(!reserved.exists());
     }
     let dest = tmp.path().join("existing.csv");
     std::fs::write(&dest, "original").unwrap();
@@ -1370,4 +1367,63 @@ fn closing_or_disconnecting_during_open_cannot_publish_a_session() {
             }
         }
     });
+}
+
+#[tokio::test]
+async fn sqlite_row_identity_uses_stored_case_for_fetch_commit_and_preview() {
+    use dbtinker_lib::sql::dml::render_staged_preview;
+    let tmp = tempfile::tempdir().unwrap();
+    let driver = SqliteDriver::connect(&tmp.path().join("collation.db"), false).unwrap();
+    exec_sql_ok(&driver, &[
+        "CREATE TABLE labels (k TEXT COLLATE NOCASE, label TEXT, PRIMARY KEY(k COLLATE BINARY))",
+        "INSERT INTO labels VALUES ('a','lower'),('A','upper')",
+    ]).await;
+    let page = driver
+        .fetch_table_page(&page_request("labels"))
+        .await
+        .unwrap();
+    for (row, key) in page.rows.iter().zip(&page.row_keys) {
+        let fetched = driver
+            .fetch_table_cell_value(&TableCellFetchRequest {
+                schema: None,
+                table: "labels".into(),
+                column: "label".into(),
+                pk: key.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(fetched, row[1]);
+    }
+    let upper = vec![("k".into(), CellValue::text_from_str("A"))];
+    let update = StagedOp::Update {
+        pk: upper.clone(),
+        changes: vec![("label".into(), CellValue::text_from_str("edited"))],
+    };
+    assert_eq!(
+        driver
+            .commit_staged_changes(None, "labels", &[update])
+            .await
+            .unwrap()
+            .updated,
+        1
+    );
+    let preview = render_staged_preview(
+        Engine::Sqlite,
+        None,
+        "labels",
+        &[StagedOp::Delete { pk: upper }],
+    )
+    .unwrap();
+    exec_sql_ok(&driver, &[&preview[0]]).await;
+    let remaining = driver
+        .fetch_table_page(&page_request("labels"))
+        .await
+        .unwrap();
+    assert_eq!(
+        remaining.rows,
+        [vec![
+            CellValue::text_from_str("a"),
+            CellValue::text_from_str("lower")
+        ]]
+    );
 }

@@ -17,7 +17,7 @@ use crate::drivers::{
 };
 use crate::error::AppError;
 use crate::export::{build_export_query, write_rows_to_path};
-use crate::sql::dml::build_staged_statements;
+use crate::sql::dml::{build_pk_predicate_bound, build_staged_statements};
 use crate::sql::{
     build_table_count, build_table_select, quote_ident, quote_qualified, validate_ident,
     validate_optional_schema,
@@ -449,7 +449,7 @@ fn rowid_alias(
     kind: ObjectKind,
     columns: &[RawColumnMeta],
 ) -> Option<&'static str> {
-    if kind != ObjectKind::Table {
+    if kind != ObjectKind::Table || columns.iter().any(|col| col.pk_order > 0) {
         return None;
     }
     let qualified = quote_qualified(Engine::Sqlite, Some(schema), table);
@@ -490,11 +490,11 @@ fn validate_row_key(
         } => byte_len.checked_mul(2) == Some(preview_hex.len()),
         _ => true,
     });
-    if complete && (uses_rowid || uses_declared) {
+    if complete && (uses_declared || (declared.is_empty() && uses_rowid)) {
         Ok(())
     } else {
         Err(AppError::Validation(
-            "a complete, non-null primary key or an unshadowed rowid is required".into(),
+            "a complete, non-null primary key or a rowid on a table without a declared key is required".into(),
         ))
     }
 }
@@ -510,10 +510,19 @@ fn table_identity(
     Ok((pk, rowid_alias(conn, schema, table, kind, &columns)))
 }
 
-fn validate_export_destination(conn: &Connection, dest: &Path) -> Result<(), AppError> {
-    if !dest.try_exists()? {
-        return Ok(());
+fn same_existing_file(first: &Path, second: &Path) -> Result<bool, AppError> {
+    match same_file::is_same_file(first, second) {
+        Ok(same) => Ok(same),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
     }
+}
+
+fn validate_export_destination(conn: &Connection, dest: &Path) -> Result<(), AppError> {
+    let dest_parent = dest
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let mut stmt = conn
         .prepare("PRAGMA database_list")
         .map_err(map_sqlite_err)?;
@@ -522,10 +531,19 @@ fn validate_export_destination(conn: &Connection, dest: &Path) -> Result<(), App
         .map_err(map_sqlite_err)?;
     for file in files {
         let file = file.map_err(map_sqlite_err)?;
-        if !file.is_empty() && same_file::is_same_file(&file, dest)? {
-            return Err(AppError::Validation(
-                "export destination is an open SQLite database".into(),
-            ));
+        if file.is_empty() {
+            continue;
+        }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let protected = PathBuf::from(format!("{file}{suffix}"));
+            // Also reserve sidecar names between transactions when SQLite may remove the file.
+            let same_name = dest.file_name() == protected.file_name()
+                && same_existing_file(dest_parent, protected.parent().unwrap_or(Path::new(".")))?;
+            if same_name || same_existing_file(&protected, dest)? {
+                return Err(AppError::Validation(
+                    "export destination is an open SQLite database or its sidecar".into(),
+                ));
+            }
         }
     }
     Ok(())
@@ -1126,29 +1144,22 @@ impl DatabaseDriver for SqliteDriver {
                     None
                 };
                 let editable = read_only_reason.is_none();
-                // Keep rowid first in the visible grid only for tables without a declared key.
-                // Otherwise append it privately for rows whose declared key has a NULL member.
+                // A rowid is the grid identity only when the table has no declared key.
                 let mut projection: Vec<String> = columns.iter()
                     .map(|col| quote_ident(Engine::Sqlite, &col.name))
                     .collect();
-                let rowid_index = alias.map(|name| {
-                    if explicit_pk.is_empty() {
-                        projection.insert(0, name.into());
-                        columns.insert(0, ColumnInfo {
-                            name: name.into(),
-                            data_type: "INTEGER".into(),
-                            nullable: false,
-                            default_expr: None,
-                            is_primary_key: true,
-                            is_foreign_key: false,
-                            comment: None,
-                        });
-                        0
-                    } else {
-                        projection.push(name.into());
-                        columns.len()
-                    }
-                });
+                if let Some(name) = alias {
+                    projection.insert(0, name.into());
+                    columns.insert(0, ColumnInfo {
+                        name: name.into(),
+                        data_type: "INTEGER".into(),
+                        nullable: false,
+                        default_expr: None,
+                        is_primary_key: true,
+                        is_foreign_key: false,
+                        comment: None,
+                    });
+                }
                 select_query.sql = select_query.sql.replacen(
                     "SELECT * FROM ",
                     &format!("SELECT {} FROM ", projection.join(", ")),
@@ -1199,11 +1210,9 @@ impl DatabaseDriver for SqliteDriver {
                         }
                         key.push((name.clone(), value_ref_to_cell(value, json_flags[idx], false)));
                     }
-                    if key.is_empty() {
-                        if let (Some(name), Some(idx)) = (alias, rowid_index) {
-                            if let ValueRef::Integer(id) = row.get_ref(idx).map_err(map_sqlite_err)? {
-                                key.push((name.into(), CellValue::Int(id.to_string())));
-                            }
+                    if let Some(name) = alias {
+                        if let ValueRef::Integer(id) = row.get_ref(0).map_err(map_sqlite_err)? {
+                            key.push((name.into(), CellValue::Int(id.to_string())));
                         }
                     }
                     row_keys.push(key);
@@ -1241,18 +1250,16 @@ impl DatabaseDriver for SqliteDriver {
             ));
         }
 
-        let mut where_parts = Vec::with_capacity(req.pk.len());
-        let mut sql_params = Vec::with_capacity(req.pk.len());
-        for (col, val) in &req.pk {
+        for (col, _) in &req.pk {
             validate_ident("primary key column", col)?;
-            where_parts.push(format!("{} = ?", quote_ident(Engine::Sqlite, col)));
-            sql_params.push(cell_to_sql_value(val)?);
         }
+        let mut bound = Vec::with_capacity(req.pk.len());
+        let predicate = build_pk_predicate_bound(Engine::Sqlite, &req.pk, &mut bound);
+        let sql_params = cells_to_sql_values(&bound)?;
         let sql = format!(
-            "SELECT {} FROM {} WHERE {} LIMIT 1",
+            "SELECT {} FROM {} WHERE {predicate} LIMIT 1",
             quote_ident(Engine::Sqlite, &req.column),
             quote_qualified(Engine::Sqlite, req.schema.as_deref(), &req.table),
-            where_parts.join(" AND ")
         );
         let req = req.clone();
 
@@ -1934,4 +1941,41 @@ fn execute_single_statement(
         elapsed_ms: started.elapsed().as_millis() as u64,
         error: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_open_sqlite_sidecars_and_their_file_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (journal_mode, suffixes) in [
+            ("WAL", &["-wal", "-shm"][..]),
+            ("DELETE", &["-journal"][..]),
+        ] {
+            let path = tmp.path().join(format!("{journal_mode}.db"));
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", journal_mode)
+                .unwrap();
+            conn.execute_batch("CREATE TABLE t(i); BEGIN IMMEDIATE; INSERT INTO t VALUES (1)")
+                .unwrap();
+            for suffix in suffixes {
+                let sidecar = path.with_file_name(format!("{journal_mode}.db{suffix}"));
+                let alias = tmp.path().join(format!("alias{suffix}"));
+                std::fs::hard_link(&sidecar, &alias).unwrap();
+                for destination in [&sidecar, &alias] {
+                    assert!(
+                        matches!(
+                            validate_export_destination(&conn, destination),
+                            Err(AppError::Validation(_))
+                        ),
+                        "allowed {}",
+                        destination.display()
+                    );
+                }
+            }
+            conn.execute_batch("ROLLBACK").unwrap();
+        }
+    }
 }

@@ -75,10 +75,20 @@ fn validate_pk(pk: &[(String, CellValue)]) -> Result<(), AppError> {
     Ok(())
 }
 
+// A SQLite column can declare a different collation than its primary-key index.
+// Grid operations carry the stored spelling and must select that exact key.
+fn key_column_expression(engine: Engine, name: &str) -> String {
+    let column = quote_ident(engine, name);
+    match engine {
+        Engine::Sqlite => format!("{column} COLLATE BINARY"),
+        _ => column,
+    }
+}
+
 fn render_pk_predicate_preview(engine: Engine, pk: &[(String, CellValue)]) -> String {
     pk.iter()
         .map(|(col, val)| {
-            let quoted_col = quote_ident(engine, col);
+            let quoted_col = key_column_expression(engine, col);
             match val {
                 CellValue::Null => format!("{quoted_col} IS NULL"),
                 _ => format!("{quoted_col} = {}", format_sql_literal(engine, val)),
@@ -88,14 +98,14 @@ fn render_pk_predicate_preview(engine: Engine, pk: &[(String, CellValue)]) -> St
         .join(" AND ")
 }
 
-fn build_pk_predicate_bound(
+pub(crate) fn build_pk_predicate_bound(
     engine: Engine,
     pk: &[(String, CellValue)],
     params: &mut Vec<CellValue>,
 ) -> String {
     pk.iter()
         .map(|(col, val)| {
-            let quoted_col = quote_ident(engine, col);
+            let quoted_col = key_column_expression(engine, col);
             match val {
                 CellValue::Null => format!("{quoted_col} IS NULL"),
                 _ => {
