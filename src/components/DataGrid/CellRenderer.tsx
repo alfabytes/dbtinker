@@ -10,11 +10,13 @@ export function CellRenderer({ value, onInspect }: CellRendererProps) {
   const text = cellText(value);
   return (
     <span className={`cell-value cell-${value.kind}`}>
-      {value.kind === "text" && text === "" ? (
-        <span className="cell-empty">""</span>
-      ) : (
-        text
-      )}
+      <span className="cell-text">
+        {value.kind === "text" && text === "" ? (
+          <span className="cell-empty">""</span>
+        ) : (
+          text
+        )}
+      </span>
       {isTruncated(value) &&
         (onInspect ? (
           <button
