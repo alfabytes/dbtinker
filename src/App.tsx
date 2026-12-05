@@ -19,6 +19,14 @@ import {
   type ConnectionIntent,
 } from "./components/ConnectionModal/ConnectionModal";
 import {
+  ConnectionTypeModal,
+  type ConnectionTypeOption,
+} from "./components/ConnectionModal/ConnectionTypeModal";
+import {
+  ImportUrlModal,
+  type ImportedUrlDraft,
+} from "./components/ConnectionModal/ImportUrlModal";
+import {
   StartScreen,
   type StartScreenEditing,
 } from "./components/StartScreen/StartScreen";
@@ -83,6 +91,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState("");
   const [managerOpen, setManagerOpen] = useState(false);
+  const [pickerModal, setPickerModal] = useState<"type" | "url" | null>(null);
   const [editor, setEditor] = useState<StartScreenEditing>();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -130,6 +139,51 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     state.setSidebarOpen(!state.sidebarOpen);
   };
 
+  function handleSelectConnectionType(option: ConnectionTypeOption) {
+    setPickerModal(null);
+    setModalMessage("");
+    setEditor({
+      isNew: true,
+      initialMode: "form",
+      profile: {
+        id: crypto.randomUUID(),
+        name: "",
+        engine: option.engine,
+        host: option.engine === "sqlite" ? undefined : "localhost",
+        port: option.defaultPort,
+        database: undefined,
+        username: undefined,
+        filePath: undefined,
+        sslMode: option.engine === "sqlite" ? "disable" : "prefer",
+        readOnly: false,
+        saveSecret: true,
+      },
+    });
+  }
+  function handleImportUrl(draft: ImportedUrlDraft) {
+    setPickerModal(null);
+    setModalMessage("");
+    const engine = draft.profile.engine ?? "postgres";
+    setEditor({
+      isNew: true,
+      initialMode: "form",
+      initialSecrets: draft.password
+        ? { dbPassword: draft.password }
+        : undefined,
+      profile: {
+        id: crypto.randomUUID(),
+        name: draft.profile.name ?? draft.profile.database ?? "",
+        engine,
+        host: draft.profile.host ?? "localhost",
+        port: draft.profile.port ?? (engine === "mysql" ? 3306 : 5432),
+        database: draft.profile.database,
+        username: draft.profile.username,
+        sslMode: draft.profile.sslMode ?? "prefer",
+        readOnly: false,
+        saveSecret: true,
+      },
+    });
+  }
   function cancelAttempt() {
     attempt.current = null;
     setPrompt(undefined);
@@ -189,7 +243,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           }
           current.persisted = true;
           setEditor((prev) =>
-            prev ? { ...prev, profile: current.profile } : prev,
+            prev ? { ...prev, isNew: false, profile: current.profile } : prev,
           );
           if (previous && current.intent === "save")
             setNotice("Profile saved. Changes apply after disconnecting and reconnecting.");
@@ -658,7 +712,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       label: "New Connection",
       onSelect: () => {
         setModalMessage("");
-        setEditor({});
+        setPickerModal("type");
       },
     },
     ...connections.profiles.map((profile) => ({
@@ -715,11 +769,11 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           editing={editor}
           onStartNew={() => {
             setModalMessage("");
-            setEditor({ initialMode: "form" });
+            setPickerModal("type");
           }}
           onStartImportUrl={() => {
             setModalMessage("");
-            setEditor({ initialMode: "uri" });
+            setPickerModal("url");
           }}
           onEditProfile={(profile) => {
             setModalMessage("");
@@ -797,7 +851,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
               onNewQuery={newQuery}
             />
           </div>
-          {managerOpen && !editor && !prompt && (
+          {managerOpen && !editor && !prompt && !pickerModal && (
             <Modal title="Connections" onCancel={closeManager}>
               <div className="saved-connections">
                 {connections.profiles.map((profile) => (
@@ -849,8 +903,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                 <button
                   className="primary"
                   onClick={() => {
-                    setEditor({});
                     setModalMessage("");
+                    setPickerModal("type");
                   }}
                 >
                   New connection
@@ -863,6 +917,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
               <ConnectionModal
                 key={editor.profile?.id ?? "new"}
                 profile={editor.profile}
+                initialSecrets={editor.initialSecrets}
+                isNew={editor.isNew}
                 keychainAvailable={connections.keychainAvailable}
                 busy={busy}
                 message={modalMessage}
@@ -881,6 +937,18 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             onOpenChange={setPaletteOpen}
           />
         </>
+      )}
+      {pickerModal === "type" && (
+        <ConnectionTypeModal
+          onSelect={handleSelectConnectionType}
+          onCancel={() => setPickerModal(null)}
+        />
+      )}
+      {pickerModal === "url" && (
+        <ImportUrlModal
+          onImport={handleImportUrl}
+          onCancel={() => setPickerModal(null)}
+        />
       )}
       {prompt?.kind === "secret" && (
         <PromptSecretModal

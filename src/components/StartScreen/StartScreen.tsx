@@ -24,7 +24,9 @@ import "./start-screen.css";
 
 export interface StartScreenEditing {
   profile?: ConnectionProfile;
+  initialSecrets?: ResolvedSecrets;
   initialMode?: ConnectionFormMode;
+  isNew?: boolean;
 }
 
 export interface StartScreenProps {
@@ -315,6 +317,8 @@ export function StartScreen({
               <ConnectionForm
                 key={formKey}
                 profile={editing.profile}
+                initialSecrets={editing.initialSecrets}
+                isNew={editing.isNew}
                 keychainAvailable={keychainAvailable}
                 busy={busy}
                 message={modalMessage}

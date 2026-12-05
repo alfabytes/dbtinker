@@ -105,6 +105,18 @@ async function connectLocalFromStartScreen() {
   );
 }
 
+async function openNewConnectionForm(typePattern = /PostgreSQL/i) {
+  await screen.findByText("Welcome to dbtinker");
+  const main = screen.getByRole("main", { name: "Start screen" });
+  fireEvent.click(within(main).getByRole("button", { name: "New Connection" }));
+  const picker = await screen.findByRole("dialog", {
+    name: "Select Connection Type",
+  });
+  fireEvent.click(within(picker).getByRole("option", { name: typePattern }));
+  fireEvent.click(within(picker).getByRole("button", { name: "Next" }));
+  return main;
+}
+
 it("shows the Start Screen without auto-connecting, then restores and binds saved tabs on connect", async () => {
   render(<App />);
   await screen.findByText("Welcome to dbtinker");
@@ -220,13 +232,7 @@ it("retains a supplied database password across missing SSH secrets and fingerpr
       },
     });
   render(<App />);
-  await screen.findByText("Welcome to dbtinker");
-  fireEvent.click(
-    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
-      "button",
-      { name: "New Connection" },
-    ),
-  );
+  await openNewConnectionForm(/PostgreSQL/i);
   fireEvent.change(screen.getByLabelText("Password"), {
     target: { value: "db-secret" },
   });
@@ -343,16 +349,7 @@ it("connects SQLite through the native file picker without asking for a password
     readOnly: false,
   });
   render(<App />);
-  await screen.findByText("Welcome to dbtinker");
-  fireEvent.click(
-    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
-      "button",
-      { name: "New Connection" },
-    ),
-  );
-  fireEvent.change(screen.getByLabelText("Engine"), {
-    target: { value: "sqlite" },
-  });
+  await openNewConnectionForm(/SQLite/i);
   expect(screen.queryByLabelText("Password")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
   await waitFor(() =>
@@ -455,13 +452,7 @@ it("tests a connection with explicit fingerprint approval and never saves the te
     })
     .mockResolvedValue();
   render(<App />);
-  await screen.findByText("Welcome to dbtinker");
-  fireEvent.click(
-    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
-      "button",
-      { name: "New Connection" },
-    ),
-  );
+  await openNewConnectionForm(/PostgreSQL/i);
   fireEvent.click(screen.getByText("SSH tunnel"));
   fireEvent.click(screen.getByLabelText("Use SSH tunnel"));
   fireEvent.change(screen.getByLabelText("SSH host"), {
@@ -495,13 +486,7 @@ it("falls back to memory-only connection if the keychain disappears during save"
     .mockRejectedValueOnce({ kind: "keychainUnavailable", data: "Unavailable" })
     .mockImplementation(async (value) => value);
   render(<App />);
-  await screen.findByText("Welcome to dbtinker");
-  fireEvent.click(
-    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
-      "button",
-      { name: "New Connection" },
-    ),
-  );
+  await openNewConnectionForm(/PostgreSQL/i);
   fireEvent.change(screen.getByLabelText("Password"), {
     target: { value: "runtime-only" },
   });
@@ -626,11 +611,7 @@ it("preserves edited fields on StartScreen when editing the sole active connecti
 it("normalizes blank optional fields and cleared secrets when submitting ConnectionForm", async () => {
   vi.spyOn(ipc, "testConnection").mockResolvedValue();
   render(<App />);
-  await screen.findByText("Welcome to dbtinker");
-  const main = screen.getByRole("main", { name: "Start screen" });
-  fireEvent.click(
-    within(main).getByRole("button", { name: "New Connection" }),
-  );
+  const main = await openNewConnectionForm(/PostgreSQL/i);
 
   // Leave database/username blank (or whitespace), enter then clear CA cert and password
   fireEvent.change(within(main).getByLabelText("Database"), {
@@ -819,4 +800,113 @@ it("guards closing a split pane with dirty staged edits or open SQL transaction 
   expect(useWorkspaceStore.getState().tabs["dirty-table"]).toBeUndefined();
   expect(useWorkspaceStore.getState().tabs["tx-sql"]).toBeUndefined();
   expect(useStagedEditsStore.getState().pendingCount("dirty-table")).toBe(0);
+});
+
+it("opens Select Connection Type modal on New Connection, advances to inline form with chosen engine, and restores welcome on Cancel", async () => {
+  render(<App />);
+  await screen.findByText("Welcome to dbtinker");
+
+  const main = screen.getByRole("main", { name: "Start screen" });
+  fireEvent.click(within(main).getByRole("button", { name: "New Connection" }));
+
+  // Step 1: Select Connection Type modal appears; Cancel restores Welcome cleanly
+  const typeDialog = await screen.findByRole("dialog", {
+    name: "Select Connection Type",
+  });
+  fireEvent.click(within(typeDialog).getByRole("button", { name: "Cancel" }));
+  expect(
+    screen.queryByRole("dialog", { name: "Select Connection Type" }),
+  ).toBeNull();
+  expect(screen.getByText("Welcome to dbtinker")).toBeTruthy();
+
+  // Re-open, select MySQL, click Next -> inline form opens on right with MySQL + port 3306, no Delete
+  fireEvent.click(within(main).getByRole("button", { name: "New Connection" }));
+  const picker = await screen.findByRole("dialog", {
+    name: "Select Connection Type",
+  });
+  fireEvent.click(within(picker).getByRole("option", { name: /MySQL/i }));
+  fireEvent.click(within(picker).getByRole("button", { name: "Next" }));
+
+  expect(
+    screen.queryByRole("dialog", { name: "Select Connection Type" }),
+  ).toBeNull();
+  expect((within(main).getByLabelText("Engine") as HTMLSelectElement).value).toBe(
+    "mysql",
+  );
+  expect((within(main).getByLabelText("Port") as HTMLInputElement).value).toBe(
+    "3306",
+  );
+  expect(within(main).getByText("New connection")).toBeTruthy();
+  expect(within(main).queryByRole("button", { name: /Delete/i })).toBeNull();
+});
+
+it("opens Import from URL modal, prefills inline ConnectionForm with in-memory password, and connects without showing Delete", async () => {
+  vi.spyOn(ipc, "saveProfile").mockImplementation(async (value) => value);
+  render(<App />);
+  await screen.findByText("Welcome to dbtinker");
+
+  const main = screen.getByRole("main", { name: "Start screen" });
+  fireEvent.click(within(main).getByRole("button", { name: "Import from URL" }));
+
+  const urlDialog = await screen.findByRole("dialog", {
+    name: "Import from URL",
+  });
+  fireEvent.change(within(urlDialog).getByLabelText("Connection URL"), {
+    target: {
+      value: "postgres://alice:url-pw@db.example:5433/metrics?sslmode=require",
+    },
+  });
+  fireEvent.click(within(urlDialog).getByRole("button", { name: "Import" }));
+
+  expect(screen.queryByRole("dialog", { name: "Import from URL" })).toBeNull();
+  expect((within(main).getByLabelText("Host") as HTMLInputElement).value).toBe(
+    "db.example",
+  );
+  expect(
+    (within(main).getByLabelText("Database") as HTMLInputElement).value,
+  ).toBe("metrics");
+  expect(
+    (within(main).getByLabelText("Password") as HTMLInputElement).value,
+  ).toBe("url-pw");
+  expect(within(main).queryByRole("button", { name: /Delete/i })).toBeNull();
+
+  fireEvent.click(within(main).getByRole("button", { name: "Connect" }));
+  await waitFor(() =>
+    expect(ipc.connectProfile).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { dbPassword: "url-pw" },
+      undefined,
+      undefined,
+    ),
+  );
+  expect(ipc.saveProfile).toHaveBeenCalledWith(
+    expect.objectContaining({
+      host: "db.example",
+      port: 5433,
+      database: "metrics",
+      saveSecret: false,
+    }),
+    undefined,
+  );
+});
+
+it("opens Select Connection Type modal first when clicking New connection from the connected workspace", async () => {
+  render(<App />);
+  await connectLocalFromStartScreen();
+
+  fireEvent.click(
+    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
+
+  const picker = await screen.findByRole("dialog", {
+    name: "Select Connection Type",
+  });
+  fireEvent.click(within(picker).getByRole("option", { name: /SQLite/i }));
+  fireEvent.click(within(picker).getByRole("button", { name: "Next" }));
+
+  const modal = await screen.findByRole("dialog", { name: "New connection" });
+  expect((within(modal).getByLabelText("Engine") as HTMLSelectElement).value).toBe(
+    "sqlite",
+  );
 });
