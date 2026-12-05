@@ -74,10 +74,10 @@ impl AppStorage {
         if !path.exists() {
             return Ok(WorkspaceSnapshot::default());
         }
-        let raw = fs::read_to_string(&path).map_err(|err| {
+        let raw = fs::read(&path).map_err(|err| {
             AppError::Storage(format!("failed to read {}: {err}", path.display()))
         })?;
-        match serde_json::from_str::<WorkspaceSnapshot>(&raw) {
+        match serde_json::from_slice::<WorkspaceSnapshot>(&raw) {
             Ok(snapshot) => Ok(snapshot),
             Err(err) => {
                 eprintln!(
@@ -181,16 +181,24 @@ mod tests {
     fn storage_recovers_from_corrupt_workspace_without_affecting_profiles() {
         let tmp = tempfile::tempdir().unwrap();
         let storage = AppStorage::new(tmp.path().join("cfg"), tmp.path().join("data"));
-        storage.save_profiles(&[sample_sqlite_profile("p1")]).unwrap();
-        std::fs::write(
-            tmp.path().join("data").join("workspace.json"),
-            "{not-valid-json",
-        )
-        .unwrap();
+        storage
+            .save_profiles(&[sample_sqlite_profile("p1")])
+            .unwrap();
+        for corrupt in [
+            b"{not-valid-json".as_slice(),
+            b"{\"theme\": \"\xff\"}".as_slice(),
+        ] {
+            std::fs::write(storage.workspace_path(), corrupt).unwrap();
 
-        let ws = storage.load_workspace().unwrap();
-        assert!(ws.tabs.is_empty());
-        assert_eq!(storage.load_profiles().unwrap().len(), 1);
+            assert_eq!(
+                storage.load_workspace().unwrap(),
+                WorkspaceSnapshot::default()
+            );
+            assert_eq!(
+                storage.load_profiles().unwrap(),
+                vec![sample_sqlite_profile("p1")]
+            );
+        }
     }
 
     #[test]
@@ -203,7 +211,9 @@ mod tests {
         assert!(storage.load_workspace().unwrap().tabs.is_empty());
 
         let profile = sample_sqlite_profile("p1");
-        storage.save_profiles(std::slice::from_ref(&profile)).unwrap();
+        storage
+            .save_profiles(std::slice::from_ref(&profile))
+            .unwrap();
         assert_eq!(storage.load_profiles().unwrap(), vec![profile]);
 
         let query = SavedQuery {
