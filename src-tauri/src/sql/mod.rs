@@ -101,6 +101,13 @@ fn is_safe_numeric_literal(s: &str) -> bool {
 
 fn quote_string_literal(engine: Engine, s: &str) -> String {
     match engine {
+        Engine::Sqlite if s.contains('\0') => {
+            let parts: Vec<String> = s
+                .split('\0')
+                .map(|part| format!("'{}'", part.replace('\'', "''")))
+                .collect();
+            format!("({})", parts.join(" || char(0) || "))
+        }
         Engine::Postgres | Engine::Sqlite => format!("'{}'", s.replace('\'', "''")),
         Engine::Mysql => {
             let mut out = String::with_capacity(s.len() + 2);

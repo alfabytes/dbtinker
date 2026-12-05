@@ -75,25 +75,24 @@ fn validate_pk(pk: &[(String, CellValue)]) -> Result<(), AppError> {
     Ok(())
 }
 
-// A SQLite column can declare a different collation than its primary-key index.
-// Grid operations carry the stored spelling and must select that exact key.
-fn key_column_expression(engine: Engine, name: &str) -> String {
+fn key_predicate(engine: Engine, name: &str, value: &CellValue, rhs: &str) -> String {
     let column = quote_ident(engine, name);
-    match engine {
-        Engine::Sqlite => format!("{column} COLLATE BINARY"),
-        _ => column,
+    match value {
+        CellValue::Null => format!("{column} IS NULL"),
+        CellValue::Text { .. } | CellValue::Json { .. } | CellValue::Temporal(_)
+            if engine == Engine::Sqlite =>
+        {
+            // The first comparison supports ordinary collated indexes. The
+            // second disambiguates rows when the PK index overrides that collation.
+            format!("{column} = {rhs} AND {column} COLLATE BINARY = {rhs}")
+        }
+        _ => format!("{column} = {rhs}"),
     }
 }
 
 fn render_pk_predicate_preview(engine: Engine, pk: &[(String, CellValue)]) -> String {
     pk.iter()
-        .map(|(col, val)| {
-            let quoted_col = key_column_expression(engine, col);
-            match val {
-                CellValue::Null => format!("{quoted_col} IS NULL"),
-                _ => format!("{quoted_col} = {}", format_sql_literal(engine, val)),
-            }
-        })
+        .map(|(col, val)| key_predicate(engine, col, val, &format_sql_literal(engine, val)))
         .collect::<Vec<_>>()
         .join(" AND ")
 }
@@ -105,15 +104,16 @@ pub(crate) fn build_pk_predicate_bound(
 ) -> String {
     pk.iter()
         .map(|(col, val)| {
-            let quoted_col = key_column_expression(engine, col);
-            match val {
-                CellValue::Null => format!("{quoted_col} IS NULL"),
-                _ => {
-                    params.push(val.clone());
-                    let ph = placeholder(engine, params.len());
-                    format!("{quoted_col} = {ph}")
+            let rhs = if matches!(val, CellValue::Null) {
+                String::new()
+            } else {
+                params.push(val.clone());
+                match engine {
+                    Engine::Sqlite => format!("?{}", params.len()),
+                    _ => placeholder(engine, params.len()),
                 }
-            }
+            };
+            key_predicate(engine, col, val, &rhs)
         })
         .collect::<Vec<_>>()
         .join(" AND ")
@@ -289,6 +289,46 @@ mod tests {
     use super::*;
     use crate::error::AppError;
     use crate::types::{CellValue, Engine, StagedOp};
+
+    #[test]
+    fn sqlite_preview_roundtrips_text_keys_with_embedded_nul() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE items (id TEXT PRIMARY KEY, note TEXT)")
+            .unwrap();
+        let key = "a\0b";
+        conn.execute("INSERT INTO items VALUES (?1, 'before')", [key])
+            .unwrap();
+        let ops = [StagedOp::Update {
+            pk: vec![("id".into(), CellValue::text_from_str(key))],
+            changes: vec![("note".into(), CellValue::text_from_str("after"))],
+        }];
+        let preview = render_staged_preview(Engine::Sqlite, None, "items", &ops).unwrap();
+        assert_eq!(conn.execute(&preview[0], []).unwrap(), 1);
+        let actual: String = conn
+            .query_row("SELECT note FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(actual, "after");
+    }
+
+    #[test]
+    fn sqlite_key_lookup_can_seek_a_nonbinary_primary_key_index() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE items (id TEXT COLLATE NOCASE PRIMARY KEY, note TEXT)")
+            .unwrap();
+        let ops = [StagedOp::Update {
+            pk: vec![("id".into(), CellValue::text_from_str("Alpha"))],
+            changes: vec![("note".into(), CellValue::text_from_str("updated"))],
+        }];
+        let bound = build_staged_statements(Engine::Sqlite, None, "items", &ops).unwrap();
+        let detail: String = conn
+            .query_row(
+                &format!("EXPLAIN QUERY PLAN {}", bound[0].sql),
+                ["updated", "Alpha"],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(detail.contains("SEARCH"), "{detail}");
+    }
 
     #[test]
     fn renders_composite_pk_and_bigint_staged_dml_with_null_safe_predicates() {
