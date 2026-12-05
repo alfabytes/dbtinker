@@ -174,6 +174,7 @@ mod tests {
             env_tag: None,
             read_only: false,
             save_secret: true,
+            last_connected_at: None,
         }
     }
 

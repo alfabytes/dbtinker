@@ -45,6 +45,7 @@ fn profile(engine: Engine, port: &str) -> ConnectionProfile {
         env_tag: None,
         read_only: false,
         save_secret: false,
+        last_connected_at: None,
     }
 }
 fn secrets() -> ResolvedSecrets {

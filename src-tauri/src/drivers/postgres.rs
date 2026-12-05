@@ -1126,6 +1126,7 @@ mod tests {
             env_tag: None,
             read_only: false,
             save_secret: false,
+            last_connected_at: None,
         };
         let config = build_config(&profile, None, None).unwrap();
         assert_eq!(config.get_user(), None);

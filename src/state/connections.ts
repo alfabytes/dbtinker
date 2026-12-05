@@ -81,9 +81,13 @@ export const useConnectionsStore = create<ConnectionsState>()((set, get) => {
       const inflight = connecting.get(profileId);
       if (inflight) return inflight;
       const connect = ipc.connectProfile(profileId, runtimeSecrets, trustPolicy, expectedFingerprint).then((connection) => {
-        set(({ openConnections }) => ({
+        const connectedAt = Math.floor(Date.now() / 1000);
+        set(({ openConnections, profiles }) => ({
           openConnections: { ...openConnections, [connection.connectionId]: connection },
           activeConnectionId: connection.connectionId,
+          profiles: profiles.map((entry) =>
+            entry.id === profileId ? { ...entry, lastConnectedAt: connectedAt } : entry,
+          ),
         }));
         return connection;
       }).finally(() => {

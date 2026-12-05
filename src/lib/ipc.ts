@@ -33,6 +33,7 @@ export interface ConnectionProfile {
   envTag?: EnvTag | null;
   readOnly: boolean;
   saveSecret: boolean;
+  lastConnectedAt?: number | null;
 }
 
 export interface ResolvedSecrets {

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
@@ -7,11 +8,43 @@ use uuid::Uuid;
 use crate::drivers::{self, DatabaseDriver};
 use crate::error::AppError;
 use crate::keychain::SecretStore;
+use crate::storage::AppStorage;
 use crate::types::{
     ActiveConnection, ConnectionProfile, Engine, HostKeyPolicy, ResolvedSecrets, SecretKind,
     SshAuthMethod,
 };
 use crate::AppState;
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+pub(crate) fn preserve_last_connected_at(
+    incoming: &mut ConnectionProfile,
+    existing: Option<&ConnectionProfile>,
+) {
+    if incoming.last_connected_at.is_none() {
+        if let Some(prev) = existing {
+            incoming.last_connected_at = prev.last_connected_at;
+        }
+    }
+}
+
+pub(crate) fn record_last_connected(
+    storage: &AppStorage,
+    profile_id: &str,
+    epoch_secs: u64,
+) -> Result<(), AppError> {
+    let mut profiles = storage.load_profiles()?;
+    if let Some(entry) = profiles.iter_mut().find(|entry| entry.id == profile_id) {
+        entry.last_connected_at = Some(epoch_secs);
+        storage.save_profiles(&profiles)?;
+    }
+    Ok(())
+}
 
 const SECRET_KINDS: [SecretKind; 3] = [
     SecretKind::DbPassword,
@@ -235,6 +268,7 @@ pub(crate) async fn save_profile(
         secrets.unwrap_or_default(),
     )?;
     if let Some(existing) = profiles.iter_mut().find(|entry| entry.id == profile.id) {
+        preserve_last_connected_at(&mut profile, Some(existing));
         *existing = profile.clone();
     } else {
         profiles.push(profile.clone());
@@ -347,6 +381,7 @@ pub(crate) async fn connect_profile(
         state
             .registry
             .register_connection(connection.clone(), driver.clone());
+        let _ = record_last_connected(&state.storage, &profile.id, now_epoch_secs());
         Ok(())
     })();
     if let Err(error) = register {

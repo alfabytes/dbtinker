@@ -100,6 +100,8 @@ pub struct ConnectionProfile {
     pub read_only: bool,
     #[serde(default = "default_true")]
     pub save_secret: bool,
+    #[serde(default)]
+    pub last_connected_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

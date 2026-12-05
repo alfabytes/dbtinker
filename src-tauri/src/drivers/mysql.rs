@@ -996,6 +996,7 @@ mod tests {
             env_tag: None,
             read_only: false,
             save_secret: false,
+            last_connected_at: None,
         };
         let opts: Opts = build_opts_builder(&profile, None, None).unwrap().into();
         assert_eq!(opts.db_name(), None);

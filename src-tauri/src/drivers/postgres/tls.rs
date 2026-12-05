@@ -137,6 +137,7 @@ mod tests {
                     env_tag: None,
                     read_only: false,
                     save_secret: false,
+                    last_connected_at: None,
                 };
                 assert!(
                     connector(&profile).is_ok(),
