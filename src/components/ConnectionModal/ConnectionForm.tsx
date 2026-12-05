@@ -14,6 +14,8 @@ export type ConnectionFormMode = "form" | "uri";
 
 export interface ConnectionFormProps {
   profile?: ConnectionProfile;
+  initialSecrets?: ResolvedSecrets;
+  isNew?: boolean;
   keychainAvailable: boolean | null;
   busy?: boolean;
   message?: string;
@@ -52,6 +54,8 @@ function buildInitialProfile(initial?: ConnectionProfile): ConnectionProfile {
 
 export function ConnectionForm({
   profile: initial,
+  initialSecrets,
+  isNew,
   keychainAvailable,
   busy = false,
   message,
@@ -61,10 +65,13 @@ export function ConnectionForm({
   onCancel,
   onDelete,
 }: ConnectionFormProps) {
+  const creating = isNew ?? !initial;
   const [profile, setProfile] = useState<ConnectionProfile>(() =>
     buildInitialProfile(initial),
   );
-  const [secrets, setSecrets] = useState<ResolvedSecrets>({});
+  const [secrets, setSecrets] = useState<ResolvedSecrets>(
+    () => initialSecrets ?? {},
+  );
   const [uri, setUri] = useState("");
   const [pickerError, setPickerError] = useState("");
   const uriInputRef = useRef<HTMLInputElement>(null);
@@ -167,7 +174,7 @@ export function ConnectionForm({
         <header className="inline-form-header">
           <div>
             <h2>
-              {initial
+              {!creating
                 ? "Edit connection"
                 : initialMode === "uri"
                   ? "Import from URL"
@@ -179,7 +186,7 @@ export function ConnectionForm({
                 : "Configure connection details, SSL, and optional SSH tunnel."}
             </p>
           </div>
-          {initial && onDelete && (
+          {!creating && initial && onDelete && (
             <button
               type="button"
               disabled={busy}

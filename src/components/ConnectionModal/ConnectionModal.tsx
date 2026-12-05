@@ -13,9 +13,10 @@ export type ConnectionModalProps = Omit<
 >;
 
 export function ConnectionModal(props: ConnectionModalProps) {
+  const creating = props.isNew ?? !props.profile;
   return (
     <Modal
-      title={props.profile ? "Edit connection" : "New connection"}
+      title={creating ? "New connection" : "Edit connection"}
       onCancel={props.onCancel}
       className="connection-modal"
     >

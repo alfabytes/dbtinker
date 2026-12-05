@@ -1,0 +1,133 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ConnectionTypeModal } from "../ConnectionModal/ConnectionTypeModal";
+import { ImportUrlModal } from "../ConnectionModal/ImportUrlModal";
+import { ConnectionForm } from "../ConnectionModal/ConnectionForm";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn().mockResolvedValue("/tmp/demo.sqlite"),
+}));
+
+afterEach(cleanup);
+
+it("filters connection types, navigates with arrow keys, disables Next on empty search, and submits via Next or double-click", () => {
+  const onSelect = vi.fn();
+  const onCancel = vi.fn();
+  render(<ConnectionTypeModal onSelect={onSelect} onCancel={onCancel} />);
+
+  const search = screen.getByPlaceholderText("Search connection types");
+  expect(document.activeElement).toBe(search);
+
+  // Shows only supported dbtinker engines
+  expect(screen.getByRole("option", { name: /PostgreSQL/i })).toBeTruthy();
+  expect(screen.getByRole("option", { name: /MySQL/i })).toBeTruthy();
+  expect(screen.getByRole("option", { name: /MariaDB/i })).toBeTruthy();
+  expect(screen.getByRole("option", { name: /SQLite/i })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: /SQL Server/i })).toBeNull();
+
+  // ArrowDown moves selection from PostgreSQL -> MySQL -> MariaDB, Enter confirms
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(onSelect).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "mariadb", engine: "mysql", defaultPort: 3306 }),
+  );
+
+  // Empty search disables Next and ignores Enter
+  onSelect.mockClear();
+  fireEvent.change(search, { target: { value: "redis" } });
+  const nextBtn = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+  expect(nextBtn.disabled).toBe(true);
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(onSelect).not.toHaveBeenCalled();
+
+  // Searching sqlite and double-clicking selects SQLite
+  fireEvent.change(search, { target: { value: "sql" } });
+  fireEvent.doubleClick(screen.getByRole("option", { name: /SQLite/i }));
+  expect(onSelect).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "sqlite", engine: "sqlite" }),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(onCancel).toHaveBeenCalledOnce();
+});
+
+it("validates URLs in ImportUrlModal and hands parsed fields plus password to onImport", () => {
+  const onImport = vi.fn();
+  const onCancel = vi.fn();
+  render(<ImportUrlModal onImport={onImport} onCancel={onCancel} />);
+
+  const input = screen.getByLabelText("Connection URL");
+  expect(document.activeElement).toBe(input);
+
+  // Invalid URL shows an alert and does not call onImport
+  fireEvent.change(input, { target: { value: "not-a-valid-url" } });
+  fireEvent.click(screen.getByRole("button", { name: "Import" }));
+  expect(screen.getByRole("alert").textContent).toMatch(/postgres:\/\/|mysql:\/\//i);
+  expect(onImport).not.toHaveBeenCalled();
+
+  // Valid PostgreSQL URL parses host, port, db, user, sslMode, and password
+  fireEvent.change(input, {
+    target: {
+      value: "postgres://alice:s3cr3t@db.internal:5433/analytics?sslmode=require",
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Import" }));
+  expect(onImport).toHaveBeenCalledWith({
+    profile: expect.objectContaining({
+      engine: "postgres",
+      host: "db.internal",
+      port: 5433,
+      database: "analytics",
+      username: "alice",
+      sslMode: "require",
+    }),
+    password: "s3cr3t",
+  });
+});
+
+it("renders an unsaved draft with New connection heading, no Delete button, and initialSecrets preserved on submit", () => {
+  const onSubmit = vi.fn();
+  const onDelete = vi.fn();
+  render(
+    <ConnectionForm
+      profile={{
+        id: "draft-1",
+        name: "analytics",
+        engine: "postgres",
+        host: "db.internal",
+        port: 5433,
+        database: "analytics",
+        username: "alice",
+        sslMode: "require",
+        readOnly: false,
+        saveSecret: false,
+      }}
+      initialSecrets={{ dbPassword: "s3cr3t" }}
+      isNew={true}
+      variant="inline"
+      keychainAvailable={false}
+      onSubmit={onSubmit}
+      onCancel={vi.fn()}
+      onDelete={onDelete}
+    />,
+  );
+
+  expect(screen.getByText("New connection")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Delete/i })).toBeNull();
+  expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe(
+    "s3cr3t",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(onSubmit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: "draft-1",
+      host: "db.internal",
+      database: "analytics",
+      saveSecret: false,
+    }),
+    { dbPassword: "s3cr3t" },
+    "connect",
+  );
+});
