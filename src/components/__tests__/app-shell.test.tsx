@@ -95,27 +95,32 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("loads disconnected scratchpads without connecting, then reconnects only on intent", async () => {
-  render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
-  expect(ipc.connectProfile).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+async function connectLocalFromStartScreen() {
+  const saved = await screen.findByRole("region", {
+    name: "Saved connections",
+  });
+  fireEvent.click(within(saved).getByRole("button", { name: "Connect Local" }));
   await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql).toMatchObject({
-      connectionId: "live",
-      disconnected: false,
-    }),
+    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
   );
+}
+
+it("shows the Start Screen without auto-connecting, then restores and binds saved tabs on connect", async () => {
+  render(<App />);
+  await screen.findByText("Welcome to dbtinker");
+  expect(ipc.connectProfile).not.toHaveBeenCalled();
+  await connectLocalFromStartScreen();
+  expect(useWorkspaceStore.getState().tabs.sql).toMatchObject({
+    connectionId: "live",
+    disconnected: false,
+  });
 });
 
 it("reconnects with the edited profile when Connect is chosen for an open database", async () => {
   vi.spyOn(ipc, "saveProfile").mockImplementation(async (value) => value);
   vi.spyOn(ipc, "disconnectProfile").mockResolvedValue();
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
-  await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
-  );
+  await connectLocalFromStartScreen();
   vi.mocked(ipc.connectProfile).mockResolvedValueOnce({
     connectionId: "updated",
     profileId: profile.id,
@@ -141,22 +146,57 @@ it("reconnects with the edited profile when Connect is chosen for an open databa
   );
 });
 
-it("binds an unscoped saved query to the connection chosen from its Reconnect action", async () => {
+it("keeps SplitWorkspace Reconnect overlay for tabs on a disconnected profile while another connection is open", async () => {
+  const secondProfile: ConnectionProfile = {
+    id: "other",
+    name: "Other",
+    engine: "postgres",
+    host: "db2.local",
+    sslMode: "prefer",
+    readOnly: false,
+    saveSecret: false,
+  };
+  vi.mocked(ipc.listProfiles).mockResolvedValue([profile, secondProfile]);
   vi.mocked(ipc.loadWorkspace).mockResolvedValue({
-    tabs: [],
+    tabs: [
+      {
+        id: "sql-other",
+        type: "sql",
+        title: "Other query",
+        profileId: "other",
+        sql: "SELECT 5",
+      },
+    ],
     sidebarOpen: true,
   });
-  vi.mocked(ipc.listSavedQueries).mockResolvedValue([
-    { id: "global", title: "Global query", sql: "SELECT 5", updatedAt: "" },
-  ]);
-  render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Global query" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Connect Local" }));
-  await waitFor(() =>
-    expect(Object.values(useWorkspaceStore.getState().tabs)[0]).toMatchObject({
+  vi.mocked(ipc.connectProfile)
+    .mockResolvedValueOnce({
+      connectionId: "live-local",
       profileId: "local",
-      connectionId: "live",
+      name: "Local",
+      engine: "postgres",
+      readOnly: false,
+    })
+    .mockResolvedValueOnce({
+      connectionId: "live-other",
+      profileId: "other",
+      name: "Other",
+      engine: "postgres",
+      readOnly: false,
+    });
+
+  render(<App />);
+  const saved = await screen.findByRole("region", {
+    name: "Saved connections",
+  });
+  fireEvent.click(within(saved).getByRole("button", { name: "Connect Local" }));
+
+  // Workspace opens for Local while the restored tab for Other stays on the Reconnect overlay
+  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs["sql-other"]).toMatchObject({
+      profileId: "other",
+      connectionId: "live-other",
       disconnected: false,
       sql: "SELECT 5",
     }),
@@ -180,11 +220,13 @@ it("retains a supplied database password across missing SSH secrets and fingerpr
       },
     });
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
+  await screen.findByText("Welcome to dbtinker");
   fireEvent.click(
-    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
+      "button",
+      { name: "New Connection" },
+    ),
   );
-  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
   fireEvent.change(screen.getByLabelText("Password"), {
     target: { value: "db-secret" },
   });
@@ -200,7 +242,10 @@ it("retains a supplied database password across missing SSH secrets and fingerpr
     target: { value: "password" },
   });
   fireEvent.click(
-    within(screen.getByRole("dialog")).getByRole("button", { name: "Connect" }),
+    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
+      "button",
+      { name: "Connect" },
+    ),
   );
   const credentials = await screen.findByRole("dialog", {
     name: "Credentials required",
@@ -232,7 +277,7 @@ it("guards native tab close with backend running SQL and staged edits, then clos
     runningSqlSessionIds: ["sql"],
   });
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
+  await connectLocalFromStartScreen();
   act(() => {
     useStagedEditsStore.getState().stageInsertRow("sql", []);
   });
@@ -256,7 +301,7 @@ it("guards native tab close with backend running SQL and staged edits, then clos
 it("cancels app exit when work exists and, on consent, flushes the final snapshot before authorizing backend shutdown", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(false);
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
+  await screen.findByText("Welcome to dbtinker");
   act(() =>
     onAppClose({
       openTransactionSessionIds: ["sql"],
@@ -298,11 +343,13 @@ it("connects SQLite through the native file picker without asking for a password
     readOnly: false,
   });
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
+  await screen.findByText("Welcome to dbtinker");
   fireEvent.click(
-    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
+      "button",
+      { name: "New Connection" },
+    ),
   );
-  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
   fireEvent.change(screen.getByLabelText("Engine"), {
     target: { value: "sqlite" },
   });
@@ -314,7 +361,10 @@ it("connects SQLite through the native file picker without asking for a password
     ).toBe("/tmp/local.sqlite"),
   );
   fireEvent.click(
-    within(screen.getByRole("dialog")).getByRole("button", { name: "Connect" }),
+    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
+      "button",
+      { name: "Connect" },
+    ),
   );
   await waitFor(() =>
     expect(ipc.saveProfile).toHaveBeenCalledWith(
@@ -326,7 +376,9 @@ it("connects SQLite through the native file picker without asking for a password
       undefined,
     ),
   );
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByRole("main", { name: "Start screen" })).toBeNull(),
+  );
   expect(ipc.connectProfile).toHaveBeenCalledWith(
     expect.any(String),
     {},
@@ -338,7 +390,7 @@ it("connects SQLite through the native file picker without asking for a password
 it("confirms staged edits on quit even without any backend SQL sessions", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(false);
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
+  await screen.findByText("Welcome to dbtinker");
   act(() => {
     useStagedEditsStore.getState().stageInsertRow("sql", []);
   });
@@ -351,7 +403,7 @@ it("confirms staged edits on quit even without any backend SQL sessions", async 
 
 it("keeps Ctrl+B and Ctrl+W available through DOM shortcuts", async () => {
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
+  await connectLocalFromStartScreen();
   fireEvent.keyDown(document, { key: "b", ctrlKey: true });
   expect(
     screen.queryByRole("complementary", { name: "Schema browser" }),
@@ -363,7 +415,7 @@ it("keeps Ctrl+B and Ctrl+W available through DOM shortcuts", async () => {
   expect(ipc.getSqlActivity).toHaveBeenCalledOnce();
 });
 
-it("guards disconnect using backend SQL activity and leaves tabs disconnected after cleanup fails", async () => {
+it("guards disconnect using backend SQL activity and returns to Start Screen with updated Recent list", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(false);
   vi.spyOn(ipc, "disconnectProfile").mockRejectedValue({
     kind: "connection",
@@ -374,11 +426,7 @@ it("guards disconnect using backend SQL activity and leaves tabs disconnected af
     runningSqlSessionIds: ["sql"],
   });
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
-  fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
-  await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
-  );
+  await connectLocalFromStartScreen();
   fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
   await waitFor(() => expect(window.confirm).toHaveBeenCalledOnce());
   expect(ipc.disconnectProfile).not.toHaveBeenCalled();
@@ -388,7 +436,9 @@ it("guards disconnect using backend SQL activity and leaves tabs disconnected af
     expect(useWorkspaceStore.getState().tabs.sql.disconnected).toBe(true),
   );
   expect(useConnectionsStore.getState().openConnections.live).toBeUndefined();
-  expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+  expect(await screen.findByText("Welcome to dbtinker")).toBeTruthy();
+  const recent = screen.getByRole("region", { name: "Recent connections" });
+  expect(within(recent).getByText("Local")).toBeTruthy();
 });
 
 it("tests a connection with explicit fingerprint approval and never saves the tested profile", async () => {
@@ -405,11 +455,13 @@ it("tests a connection with explicit fingerprint approval and never saves the te
     })
     .mockResolvedValue();
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
+  await screen.findByText("Welcome to dbtinker");
   fireEvent.click(
-    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
+      "button",
+      { name: "New Connection" },
+    ),
   );
-  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
   fireEvent.click(screen.getByText("SSH tunnel"));
   fireEvent.click(screen.getByLabelText("Use SSH tunnel"));
   fireEvent.change(screen.getByLabelText("SSH host"), {
@@ -443,18 +495,25 @@ it("falls back to memory-only connection if the keychain disappears during save"
     .mockRejectedValueOnce({ kind: "keychainUnavailable", data: "Unavailable" })
     .mockImplementation(async (value) => value);
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
+  await screen.findByText("Welcome to dbtinker");
   fireEvent.click(
-    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
+      "button",
+      { name: "New Connection" },
+    ),
   );
-  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
   fireEvent.change(screen.getByLabelText("Password"), {
     target: { value: "runtime-only" },
   });
   fireEvent.click(
-    within(screen.getByRole("dialog")).getByRole("button", { name: "Connect" }),
+    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
+      "button",
+      { name: "Connect" },
+    ),
   );
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByRole("main", { name: "Start screen" })).toBeNull(),
+  );
   expect(ipc.saveProfile).toHaveBeenLastCalledWith(
     expect.objectContaining({ saveSecret: false }),
     undefined,
@@ -474,10 +533,7 @@ it.each(["close", "disconnect", "quit"])(
     const disconnect = vi.spyOn(ipc, "disconnectProfile").mockResolvedValue();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<App slots={{ table: () => <p>Table fixture</p> }} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
-    await waitFor(() =>
-      expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
-    );
+    await connectLocalFromStartScreen();
     let resolve!: () => void;
     let pending!: Promise<boolean>;
     act(() => {
@@ -523,37 +579,36 @@ it.each(["close", "disconnect", "quit"])(
   },
 );
 
-it("normalizes blank optional fields and cleared secrets when submitting ConnectionModal", async () => {
+it("normalizes blank optional fields and cleared secrets when submitting ConnectionForm", async () => {
   vi.spyOn(ipc, "testConnection").mockResolvedValue();
   render(<App />);
-  await screen.findByRole("button", { name: "Reconnect" });
+  await screen.findByText("Welcome to dbtinker");
+  const main = screen.getByRole("main", { name: "Start screen" });
   fireEvent.click(
-    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+    within(main).getByRole("button", { name: "New Connection" }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
-  const dialog = await screen.findByRole("dialog", { name: "New connection" });
 
   // Leave database/username blank (or whitespace), enter then clear CA cert and password
-  fireEvent.change(within(dialog).getByLabelText("Database"), {
+  fireEvent.change(within(main).getByLabelText("Database"), {
     target: { value: "   " },
   });
-  fireEvent.change(within(dialog).getByLabelText("Username"), {
+  fireEvent.change(within(main).getByLabelText("Username"), {
     target: { value: "  " },
   });
-  fireEvent.change(within(dialog).getByLabelText("CA certificate"), {
+  fireEvent.change(within(main).getByLabelText("CA certificate"), {
     target: { value: "/tmp/ca.pem" },
   });
-  fireEvent.change(within(dialog).getByLabelText("CA certificate"), {
+  fireEvent.change(within(main).getByLabelText("CA certificate"), {
     target: { value: "" },
   });
-  fireEvent.change(within(dialog).getByLabelText("Password"), {
+  fireEvent.change(within(main).getByLabelText("Password"), {
     target: { value: "temp-pass" },
   });
-  fireEvent.change(within(dialog).getByLabelText("Password"), {
+  fireEvent.change(within(main).getByLabelText("Password"), {
     target: { value: "" },
   });
   fireEvent.click(
-    within(dialog).getByRole("button", { name: "Test Connection" }),
+    within(main).getByRole("button", { name: "Test Connection" }),
   );
 
   await screen.findByText("Connection successful.");
@@ -573,15 +628,29 @@ it("proceeds with tab close, disconnect, and app quit even when closeSqlSession 
   });
   vi.spyOn(ipc, "disconnectProfile").mockResolvedValue();
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  await connectLocalFromStartScreen();
+
+  // Tab close still closes the tab despite closeSqlSession failure
+  act(() => onCloseTab());
   await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
+    expect(useWorkspaceStore.getState().tabs.sql).toBeUndefined(),
   );
 
-  // Disconnect still completes despite closeSqlSession failure
+  // Re-open a SQL tab, then verify disconnect still completes despite closeSqlSession failure
+  act(() => {
+    useWorkspaceStore.getState().openTab({
+      id: "sql2",
+      type: "sql",
+      title: "Query 2",
+      profileId: "local",
+      connectionId: "live",
+      disconnected: false,
+      sql: "SELECT 2;",
+    });
+  });
   fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
   await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql.disconnected).toBe(true),
+    expect(useWorkspaceStore.getState().tabs.sql2.disconnected).toBe(true),
   );
   expect(ipc.disconnectProfile).toHaveBeenCalledWith("live");
 
@@ -590,12 +659,6 @@ it("proceeds with tab close, disconnect, and app quit even when closeSqlSession 
     onAppClose({ openTransactionSessionIds: [], runningSqlSessionIds: [] }),
   );
   await waitFor(() => expect(ipc.confirmAppClose).toHaveBeenCalledOnce());
-
-  // Tab close still closes the tab despite closeSqlSession failure
-  act(() => onCloseTab());
-  await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql).toBeUndefined(),
-  );
 });
 
 it("immediately shows a query saved in SqlEditorTab inside SchemaSidebar without refreshing", async () => {
@@ -604,10 +667,7 @@ it("immediately shows a query saved in SqlEditorTab inside SchemaSidebar without
     id: "saved-99",
   }));
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
-  await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
-  );
+  await connectLocalFromStartScreen();
 
   const listCallsBefore = vi.mocked(ipc.listSavedQueries).mock.calls.length;
   fireEvent.click(await screen.findByRole("button", { name: "Save Query" }));
@@ -630,10 +690,7 @@ it("immediately shows a query saved in SqlEditorTab inside SchemaSidebar without
 
 it("closes an empty split pane on Cmd+W without closing the sole root pane", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
-  await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
-  );
+  await connectLocalFromStartScreen();
 
   // Split right creates an empty focused pane
   fireEvent.click(screen.getByRole("button", { name: "Split right" }));
@@ -661,10 +718,7 @@ it("guards closing a split pane with dirty staged edits or open SQL transaction 
     data: "SSH tunnel dropped",
   });
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
-  await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
-  );
+  await connectLocalFromStartScreen();
 
   let secondPaneId = "";
   act(() => {

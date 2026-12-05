@@ -18,6 +18,10 @@ import {
   ConnectionModal,
   type ConnectionIntent,
 } from "./components/ConnectionModal/ConnectionModal";
+import {
+  StartScreen,
+  type StartScreenEditing,
+} from "./components/StartScreen/StartScreen";
 import { PromptSecretModal } from "./components/ConnectionModal/PromptSecretModal";
 import { SshHostKeyModal } from "./components/ConnectionModal/SshHostKeyModal";
 import { Modal } from "./components/ConnectionModal/Modal";
@@ -79,7 +83,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState("");
   const [managerOpen, setManagerOpen] = useState(false);
-  const [editor, setEditor] = useState<{ profile?: ConnectionProfile }>();
+  const [editor, setEditor] = useState<StartScreenEditing>();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [modalMessage, setModalMessage] = useState("");
@@ -472,6 +476,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         .catch(report);
     };
     const closeActive = () => {
+      if (
+        Object.keys(useConnectionsStore.getState().openConnections).length === 0
+      )
+        return;
       const state = useWorkspaceStore.getState();
       if (state.activeTabId)
         void closeTab(state.activePaneId, state.activeTabId);
@@ -585,6 +593,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     if (connected && !(await disconnect(connected.connectionId))) return;
     try {
       await useConnectionsStore.getState().deleteProfile(profile.id);
+      if (editor?.profile?.id === profile.id) setEditor(undefined);
     } catch (error) {
       report(error);
     }
@@ -685,136 +694,189 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           });
       }
     }
+  const hasOpenConnections =
+    Object.keys(connections.openConnections).length > 0;
   return (
     <div className="app-shell" aria-busy={!ready || busy}>
-      <ConnectionBar
-        connections={Object.values(connections.openConnections)}
-        activeId={connections.activeConnectionId}
-        sidebarOpen={workspace.sidebarOpen}
-        onActivate={connections.setActiveConnection}
-        onConnect={() => setManagerOpen(true)}
-        onEdit={() => {
-          const profile = connections.profiles.find(
-            (profile) => profile.id === active?.profileId,
-          );
-          if (profile) {
-            setEditor({ profile });
-            setModalMessage("");
-          }
-        }}
-        onDisconnect={() => {
-          if (active) void disconnect(active.connectionId);
-        }}
-        onSearch={() => setPaletteOpen(true)}
-        onToggleTheme={toggleTheme}
-        onToggleSidebar={toggleSidebar}
-      />
-      {notice && (
-        <div role="status" className="app-notice">
-          <span>{notice}</span>
-          <button onClick={() => setNotice("")} aria-label="Dismiss message">
-            ×
-          </button>
-        </div>
-      )}
       {!ready ? (
         <div className="loading-state">Opening workspace…</div>
+      ) : !hasOpenConnections ? (
+        <StartScreen
+          profiles={connections.profiles}
+          keychainAvailable={connections.keychainAvailable}
+          busy={busy}
+          theme={workspace.theme}
+          notice={notice}
+          modalMessage={modalMessage}
+          editing={editor}
+          onStartNew={() => {
+            setModalMessage("");
+            setEditor({ initialMode: "form" });
+          }}
+          onStartImportUrl={() => {
+            setModalMessage("");
+            setEditor({ initialMode: "uri" });
+          }}
+          onEditProfile={(profile) => {
+            setModalMessage("");
+            setEditor({ profile, initialMode: "form" });
+          }}
+          onCancelEdit={() => {
+            cancelAttempt();
+            setEditor(undefined);
+          }}
+          onConnectProfile={(profileId) => reconnect(profileId)}
+          onDeleteProfile={(profileId) => {
+            const target = connections.profiles.find(
+              (entry) => entry.id === profileId,
+            );
+            if (target) void deleteProfile(target);
+          }}
+          onSubmitForm={submit}
+          onToggleTheme={toggleTheme}
+          onDismissNotice={() => setNotice("")}
+        />
       ) : (
-        <div className="app-body">
-          {workspace.sidebarOpen && (
-            <SchemaSidebar
-              connection={active}
-              schema={
-                active
-                  ? connections.schemaCache[active.connectionId]
-                  : undefined
+        <>
+          <ConnectionBar
+            connections={Object.values(connections.openConnections)}
+            activeId={connections.activeConnectionId}
+            sidebarOpen={workspace.sidebarOpen}
+            onActivate={connections.setActiveConnection}
+            onConnect={() => setManagerOpen(true)}
+            onEdit={() => {
+              const profile = connections.profiles.find(
+                (profile) => profile.id === active?.profileId,
+              );
+              if (profile) {
+                setEditor({ profile });
+                setModalMessage("");
               }
-              savedQueries={connections.savedQueries}
-              onRefresh={() => void refresh()}
-              onNewConnection={() => setManagerOpen(true)}
-            />
-          )}
-          <SplitWorkspace
-            slots={slots}
-            onReconnect={reconnect}
-            onCloseTab={(paneId, tabId) => void closeTab(paneId, tabId)}
-            onClosePane={(paneId) => void closePane(paneId)}
-            onNewQuery={newQuery}
+            }}
+            onDisconnect={() => {
+              if (active) void disconnect(active.connectionId);
+            }}
+            onSearch={() => setPaletteOpen(true)}
+            onToggleTheme={toggleTheme}
+            onToggleSidebar={toggleSidebar}
           />
-        </div>
-      )}
-      {managerOpen && !editor && !prompt && (
-        <Modal title="Connections" onCancel={closeManager}>
-          <div className="saved-connections">
-            {connections.profiles.map((profile) => (
-              <div className="saved-connection" key={profile.id}>
-                <span
-                  className="env-dot"
-                  style={{
-                    backgroundColor: profile.envTag?.color ?? "var(--muted)",
-                  }}
-                />
-                <div>
-                  <strong>{profile.name}</strong>
-                  <small>
-                    {profile.engine === "sqlite"
-                      ? profile.filePath
-                      : `${profile.username ? `${profile.username}@` : ""}${profile.host ?? ""}${profile.database ? ` / ${profile.database}` : ""}`}
-                  </small>
-                </div>
-                <button disabled={busy} onClick={() => reconnect(profile.id)}>
-                  Connect {profile.name}
-                </button>
+          {notice && (
+            <div role="status" className="app-notice">
+              <span>{notice}</span>
+              <button
+                onClick={() => setNotice("")}
+                aria-label="Dismiss message"
+              >
+                ×
+              </button>
+            </div>
+          )}
+          <div className="app-body">
+            {workspace.sidebarOpen && (
+              <SchemaSidebar
+                connection={active}
+                schema={
+                  active
+                    ? connections.schemaCache[active.connectionId]
+                    : undefined
+                }
+                savedQueries={connections.savedQueries}
+                onRefresh={() => void refresh()}
+                onNewConnection={() => setManagerOpen(true)}
+              />
+            )}
+            <SplitWorkspace
+              slots={slots}
+              onReconnect={reconnect}
+              onCloseTab={(paneId, tabId) => void closeTab(paneId, tabId)}
+              onClosePane={(paneId) => void closePane(paneId)}
+              onNewQuery={newQuery}
+            />
+          </div>
+          {managerOpen && !editor && !prompt && (
+            <Modal title="Connections" onCancel={closeManager}>
+              <div className="saved-connections">
+                {connections.profiles.map((profile) => (
+                  <div className="saved-connection" key={profile.id}>
+                    <span
+                      className="env-dot"
+                      style={{
+                        backgroundColor:
+                          profile.envTag?.color ?? "var(--muted)",
+                      }}
+                    />
+                    <div>
+                      <strong>{profile.name}</strong>
+                      <small>
+                        {profile.engine === "sqlite"
+                          ? profile.filePath
+                          : `${profile.username ? `${profile.username}@` : ""}${profile.host ?? ""}${profile.database ? ` / ${profile.database}` : ""}`}
+                      </small>
+                    </div>
+                    <button
+                      disabled={busy}
+                      onClick={() => reconnect(profile.id)}
+                    >
+                      Connect {profile.name}
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        setEditor({ profile });
+                        setModalMessage("");
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() => void deleteProfile(profile)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ))}
+                {!connections.profiles.length && (
+                  <p className="muted">No saved connections.</p>
+                )}
+              </div>
+              <div className="modal-actions">
+                <button onClick={closeManager}>Close</button>
                 <button
-                  disabled={busy}
+                  className="primary"
                   onClick={() => {
-                    setEditor({ profile });
+                    setEditor({});
                     setModalMessage("");
                   }}
                 >
-                  Edit
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() => void deleteProfile(profile)}
-                >
-                  Delete
+                  New connection
                 </button>
               </div>
-            ))}
-            {!connections.profiles.length && (
-              <p className="muted">No saved connections.</p>
-            )}
-          </div>
-          <div className="modal-actions">
-            <button onClick={closeManager}>Close</button>
-            <button
-              className="primary"
-              onClick={() => {
-                setEditor({});
-                setModalMessage("");
-              }}
-            >
-              New connection
-            </button>
-          </div>
-        </Modal>
-      )}
-      {editor && (
-        <div hidden={!!prompt}>
-          <ConnectionModal
-            key={editor.profile?.id ?? "new"}
-            profile={editor.profile}
-            keychainAvailable={connections.keychainAvailable}
-            busy={busy}
-            message={modalMessage}
-            onSubmit={submit}
-            onCancel={() => {
-              cancelAttempt();
-              setEditor(undefined);
-            }}
+            </Modal>
+          )}
+          {editor && (
+            <div hidden={!!prompt}>
+              <ConnectionModal
+                key={editor.profile?.id ?? "new"}
+                profile={editor.profile}
+                keychainAvailable={connections.keychainAvailable}
+                busy={busy}
+                message={modalMessage}
+                initialMode={editor.initialMode}
+                onSubmit={submit}
+                onCancel={() => {
+                  cancelAttempt();
+                  setEditor(undefined);
+                }}
+              />
+            </div>
+          )}
+          <CommandPalette
+            items={commands}
+            open={paletteOpen}
+            onOpenChange={setPaletteOpen}
           />
-        </div>
+        </>
       )}
       {prompt?.kind === "secret" && (
         <PromptSecretModal
@@ -831,11 +893,6 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           onCancel={cancelAttempt}
         />
       )}
-      <CommandPalette
-        items={commands}
-        open={paletteOpen}
-        onOpenChange={setPaletteOpen}
-      />
     </div>
   );
 }
