@@ -195,8 +195,9 @@
   display: flex;
 }
 
-.start-item:hover .start-engine-pill,
-.start-item:focus-within .start-engine-pill {
+.start-item-saved:hover .start-engine-pill,
+.start-item-saved:focus-within .start-engine-pill,
+.start-item-saved.selected .start-engine-pill {
   display: none;
 }
 

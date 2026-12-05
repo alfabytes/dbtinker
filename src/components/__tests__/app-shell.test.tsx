@@ -527,7 +527,7 @@ it("falls back to memory-only connection if the keychain disappears during save"
   expect(useConnectionsStore.getState().keychainAvailable).toBe(false);
 });
 
-it.each(["close", "disconnect", "quit"])(
+it.each(["close", "closePane", "disconnect", "quit"])(
   "retains an in-flight table commit on %s intent",
   async (intent) => {
     const disconnect = vi.spyOn(ipc, "disconnectProfile").mockResolvedValue();
@@ -537,16 +537,23 @@ it.each(["close", "disconnect", "quit"])(
     let resolve!: () => void;
     let pending!: Promise<boolean>;
     act(() => {
-      useWorkspaceStore
-        .getState()
-        .openTab({
+      const targetPaneId =
+        intent === "closePane"
+          ? useWorkspaceStore
+              .getState()
+              .splitPane(useWorkspaceStore.getState().activePaneId, "horizontal")!
+          : undefined;
+      useWorkspaceStore.getState().openTab(
+        {
           id: "grid",
           title: "users",
           type: "table",
           table: "users",
           profileId: "local",
           connectionId: "live",
-        });
+        },
+        targetPaneId,
+      );
       useStagedEditsStore.getState().stageInsertRow("grid");
       pending = useStagedEditsStore.getState().commitTab(
         "grid",
@@ -557,7 +564,12 @@ it.each(["close", "disconnect", "quit"])(
       );
     });
     if (intent === "close") act(() => onCloseTab());
-    else if (intent === "quit")
+    else if (intent === "closePane") {
+      const closeButtons = screen.getAllByRole("button", {
+        name: "Close pane",
+      });
+      fireEvent.click(closeButtons[1]!);
+    } else if (intent === "quit")
       act(() =>
         onAppClose({ openTransactionSessionIds: [], runningSqlSessionIds: [] }),
       );
@@ -569,6 +581,8 @@ it.each(["close", "disconnect", "quit"])(
     ).toBeTruthy();
     expect(confirm).not.toHaveBeenCalled();
     expect(useWorkspaceStore.getState().tabs.grid.connectionId).toBe("live");
+    if (intent === "closePane")
+      expect(useWorkspaceStore.getState().layout.type).toBe("split");
     expect(useStagedEditsStore.getState().pendingCount("grid")).toBe(1);
     expect(disconnect).not.toHaveBeenCalled();
     expect(ipc.confirmAppClose).not.toHaveBeenCalled();
@@ -578,6 +592,36 @@ it.each(["close", "disconnect", "quit"])(
     });
   },
 );
+
+it("preserves edited fields on StartScreen when editing the sole active connection fails to reconnect", async () => {
+  vi.spyOn(ipc, "saveProfile").mockImplementation(async (value) => value);
+  vi.spyOn(ipc, "disconnectProfile").mockResolvedValue();
+  render(<App />);
+  await connectLocalFromStartScreen();
+
+  vi.mocked(ipc.connectProfile).mockRejectedValueOnce({
+    kind: "connection",
+    data: 'database "typo_db" does not exist',
+  });
+
+  fireEvent.click(screen.getByLabelText("Connection actions"));
+  fireEvent.click(screen.getByRole("button", { name: "Edit connection" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit connection" });
+  fireEvent.change(within(dialog).getByLabelText("Database"), {
+    target: { value: "typo_db" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+
+  // Disconnecting transitions to StartScreen with the inline form still holding "typo_db"
+  const main = await screen.findByRole("main", { name: "Start screen" });
+  expect(
+    await within(main).findByText('database "typo_db" does not exist'),
+  ).toBeTruthy();
+  expect(
+    (within(main).getByLabelText("Database") as HTMLInputElement).value,
+  ).toBe("typo_db");
+  expect(within(main).getAllByRole("status")).toHaveLength(1);
+});
 
 it("normalizes blank optional fields and cleared secrets when submitting ConnectionForm", async () => {
   vi.spyOn(ipc, "testConnection").mockResolvedValue();

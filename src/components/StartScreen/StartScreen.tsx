@@ -183,7 +183,7 @@ export function StartScreen({
                   return (
                     <li
                       key={profile.id}
-                      className={`start-item ${selected ? "selected" : ""}`}
+                      className={`start-item start-item-saved ${selected ? "selected" : ""}`}
                     >
                       <button
                         type="button"
@@ -300,7 +300,7 @@ export function StartScreen({
       </aside>
 
       <main className="start-main" aria-label="Start screen">
-        {notice && (
+        {notice && !(editing && notice === modalMessage) && (
           <div role="status" className="app-notice start-notice">
             <span>{notice}</span>
             <button onClick={onDismissNotice} aria-label="Dismiss message">

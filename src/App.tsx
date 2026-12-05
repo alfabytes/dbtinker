@@ -188,6 +188,9 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             );
           }
           current.persisted = true;
+          setEditor((prev) =>
+            prev ? { ...prev, profile: current.profile } : prev,
+          );
           if (previous && current.intent === "save")
             setNotice("Profile saved. Changes apply after disconnecting and reconnecting.");
         }
@@ -246,6 +249,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     secrets: ResolvedSecrets,
     intent: ConnectionIntent,
   ) {
+    setEditor((prev) => (prev ? { ...prev, profile } : prev));
     const current: Attempt = { profile, secrets, intent, persisted: false };
     attempt.current = current;
     void runAttempt(current);

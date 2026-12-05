@@ -62,6 +62,12 @@ it("formats relative timestamps across seconds, minutes, hours, days, and months
   expect(formatRelativeTime(nowSec - 60 * 60 * 24 * 120, nowMs)).toBe(
     "4 months ago",
   );
+  expect(formatRelativeTime(nowSec - 60 * 60 * 24 * 362, nowMs)).toBe(
+    "11 months ago",
+  );
+  expect(formatRelativeTime(nowSec - 60 * 60 * 24 * 365, nowMs)).toBe(
+    "1 year ago",
+  );
 });
 
 it("renders Beekeeper-style StartScreen with Saved, Recent (sorted by lastConnectedAt), Filter, and Welcome actions", () => {
@@ -225,4 +231,29 @@ it("swaps right panel to inline ConnectionForm for + New Connection, Import from
     ),
   );
   expect(onDeleteProfile).toHaveBeenCalledWith("pg-local");
+});
+
+it("suppresses duplicate top notice when inline ConnectionForm shows the same error message", () => {
+  render(
+    <StartScreen
+      profiles={sampleProfiles}
+      keychainAvailable={true}
+      busy={false}
+      theme="dark"
+      notice="Connection refused"
+      modalMessage="Connection refused"
+      editing={{ profile: sampleProfiles[1], initialMode: "form" }}
+      onStartNew={vi.fn()}
+      onStartImportUrl={vi.fn()}
+      onEditProfile={vi.fn()}
+      onCancelEdit={vi.fn()}
+      onConnectProfile={vi.fn()}
+      onDeleteProfile={vi.fn()}
+      onSubmitForm={vi.fn()}
+      onToggleTheme={vi.fn()}
+      onDismissNotice={vi.fn()}
+    />,
+  );
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(screen.getByRole("status").textContent).toBe("Connection refused");
 });
