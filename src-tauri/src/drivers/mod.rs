@@ -655,19 +655,9 @@ impl ConnectionRegistry {
         let _ =
             futures_util::future::join_all(sessions.iter().map(|session| session.close())).await;
 
-        let mut first_err: Option<AppError> = None;
-        for drv in drivers {
-            if let Err(err) = drv.disconnect().await {
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
-            }
-        }
-
-        match first_err {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+        let outcomes =
+            futures_util::future::join_all(drivers.iter().map(|drv| drv.disconnect())).await;
+        outcomes.into_iter().collect::<Result<(), _>>()
     }
 }
 

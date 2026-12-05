@@ -5,6 +5,7 @@ use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{
     params_from_iter, Connection, ErrorCode, InterruptHandle, OpenFlags, TransactionBehavior,
@@ -183,6 +184,15 @@ impl SqliteWorker {
 
         close_res
     }
+
+    async fn shutdown_bounded(self: &Arc<Self>) -> Result<(), AppError> {
+        let worker = self.clone();
+        let shutdown = tokio::spawn(async move { worker.shutdown(true).await });
+        tokio::time::timeout(super::network::CLOSE_TIMEOUT, shutdown)
+            .await
+            .map_err(|_| AppError::Connection("SQLite worker close timed out".into()))?
+            .map_err(|err| AppError::Connection(format!("SQLite worker close failed: {err}")))?
+    }
 }
 
 impl Drop for SqliteWorker {
@@ -214,12 +224,24 @@ fn open_sqlite_connection(path: &Path, read_only: bool) -> Result<Connection, Ap
             | OpenFlags::SQLITE_OPEN_URI
     };
 
-    let conn = Connection::open_with_flags(path, flags)
+    let mut conn = Connection::open_with_flags(path, flags)
         .map_err(|e| AppError::Connection(e.to_string()))?;
     conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(|e| AppError::Connection(e.to_string()))?;
 
-    if !read_only {
+    if read_only {
+        conn.pragma_update(None, "query_only", true)
+            .map_err(map_sqlite_err)?;
+        conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
+            AuthAction::Attach { .. } => Authorization::Deny,
+            AuthAction::Pragma {
+                pragma_name,
+                pragma_value: Some(_),
+            } if pragma_name.eq_ignore_ascii_case("query_only") => Authorization::Deny,
+            _ => Authorization::Allow,
+        }))
+        .map_err(map_sqlite_err)?;
+    } else {
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(|e| AppError::Connection(e.to_string()))?;
     }
@@ -1588,11 +1610,9 @@ impl DatabaseDriver for SqliteDriver {
                 .collect()
         };
 
-        for session in open_sessions {
-            let _ = session.close().await;
-        }
-
-        self.worker.shutdown(true).await
+        let _ = futures_util::future::join_all(open_sessions.iter().map(|session| session.close()))
+            .await;
+        self.worker.shutdown_bounded().await
     }
 }
 
@@ -1770,12 +1790,7 @@ impl SqlSession for SqliteSession {
             }
         }
         self.in_tx.store(false, Ordering::Release);
-        let worker = self.worker.clone();
-        let shutdown = tokio::spawn(async move { worker.shutdown(true).await });
-        tokio::time::timeout(super::network::CLOSE_TIMEOUT, shutdown)
-            .await
-            .map_err(|_| AppError::Connection("SQLite session close timed out".into()))?
-            .map_err(|err| AppError::Connection(format!("SQLite session close failed: {err}")))?
+        self.worker.shutdown_bounded().await
     }
 }
 

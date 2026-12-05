@@ -662,6 +662,18 @@ async fn blocks_all_mutations_when_read_only() {
     assert!(ins.stopped_on_error);
     assert!(ins.results[0].error.is_some());
 
+    let copy = tmp.path().join("copy.sqlite");
+    let vacuum = session
+        .execute_statements(
+            "e-copy",
+            vec![format!("VACUUM INTO '{}'", copy.display())],
+            100,
+        )
+        .await
+        .unwrap();
+    assert!(vacuum.stopped_on_error);
+    assert!(!copy.exists());
+
     session.close().await.unwrap();
     ro.disconnect().await.unwrap();
 }

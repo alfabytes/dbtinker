@@ -903,7 +903,17 @@ async fn execute_one(
     sql: &str,
     limit: usize,
     budget: &mut ResultRowBudget,
+    active: &Mutex<Option<ActiveExecution>>,
+    restore_read_only: bool,
 ) -> Result<StatementData, AppError> {
+    if restore_read_only {
+        // Session functions can change defaults. Reassert the access mode before
+        // each autocommit statement while leaving explicit READ ONLY blocks intact.
+        client
+            .batch_execute("SET default_transaction_read_only = on")
+            .await
+            .map_err(|err| statement_error(err, sql))?;
+    }
     let statement = client
         .prepare(sql)
         .await
@@ -913,10 +923,25 @@ async fn execute_one(
         .iter()
         .map(|column| column.name().to_owned())
         .collect();
-    let stream = client
-        .query_raw(&statement, std::iter::empty::<&str>())
-        .await
-        .map_err(|err| statement_error(err, sql))?;
+    let query = client.query_raw(&statement, std::iter::empty::<&str>());
+    tokio::pin!(query);
+    let submitted = {
+        let execution = active.lock().await;
+        if execution
+            .as_ref()
+            .is_some_and(|execution| execution.cancel_requested)
+        {
+            return Err(AppError::QueryCancelled);
+        }
+        // Poll once under the lock to queue the prepared query before a cancel
+        // request can be acknowledged. Do not wait for the response under it.
+        futures_util::poll!(query.as_mut())
+    };
+    let stream = match submitted {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => query.await,
+    }
+    .map_err(|err| statement_error(err, sql))?;
     tokio::pin!(stream);
     let mut rows = Vec::new();
     let mut truncated = false;
@@ -978,7 +1003,16 @@ impl SqlSession for PostgresSession {
             };
             let result = match command {
                 Ok(command) => {
-                    let result = execute_one(client, command, limit, &mut budget).await;
+                    let restore_read_only = self.read_only && !self.in_transaction();
+                    let result = execute_one(
+                        client,
+                        command,
+                        limit,
+                        &mut budget,
+                        &self.active,
+                        restore_read_only,
+                    )
+                    .await;
                     if result.is_ok() && !self.closed.load(Ordering::Acquire) {
                         update_transaction(&self.in_transaction, command);
                     }
