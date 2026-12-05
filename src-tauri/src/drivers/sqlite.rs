@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
@@ -107,29 +107,36 @@ impl SqliteWorker {
         self.interrupt.interrupt();
     }
 
-    async fn call<T, F>(&self, f: F) -> Result<T, AppError>
+    fn submit<T, F>(
+        &self,
+        f: F,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<T, AppError>>, AppError>
     where
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T, AppError> + Send + 'static,
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let sender = {
-            let guard = self
-                .sender
-                .lock()
-                .map_err(|_| AppError::Connection("SQLite worker lock poisoned".into()))?;
-            guard
-                .clone()
-                .ok_or_else(|| AppError::Connection("SQLite connection is closed".into()))?
-        };
-
+        let sender = self
+            .sender
+            .lock()
+            .map_err(|_| AppError::Connection("SQLite worker lock poisoned".into()))?;
         sender
+            .as_ref()
+            .ok_or_else(|| AppError::Connection("SQLite connection is closed".into()))?
             .send(WorkerCommand::Run(Box::new(move |conn| {
                 let _ = tx.send(f(conn));
             })))
             .map_err(|_| AppError::Connection("SQLite worker thread terminated".into()))?;
+        Ok(rx)
+    }
 
-        rx.await
+    async fn call<T, F>(&self, f: F) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, AppError> + Send + 'static,
+    {
+        self.submit(f)?
+            .await
             .map_err(|_| AppError::Connection("SQLite worker dropped response".into()))?
     }
 
@@ -218,6 +225,29 @@ fn open_sqlite_connection(path: &Path, read_only: bool) -> Result<Connection, Ap
     }
 
     Ok(conn)
+}
+
+/// Remove the handler before returning a reusable connection to the actor.
+struct ProgressGuard<'a>(&'a mut Connection);
+
+impl Drop for ProgressGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.progress_handler(0, None::<fn() -> bool>);
+    }
+}
+
+fn with_cancellation<T>(
+    conn: &mut Connection,
+    flag: Arc<AtomicBool>,
+    run: impl FnOnce(&Connection) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    if flag.load(Ordering::Acquire) {
+        return Err(AppError::QueryCancelled);
+    }
+    conn.progress_handler(1_000, Some(move || flag.load(Ordering::Acquire)))
+        .map_err(map_sqlite_err)?;
+    let guard = ProgressGuard(conn);
+    run(guard.0)
 }
 
 fn map_sqlite_err(err: rusqlite::Error) -> AppError {
@@ -365,6 +395,7 @@ struct RawColumnMeta {
     notnull: bool,
     default_expr: Option<String>,
     pk_order: i64,
+    hidden: i64,
 }
 
 fn query_table_columns(
@@ -373,7 +404,7 @@ fn query_table_columns(
     table_name: &str,
 ) -> Result<(Vec<RawColumnMeta>, Vec<String>), AppError> {
     let pragma_sql = format!(
-        "PRAGMA {}.table_info({})",
+        "PRAGMA {}.table_xinfo({})",
         quote_ident(Engine::Sqlite, schema_name),
         quote_ident(Engine::Sqlite, table_name)
     );
@@ -395,6 +426,7 @@ fn query_table_columns(
             notnull: notnull_int != 0 && pk_order == 0,
             default_expr,
             pk_order,
+            hidden: row.get(6).map_err(map_sqlite_err)?,
         });
     }
 
@@ -407,6 +439,96 @@ fn query_table_columns(
     let pk_names = pk_cols.into_iter().map(|(_, _, n)| n).collect();
 
     Ok((cols, pk_names))
+}
+
+/// Probe only unshadowed, unquoted SQLite rowid aliases (quoted missing names may be literals).
+fn rowid_alias(
+    conn: &Connection,
+    schema: &str,
+    table: &str,
+    kind: ObjectKind,
+    columns: &[RawColumnMeta],
+) -> Option<&'static str> {
+    if kind != ObjectKind::Table {
+        return None;
+    }
+    let qualified = quote_qualified(Engine::Sqlite, Some(schema), table);
+    ["_rowid_", "rowid", "oid"].into_iter().find(|alias| {
+        !columns.iter().any(|c| c.name.eq_ignore_ascii_case(alias))
+            && conn
+                .prepare(&format!("SELECT {alias} FROM {qualified} LIMIT 0"))
+                .is_ok()
+    })
+}
+
+fn validate_row_key(
+    key: &[(String, CellValue)],
+    declared: &[String],
+    rowid: Option<&str>,
+) -> Result<(), AppError> {
+    let uses_rowid = matches!(key, [(name, CellValue::Int(i))] if Some(name.as_str()) == rowid && i.parse::<i64>().is_ok());
+    let uses_declared = !declared.is_empty()
+        && key.len() == declared.len()
+        && declared
+            .iter()
+            .all(|name| key.iter().any(|(col, _)| col == name));
+    let complete = key.iter().all(|(_, value)| match value {
+        CellValue::Null => false,
+        CellValue::Text {
+            value,
+            truncated,
+            byte_len,
+        }
+        | CellValue::Json {
+            value,
+            truncated,
+            byte_len,
+        } => !truncated && value.len() == *byte_len,
+        CellValue::Binary {
+            byte_len,
+            preview_hex,
+        } => byte_len.checked_mul(2) == Some(preview_hex.len()),
+        _ => true,
+    });
+    if complete && (uses_rowid || uses_declared) {
+        Ok(())
+    } else {
+        Err(AppError::Validation(
+            "a complete, non-null primary key or an unshadowed rowid is required".into(),
+        ))
+    }
+}
+
+fn table_identity(
+    conn: &Connection,
+    schema: &str,
+    table: &str,
+) -> Result<(Vec<String>, Option<&'static str>), AppError> {
+    let (kind, _) = lookup_master_entry(conn, schema, table)?
+        .ok_or_else(|| AppError::Validation(format!("table '{table}' not found")))?;
+    let (columns, pk) = query_table_columns(conn, schema, table)?;
+    Ok((pk, rowid_alias(conn, schema, table, kind, &columns)))
+}
+
+fn validate_export_destination(conn: &Connection, dest: &Path) -> Result<(), AppError> {
+    if !dest.try_exists()? {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare("PRAGMA database_list")
+        .map_err(map_sqlite_err)?;
+    let files = stmt
+        .query_map([], |row| row.get::<_, String>(2))
+        .map_err(map_sqlite_err)?;
+    for file in files {
+        let file = file.map_err(map_sqlite_err)?;
+        if !file.is_empty() && same_file::is_same_file(&file, dest)? {
+            return Err(AppError::Validation(
+                "export destination is an open SQLite database".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn query_foreign_keys(
@@ -731,6 +853,7 @@ fn build_column_infos(raw_cols: &[RawColumnMeta], fks: &[ForeignKeyInfo]) -> Vec
 
     raw_cols
         .iter()
+        .filter(|c| c.hidden != 1)
         .map(|c| ColumnInfo {
             name: c.name.clone(),
             data_type: c.data_type.clone(),
@@ -747,7 +870,7 @@ pub struct SqliteDriver {
     path: PathBuf,
     read_only: bool,
     worker: Arc<SqliteWorker>,
-    sessions: Mutex<Vec<Weak<SqliteSession>>>,
+    sessions: Mutex<Option<Vec<Weak<SqliteSession>>>>,
 }
 
 impl SqliteDriver {
@@ -762,7 +885,7 @@ impl SqliteDriver {
             path: path_buf,
             read_only,
             worker,
-            sessions: Mutex::new(Vec::new()),
+            sessions: Mutex::new(Some(Vec::new())),
         })
     }
 }
@@ -826,7 +949,7 @@ impl DatabaseDriver for SqliteDriver {
                     for (obj_type, obj_name) in entries {
                         let (raw_cols, pk_names) = query_table_columns(conn, &db_name, &obj_name)?;
                         let col_names: Vec<String> =
-                            raw_cols.into_iter().map(|c| c.name).collect();
+                            raw_cols.into_iter().filter(|c| c.hidden != 1).map(|c| c.name).collect();
                         if obj_type.eq_ignore_ascii_case("view") {
                             views.push(TableSummary {
                                 schema: summary_schema.clone(),
@@ -987,80 +1110,54 @@ impl DatabaseDriver for SqliteDriver {
                 };
                 let mut columns = build_column_infos(&raw_cols, &foreign_keys);
 
-                // Row editability & `_rowid_` fallback per Ruling #2:
-                // (a) explicit PK columns when present (including WITHOUT ROWID tables, no `_rowid_`)
-                // (b) else `_rowid_` fallback when `SELECT "_rowid_" FROM ... LIMIT 0` succeeds
-                // (c) else read-only (views, or tables/virtual tables lacking both explicit PK & `_rowid_`)
-                let (primary_key, editable, read_only_reason, use_rowid) =
-                    if kind == ObjectKind::View {
-                        (
-                            Vec::new(),
-                            false,
-                            Some("Read-only (view)".to_string()),
-                            false,
-                        )
-                    } else if !explicit_pk.is_empty() {
-                        if conn_read_only {
-                            (
-                                explicit_pk,
-                                false,
-                                Some("Read-only connection".to_string()),
-                                false,
-                            )
-                        } else {
-                            (explicit_pk, true, None, false)
-                        }
-                    } else {
-                        let has_shadow_col = columns
-                            .iter()
-                            .any(|c| c.name.eq_ignore_ascii_case("_rowid_"));
-                        let probe_sql = format!(
-                            "SELECT \"_rowid_\" FROM {} LIMIT 0",
-                            quote_qualified(
-                                Engine::Sqlite,
-                                req_clone.schema.as_deref(),
-                                &req_clone.table
-                            )
-                        );
-                        let has_rowid = !has_shadow_col && conn.prepare(&probe_sql).is_ok();
-                        if has_rowid {
-                            if conn_read_only {
-                                (
-                                    vec!["_rowid_".to_string()],
-                                    false,
-                                    Some("Read-only connection".to_string()),
-                                    true,
-                                )
-                            } else {
-                                (vec!["_rowid_".to_string()], true, None, true)
-                            }
-                        } else {
-                            (
-                                Vec::new(),
-                                false,
-                                Some("Read-only (no primary key)".to_string()),
-                                false,
-                            )
-                        }
-                    };
-
-                if use_rowid {
-                    columns.insert(
-                        0,
-                        ColumnInfo {
-                            name: "_rowid_".into(),
+                let alias = rowid_alias(conn, eff_schema, &req_clone.table, kind, &raw_cols);
+                let primary_key = if explicit_pk.is_empty() {
+                    alias.into_iter().map(str::to_string).collect()
+                } else {
+                    explicit_pk.clone()
+                };
+                let read_only_reason = if kind == ObjectKind::View {
+                    Some("Read-only (view)".into())
+                } else if conn_read_only {
+                    Some("Read-only connection".into())
+                } else if primary_key.is_empty() {
+                    Some("Read-only (no primary key)".into())
+                } else {
+                    None
+                };
+                let editable = read_only_reason.is_none();
+                // Keep rowid first in the visible grid only for tables without a declared key.
+                // Otherwise append it privately for rows whose declared key has a NULL member.
+                let mut projection: Vec<String> = columns.iter()
+                    .map(|col| quote_ident(Engine::Sqlite, &col.name))
+                    .collect();
+                let rowid_index = alias.map(|name| {
+                    if explicit_pk.is_empty() {
+                        projection.insert(0, name.into());
+                        columns.insert(0, ColumnInfo {
+                            name: name.into(),
                             data_type: "INTEGER".into(),
                             nullable: false,
                             default_expr: None,
                             is_primary_key: true,
                             is_foreign_key: false,
                             comment: None,
-                        },
-                    );
-                    if let Some(rest) = select_query.sql.strip_prefix("SELECT * FROM ") {
-                        select_query.sql = format!("SELECT \"_rowid_\", * FROM {rest}");
+                        });
+                        0
+                    } else {
+                        projection.push(name.into());
+                        columns.len()
                     }
-                }
+                });
+                select_query.sql = select_query.sql.replacen(
+                    "SELECT * FROM ",
+                    &format!("SELECT {} FROM ", projection.join(", ")),
+                    1,
+                );
+                let pk_indices: Vec<_> = explicit_pk.iter()
+                    .map(|name| columns.iter().position(|c| c.name == *name)
+                        .ok_or_else(|| AppError::Validation(format!("missing key column {name}"))))
+                    .collect::<Result<_, _>>()?;
 
                 // Count total matching rows
                 let count_params = cells_to_sql_values(&count_query.params)?;
@@ -1075,7 +1172,7 @@ impl DatabaseDriver for SqliteDriver {
                 // Fetch page rows (with Text/Json > 10 KB truncated)
                 let select_params = cells_to_sql_values(&select_query.params)?;
                 let mut stmt = conn.prepare(&select_query.sql).map_err(map_sqlite_err)?;
-                let col_count = stmt.column_count();
+                let col_count = columns.len();
                 let json_flags: Vec<bool> = stmt
                     .columns()
                     .map(|c| is_json_decl_type(c.decl_type()))
@@ -1085,6 +1182,7 @@ impl DatabaseDriver for SqliteDriver {
                     .query(params_from_iter(select_params.iter()))
                     .map_err(map_sqlite_err)?;
                 let mut rows = Vec::new();
+                let mut row_keys = Vec::new();
                 while let Some(row) = rows_cursor.next().map_err(map_sqlite_err)? {
                     let mut cells = Vec::with_capacity(col_count);
                     for idx in 0..col_count {
@@ -1092,11 +1190,29 @@ impl DatabaseDriver for SqliteDriver {
                         let is_json = json_flags.get(idx).copied().unwrap_or(false);
                         cells.push(value_ref_to_cell(vref, is_json, true));
                     }
+                    let mut key = Vec::with_capacity(pk_indices.len());
+                    for (name, &idx) in explicit_pk.iter().zip(&pk_indices) {
+                        let value = row.get_ref(idx).map_err(map_sqlite_err)?;
+                        if matches!(value, ValueRef::Null) || matches!(value, ValueRef::Text(bytes) if std::str::from_utf8(bytes).is_err()) {
+                            key.clear();
+                            break;
+                        }
+                        key.push((name.clone(), value_ref_to_cell(value, json_flags[idx], false)));
+                    }
+                    if key.is_empty() {
+                        if let (Some(name), Some(idx)) = (alias, rowid_index) {
+                            if let ValueRef::Integer(id) = row.get_ref(idx).map_err(map_sqlite_err)? {
+                                key.push((name.into(), CellValue::Int(id.to_string())));
+                            }
+                        }
+                    }
+                    row_keys.push(key);
                     rows.push(cells);
                 }
 
                 let clamped_page_size = req_clone.page_size.clamp(1, 1_000);
                 Ok(TablePage {
+                    row_keys,
                     columns,
                     rows,
                     primary_key,
@@ -1126,29 +1242,28 @@ impl DatabaseDriver for SqliteDriver {
         }
 
         let mut where_parts = Vec::with_capacity(req.pk.len());
-        let mut bound_cells = Vec::with_capacity(req.pk.len());
-        for (pk_col, pk_val) in &req.pk {
-            validate_ident("primary key column", pk_col)?;
-            let quoted_pk = quote_ident(Engine::Sqlite, pk_col);
-            match pk_val {
-                CellValue::Null => where_parts.push(format!("{quoted_pk} IS NULL")),
-                _ => {
-                    bound_cells.push(pk_val.clone());
-                    where_parts.push(format!("{quoted_pk} = ?"));
-                }
-            }
+        let mut sql_params = Vec::with_capacity(req.pk.len());
+        for (col, val) in &req.pk {
+            validate_ident("primary key column", col)?;
+            where_parts.push(format!("{} = ?", quote_ident(Engine::Sqlite, col)));
+            sql_params.push(cell_to_sql_value(val)?);
         }
-
         let sql = format!(
             "SELECT {} FROM {} WHERE {} LIMIT 1",
             quote_ident(Engine::Sqlite, &req.column),
             quote_qualified(Engine::Sqlite, req.schema.as_deref(), &req.table),
             where_parts.join(" AND ")
         );
-        let sql_params = cells_to_sql_values(&bound_cells)?;
+        let req = req.clone();
 
         self.worker
             .call(move |conn| {
+                let (pk, alias) = table_identity(
+                    conn,
+                    effective_sqlite_schema(req.schema.as_deref()),
+                    &req.table,
+                )?;
+                validate_row_key(&req.pk, &pk, alias)?;
                 let mut stmt = conn.prepare(&sql).map_err(map_sqlite_err)?;
                 let is_json = stmt
                     .columns()
@@ -1272,6 +1387,15 @@ impl DatabaseDriver for SqliteDriver {
             prepared_params.push(cells_to_sql_values(&stmt.params)?);
         }
 
+        let keys: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                StagedOp::Delete { pk } | StagedOp::Update { pk, .. } => Some(pk.clone()),
+                StagedOp::Insert { .. } => None,
+            })
+            .collect();
+        let schema = effective_sqlite_schema(schema).to_owned();
+        let table = table.to_owned();
         self.worker
             .call(move |conn| {
                 let started = Instant::now();
@@ -1279,6 +1403,12 @@ impl DatabaseDriver for SqliteDriver {
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(map_sqlite_err)?;
 
+                if !keys.is_empty() {
+                    let (pk, alias) = table_identity(&tx, &schema, &table)?;
+                    for key in &keys {
+                        validate_row_key(key, &pk, alias)?;
+                    }
+                }
                 let mut deleted = 0u64;
                 let mut updated = 0u64;
                 let mut inserted = 0u64;
@@ -1323,52 +1453,73 @@ impl DatabaseDriver for SqliteDriver {
         cancel: Arc<AtomicBool>,
         on_progress: ExportProgressFn,
     ) -> Result<ExportSummary, AppError> {
-        let query = build_export_query(Engine::Sqlite, req)?;
+        let mut query = build_export_query(Engine::Sqlite, req)?;
         let sql_params = cells_to_sql_values(&query.params)?;
         let req_clone = req.clone();
 
-        let run_export = move |conn: &mut Connection| -> Result<ExportSummary, AppError> {
-            let mut stmt = conn.prepare(&query.sql).map_err(map_sqlite_err)?;
-            let columns: Vec<String> = stmt.columns().map(|c| c.name().to_string()).collect();
-            let json_flags: Vec<bool> = stmt
-                .columns()
-                .map(|c| is_json_decl_type(c.decl_type()))
-                .collect();
-            let col_count = columns.len();
-
-            let mut rows_cursor = stmt
-                .query(params_from_iter(sql_params.iter()))
-                .map_err(map_sqlite_err)?;
-
-            let row_iter = std::iter::from_fn(|| match rows_cursor.next() {
-                Ok(Some(row)) => {
-                    let mut cells = Vec::with_capacity(col_count);
-                    for idx in 0..col_count {
-                        match row.get_ref(idx) {
-                            Ok(vref) => {
-                                let is_json = json_flags.get(idx).copied().unwrap_or(false);
-                                cells.push(value_ref_to_cell(vref, is_json, false));
-                            }
-                            Err(err) => return Some(Err(map_sqlite_err(err))),
-                        }
-                    }
-                    Some(Ok(cells))
+        let progress_cancel = cancel.clone();
+        let run_export = move |conn: &mut Connection| {
+            with_cancellation(conn, progress_cancel, |conn| {
+                validate_export_destination(conn, Path::new(&req_clone.dest_path))?;
+                if req_clone.format == ExportFormat::SqlInsert {
+                    let (columns, _) = query_table_columns(
+                        conn,
+                        effective_sqlite_schema(req_clone.schema.as_deref()),
+                        &req_clone.table,
+                    )?;
+                    let projection: Vec<_> = columns
+                        .iter()
+                        .filter(|col| col.hidden == 0)
+                        .map(|col| quote_ident(Engine::Sqlite, &col.name))
+                        .collect();
+                    query.sql = query.sql.replacen(
+                        "SELECT * FROM ",
+                        &format!("SELECT {} FROM ", projection.join(", ")),
+                        1,
+                    );
                 }
-                Ok(None) => None,
-                Err(err) => Some(Err(map_sqlite_err(err))),
-            });
+                let mut stmt = conn.prepare(&query.sql).map_err(map_sqlite_err)?;
+                let columns: Vec<String> = stmt.columns().map(|c| c.name().to_string()).collect();
+                let json_flags: Vec<bool> = stmt
+                    .columns()
+                    .map(|c| is_json_decl_type(c.decl_type()))
+                    .collect();
+                let col_count = columns.len();
 
-            write_rows_to_path(
-                req_clone.format,
-                Engine::Sqlite,
-                req_clone.schema.as_deref(),
-                &req_clone.table,
-                &columns,
-                row_iter,
-                Path::new(&req_clone.dest_path),
-                &cancel,
-                on_progress,
-            )
+                let mut rows_cursor = stmt
+                    .query(params_from_iter(sql_params.iter()))
+                    .map_err(map_sqlite_err)?;
+
+                let row_iter = std::iter::from_fn(|| match rows_cursor.next() {
+                    Ok(Some(row)) => {
+                        let mut cells = Vec::with_capacity(col_count);
+                        for idx in 0..col_count {
+                            match row.get_ref(idx) {
+                                Ok(vref) => {
+                                    let is_json = json_flags.get(idx).copied().unwrap_or(false);
+                                    cells.push(value_ref_to_cell(vref, is_json, false));
+                                }
+                                Err(err) => return Some(Err(map_sqlite_err(err))),
+                            }
+                        }
+                        Some(Ok(cells))
+                    }
+                    Ok(None) => None,
+                    Err(err) => Some(Err(map_sqlite_err(err))),
+                });
+
+                write_rows_to_path(
+                    req_clone.format,
+                    Engine::Sqlite,
+                    req_clone.schema.as_deref(),
+                    &req_clone.table,
+                    &columns,
+                    row_iter,
+                    Path::new(&req_clone.dest_path),
+                    &cancel,
+                    on_progress,
+                )
+            })
         };
 
         // For file-backed databases, stream on a dedicated short-lived read-only connection
@@ -1387,15 +1538,32 @@ impl DatabaseDriver for SqliteDriver {
     }
 
     async fn open_sql_session(&self, session_id: String) -> Result<Arc<dyn SqlSession>, AppError> {
-        let session = Arc::new(SqliteSession::open(
-            &self.path,
-            self.read_only,
-            &session_id,
-        )?);
-        if let Ok(mut guard) = self.sessions.lock() {
-            guard.retain(|w| w.strong_count() > 0);
-            guard.push(Arc::downgrade(&session));
+        if self
+            .sessions
+            .lock()
+            .map_err(|_| AppError::Connection("sessions lock poisoned".into()))?
+            .is_none()
+        {
+            return Err(AppError::Connection("SQLite driver disconnected".into()));
         }
+        let path = self.path.clone();
+        let read_only = self.read_only;
+        let session = Arc::new(
+            tokio::task::spawn_blocking(move || SqliteSession::open(&path, read_only, &session_id))
+                .await
+                .map_err(|e| {
+                    AppError::Connection(format!("SQLite session startup failed: {e}"))
+                })??,
+        );
+        let mut guard = self
+            .sessions
+            .lock()
+            .map_err(|_| AppError::Connection("sessions lock poisoned".into()))?;
+        let sessions = guard
+            .as_mut()
+            .ok_or_else(|| AppError::Connection("SQLite driver disconnected".into()))?;
+        sessions.retain(|w| w.strong_count() > 0);
+        sessions.push(Arc::downgrade(&session));
         Ok(session)
     }
 
@@ -1405,7 +1573,12 @@ impl DatabaseDriver for SqliteDriver {
                 .sessions
                 .lock()
                 .map_err(|_| AppError::Connection("sessions lock poisoned".into()))?;
-            guard.drain(..).filter_map(|w| w.upgrade()).collect()
+            guard
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|w| w.upgrade())
+                .collect()
         };
 
         for session in open_sessions {
@@ -1418,8 +1591,10 @@ impl DatabaseDriver for SqliteDriver {
 
 #[derive(Default)]
 struct ExecTracker {
+    closed: bool,
     active_exec_id: Option<String>,
-    cancelled_exec_ids: HashSet<String>,
+    pending: HashMap<String, Arc<AtomicBool>>,
+    buffer: Arc<ResultBufferStore>,
 }
 
 struct ActiveExecGuard<'a> {
@@ -1430,10 +1605,8 @@ struct ActiveExecGuard<'a> {
 impl Drop for ActiveExecGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.tracker.lock() {
-            if guard.active_exec_id.as_deref() == Some(self.exec_id.as_str()) {
-                guard.active_exec_id = None;
-            }
-            guard.cancelled_exec_ids.remove(&self.exec_id);
+            guard.active_exec_id = None;
+            guard.pending.remove(&self.exec_id);
         }
     }
 }
@@ -1441,7 +1614,6 @@ impl Drop for ActiveExecGuard<'_> {
 pub struct SqliteSession {
     worker: Arc<SqliteWorker>,
     in_tx: Arc<AtomicBool>,
-    buffer: Arc<ResultBufferStore>,
     exec_tracker: Arc<Mutex<ExecTracker>>,
 }
 
@@ -1456,7 +1628,6 @@ impl SqliteSession {
         Ok(Self {
             worker,
             in_tx: Arc::new(AtomicBool::new(false)),
-            buffer: Arc::new(ResultBufferStore::new()),
             exec_tracker: Arc::new(Mutex::new(ExecTracker::default())),
         })
     }
@@ -1470,107 +1641,64 @@ impl SqlSession for SqliteSession {
         statements: Vec<String>,
         row_limit: usize,
     ) -> Result<ExecutionBatchResult, AppError> {
-        self.buffer.clear();
         let effective_limit = clamp_sql_row_limit(row_limit);
-
-        {
-            let mut guard = self
-                .exec_tracker
-                .lock()
-                .map_err(|_| AppError::Connection("execution tracker lock poisoned".into()))?;
-            if guard.cancelled_exec_ids.remove(exec_id) {
-                return Err(AppError::QueryCancelled);
-            }
-            guard.active_exec_id = Some(exec_id.to_string());
-        }
-
         let exec_id_owned = exec_id.to_string();
         let tracker = self.exec_tracker.clone();
         let in_tx_flag = self.in_tx.clone();
-        let buffer = self.buffer.clone();
-
-        self.worker
-            .call(move |conn| {
+        let response = {
+            let mut state = self
+                .exec_tracker
+                .lock()
+                .map_err(|_| AppError::Connection("execution tracker lock poisoned".into()))?;
+            if state.closed {
+                return Err(AppError::Connection("SQL session closed".into()));
+            }
+            if state.pending.contains_key(exec_id) {
+                return Err(AppError::Validation(format!(
+                    "execution '{exec_id}' is already pending"
+                )));
+            }
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let buffer = Arc::new(ResultBufferStore::new());
+            let actor_cancelled = cancelled.clone();
+            let actor_buffer = buffer.clone();
+            let response = self.worker.submit(move |conn| {
                 let _exec_guard = ActiveExecGuard {
                     tracker: &tracker,
                     exec_id: exec_id_owned.clone(),
                 };
-
-                let batch_started = Instant::now();
-                let mut results = Vec::with_capacity(statements.len());
-                let mut stopped_on_error = false;
-
-                let is_cancelled = || -> bool {
-                    tracker
-                        .lock()
-                        .map(|g| g.cancelled_exec_ids.contains(&exec_id_owned))
-                        .unwrap_or(false)
-                };
-
-                for stmt_sql in statements {
-                    if is_cancelled() {
-                        in_tx_flag.store(!conn.is_autocommit(), Ordering::Release);
-                        return Err(AppError::QueryCancelled);
-                    }
-
-                    let stmt_started = Instant::now();
-                    let exec_one_res = execute_single_statement(
-                        conn,
-                        &stmt_sql,
-                        effective_limit,
-                        &buffer,
-                        &is_cancelled,
-                    );
-
-                    match exec_one_res {
-                        Ok(stmt_res) => results.push(stmt_res),
-                        Err(AppError::QueryCancelled) => {
-                            in_tx_flag.store(!conn.is_autocommit(), Ordering::Release);
-                            return Err(AppError::QueryCancelled);
-                        }
-                        Err(err) => {
-                            results.push(StatementResult {
-                                result_id: None,
-                                statement: stmt_sql,
-                                columns: Vec::new(),
-                                rows: Vec::new(),
-                                rows_affected: None,
-                                truncated: false,
-                                row_limit: effective_limit,
-                                elapsed_ms: stmt_started.elapsed().as_millis() as u64,
-                                error: Some(err),
-                            });
-                            stopped_on_error = true;
-                            break;
-                        }
-                    }
-                }
-
-                let in_transaction = !conn.is_autocommit();
-                in_tx_flag.store(in_transaction, Ordering::Release);
-
-                Ok(ExecutionBatchResult {
-                    results,
-                    in_transaction,
-                    total_elapsed_ms: batch_started.elapsed().as_millis() as u64,
-                    stopped_on_error,
-                })
-            })
+                tracker
+                    .lock()
+                    .map_err(|_| AppError::Connection("execution tracker lock poisoned".into()))?
+                    .active_exec_id = Some(exec_id_owned);
+                let result = with_cancellation(conn, actor_cancelled.clone(), |conn| {
+                    execute_batch(conn, statements, effective_limit, &actor_buffer, &|| {
+                        actor_cancelled.load(Ordering::Acquire)
+                    })
+                });
+                in_tx_flag.store(!conn.is_autocommit(), Ordering::Release);
+                result
+            })?;
+            state.pending.insert(exec_id.to_owned(), cancelled);
+            // Finishing actors retain their own buffers, so they cannot publish into the next run.
+            state.buffer = buffer;
+            response
+        };
+        response
             .await
+            .map_err(|_| AppError::Connection("SQLite worker dropped response".into()))?
     }
 
     async fn cancel_execution(&self, exec_id: &str) -> Result<(), AppError> {
-        let should_interrupt = {
-            let mut guard = self
-                .exec_tracker
-                .lock()
-                .map_err(|_| AppError::Connection("execution tracker lock poisoned".into()))?;
-            guard.cancelled_exec_ids.insert(exec_id.to_string());
-            guard.active_exec_id.as_deref() == Some(exec_id)
-        };
-
-        if should_interrupt {
-            self.worker.interrupt();
+        let state = self
+            .exec_tracker
+            .lock()
+            .map_err(|_| AppError::Connection("execution tracker lock poisoned".into()))?;
+        if let Some(flag) = state.pending.get(exec_id) {
+            flag.store(true, Ordering::Release);
+            if state.active_exec_id.as_deref() == Some(exec_id) {
+                self.worker.interrupt();
+            }
         }
         Ok(())
     }
@@ -1585,7 +1713,11 @@ impl SqlSession for SqliteSession {
         row_idx: usize,
         col_idx: usize,
     ) -> Result<CellValue, AppError> {
-        self.buffer.get_cell(result_id, row_idx, col_idx)
+        self.exec_tracker
+            .lock()
+            .map_err(|_| AppError::Connection("execution tracker lock poisoned".into()))?
+            .buffer
+            .get_cell(result_id, row_idx, col_idx)
     }
 
     async fn export_buffered_result(
@@ -1595,11 +1727,20 @@ impl SqlSession for SqliteSession {
         table_name: &str,
         dest_path: &Path,
     ) -> Result<ExportSummary, AppError> {
-        let buffer = self.buffer.clone();
+        let buffer = self
+            .exec_tracker
+            .lock()
+            .map_err(|_| AppError::Connection("execution tracker lock poisoned".into()))?
+            .buffer
+            .clone();
         let result_id = result_id.to_string();
         let table_name = table_name.to_string();
         let dest_path = dest_path.to_path_buf();
 
+        let check_path = dest_path.clone();
+        self.worker
+            .call(move |conn| validate_export_destination(conn, &check_path))
+            .await?;
         tokio::task::spawn_blocking(move || {
             buffer.export_result(Engine::Sqlite, &result_id, format, &table_name, &dest_path)
         })
@@ -1608,11 +1749,74 @@ impl SqlSession for SqliteSession {
     }
 
     async fn close(&self) -> Result<(), AppError> {
-        self.buffer.clear();
+        {
+            let mut state = self
+                .exec_tracker
+                .lock()
+                .map_err(|_| AppError::Connection("execution tracker lock poisoned".into()))?;
+            state.closed = true;
+            state.buffer = Arc::default();
+            for flag in state.pending.values() {
+                flag.store(true, Ordering::Release);
+            }
+        }
         let res = self.worker.shutdown(true).await;
         self.in_tx.store(false, Ordering::Release);
         res
     }
+}
+
+fn execute_batch(
+    conn: &Connection,
+    statements: Vec<String>,
+    effective_limit: usize,
+    buffer: &ResultBufferStore,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<ExecutionBatchResult, AppError> {
+    let batch_started = Instant::now();
+    let mut results = Vec::with_capacity(statements.len());
+    let mut stopped_on_error = false;
+
+    for stmt_sql in statements {
+        if is_cancelled() {
+            return Err(AppError::QueryCancelled);
+        }
+
+        let stmt_started = Instant::now();
+        let exec_one_res =
+            execute_single_statement(conn, &stmt_sql, effective_limit, buffer, is_cancelled);
+
+        match exec_one_res {
+            Ok(stmt_res) => results.push(stmt_res),
+            Err(AppError::QueryCancelled) => {
+                return Err(AppError::QueryCancelled);
+            }
+            Err(err) => {
+                results.push(StatementResult {
+                    result_id: None,
+                    statement: stmt_sql,
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                    rows_affected: None,
+                    truncated: false,
+                    row_limit: effective_limit,
+                    elapsed_ms: stmt_started.elapsed().as_millis() as u64,
+                    error: Some(err),
+                });
+                stopped_on_error = true;
+                break;
+            }
+        }
+    }
+
+    let in_transaction = !conn.is_autocommit();
+
+    Ok(ExecutionBatchResult {
+        results,
+        in_transaction,
+        total_elapsed_ms: batch_started.elapsed().as_millis() as u64,
+        stopped_on_error,
+    })
 }
 
 fn execute_single_statement(

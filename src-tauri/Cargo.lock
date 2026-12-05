@@ -560,6 +560,7 @@ dependencies = [
  "csv",
  "keyring",
  "rusqlite",
+ "same-file",
  "serde",
  "serde_json",
  "tauri",

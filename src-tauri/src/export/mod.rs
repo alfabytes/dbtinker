@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -460,7 +460,7 @@ where
     })
 }
 
-/// Streams rows directly to `dest_path`, cleaning up any partial output file if cancelled.
+/// Publishes a complete sibling temporary file atomically after streaming succeeds.
 #[allow(clippy::too_many_arguments)]
 pub fn write_rows_to_path<I, F>(
     format: ExportFormat,
@@ -477,34 +477,34 @@ where
     I: IntoIterator<Item = Result<Vec<CellValue>, AppError>>,
     F: FnMut(u64),
 {
-    if let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-
-    let file = File::create(dest_path)?;
-    let writer = BufWriter::new(file);
-    match write_rows_stream_qualified(
+    let parent = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let mut writer = BufWriter::new(temporary.as_file_mut());
+    let mut summary = write_rows_stream_qualified(
         format,
         engine,
         schema,
         table_name,
         columns,
         row_iter,
-        writer,
+        &mut writer,
         cancel,
         on_progress,
-    ) {
-        Ok(mut summary) => {
-            summary.dest_path = dest_path.to_string_lossy().into_owned();
-            Ok(summary)
-        }
-        Err(err) => {
-            if matches!(err, AppError::QueryCancelled) {
-                let _ = fs::remove_file(dest_path);
-            }
-            Err(err)
-        }
+    )?;
+    writer.flush()?;
+    drop(writer);
+    if cancel.load(Ordering::Acquire) {
+        return Err(AppError::QueryCancelled);
     }
+    temporary
+        .persist(dest_path)
+        .map_err(|err| AppError::from(err.error))?;
+    summary.dest_path = dest_path.to_string_lossy().into_owned();
+    Ok(summary)
 }
 
 #[cfg(test)]
@@ -714,6 +714,31 @@ mod tests {
         );
         assert_eq!(res, Err(AppError::QueryCancelled));
         assert_eq!(*progress_mid.lock().unwrap(), vec![500]);
+    }
+
+    #[test]
+    fn failed_row_preserves_destination_and_removes_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("old.csv");
+        fs::write(&dest, b"old contents").unwrap();
+        let rows = [
+            Ok(vec![CellValue::Int("1".into())]),
+            Err(AppError::Io("failed row".into())),
+        ];
+        assert!(write_rows_to_path(
+            ExportFormat::Csv,
+            Engine::Sqlite,
+            None,
+            "t",
+            &["id".into()],
+            rows,
+            &dest,
+            &AtomicBool::new(false),
+            |_| {}
+        )
+        .is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"old contents");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 
     #[test]

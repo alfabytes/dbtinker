@@ -231,7 +231,8 @@ struct RegisteredConnection {
 
 struct RegisteredSession {
     connection_id: Option<String>,
-    session: Arc<dyn SqlSession>,
+    opening: Arc<tokio::sync::Mutex<()>>,
+    session: Option<Arc<dyn SqlSession>>,
 }
 
 /// Thread-safe registry of active database drivers, pinned SQL editor sessions,
@@ -300,7 +301,8 @@ impl ConnectionRegistry {
                 session_id,
                 RegisteredSession {
                     connection_id,
-                    session,
+                    opening: Arc::default(),
+                    session: Some(session),
                 },
             );
         }
@@ -311,55 +313,86 @@ impl ConnectionRegistry {
         connection_id: &str,
         session_id: &str,
     ) -> Result<Arc<dyn SqlSession>, AppError> {
-        let stale_session = {
-            let mut guard = self
+        // Always acquire the connections lock before the sessions lock. The reservation's
+        // identity lets close/disconnect invalidate an opener while it is awaiting the DB.
+        let (driver, opening, stale) = {
+            let connections = self
+                .connections
+                .read()
+                .map_err(|_| AppError::Connection("connection registry lock poisoned".into()))?;
+            let driver = connections
+                .get(connection_id)
+                .ok_or_else(|| {
+                    AppError::Connection(format!("connection '{connection_id}' is not active"))
+                })?
+                .driver
+                .clone();
+            let mut sessions = self
                 .sessions
                 .write()
                 .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
-            if let Some(existing) = guard.get(session_id) {
-                if existing.connection_id.as_deref() == Some(connection_id) {
-                    return Ok(existing.session.clone());
-                }
+            let mut stale = None;
+            let slot = sessions
+                .entry(session_id.to_owned())
+                .or_insert_with(|| RegisteredSession {
+                    connection_id: Some(connection_id.into()),
+                    opening: Arc::default(),
+                    session: None,
+                });
+            if slot.connection_id.as_deref() != Some(connection_id) {
+                stale = slot.session.take();
+                slot.connection_id = Some(connection_id.into());
+                slot.opening = Arc::default();
+            } else if let Some(session) = &slot.session {
+                return Ok(session.clone());
             }
-            guard.remove(session_id).map(|r| r.session)
+            (driver, slot.opening.clone(), stale)
         };
-
-        if let Some(old) = stale_session {
-            let _ = old.close().await;
+        if let Some(session) = stale {
+            let _ = session.close().await;
         }
-
-        let driver = self.get_driver(connection_id)?;
+        // Only concurrent openers for this particular reservation wait on one another.
+        let _opening = opening.lock().await;
+        let superseded =
+            || AppError::Connection(format!("SQL session '{session_id}' was closed or replaced"));
+        {
+            let sessions = self
+                .sessions
+                .read()
+                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+            let slot = sessions
+                .get(session_id)
+                .filter(|slot| Arc::ptr_eq(&slot.opening, &opening))
+                .ok_or_else(superseded)?;
+            if let Some(session) = &slot.session {
+                return Ok(session.clone());
+            }
+        }
         let opened = driver.open_sql_session(session_id.to_string()).await?;
-
-        let duplicate = {
-            let mut guard = self
+        {
+            let connections = self
+                .connections
+                .read()
+                .map_err(|_| AppError::Connection("connection registry lock poisoned".into()))?;
+            let mut sessions = self
                 .sessions
                 .write()
                 .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
-            if let Some(existing) = guard.get(session_id) {
-                if existing.connection_id.as_deref() == Some(connection_id) {
-                    let winner = existing.session.clone();
-                    drop(guard);
-                    let _ = opened.close().await;
-                    return Ok(winner);
+            if connections
+                .get(connection_id)
+                .is_some_and(|c| Arc::ptr_eq(&c.driver, &driver))
+            {
+                if let Some(slot) = sessions
+                    .get_mut(session_id)
+                    .filter(|slot| Arc::ptr_eq(&slot.opening, &opening))
+                {
+                    slot.session = Some(opened.clone());
+                    return Ok(opened);
                 }
             }
-            guard
-                .insert(
-                    session_id.to_string(),
-                    RegisteredSession {
-                        connection_id: Some(connection_id.to_string()),
-                        session: opened.clone(),
-                    },
-                )
-                .map(|r| r.session)
-        };
-
-        if let Some(prev) = duplicate {
-            let _ = prev.close().await;
         }
-
-        Ok(opened)
+        opened.close().await?;
+        Err(superseded())
     }
 
     pub fn get_session(&self, session_id: &str) -> Result<Arc<dyn SqlSession>, AppError> {
@@ -369,7 +402,7 @@ impl ConnectionRegistry {
             .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
         guard
             .get(session_id)
-            .map(|s| s.session.clone())
+            .and_then(|s| s.session.clone())
             .ok_or_else(|| AppError::Connection(format!("SQL session '{session_id}' is not open")))
     }
 
@@ -388,7 +421,7 @@ impl ConnectionRegistry {
                 .sessions
                 .write()
                 .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
-            guard.remove(session_id).map(|r| r.session)
+            guard.remove(session_id).and_then(|r| r.session)
         };
         if let Some(session) = removed {
             session.close().await?;
@@ -402,7 +435,7 @@ impl ConnectionRegistry {
         };
         let mut ids: Vec<String> = guard
             .iter()
-            .filter(|(_, reg)| reg.session.in_transaction())
+            .filter(|(_, reg)| reg.session.as_ref().is_some_and(|s| s.in_transaction()))
             .map(|(id, _)| id.clone())
             .collect();
         ids.sort();
@@ -438,28 +471,24 @@ impl ConnectionRegistry {
     }
 
     pub async fn disconnect(&self, connection_id: &str) -> Result<(), AppError> {
-        let sessions_to_close: Vec<Arc<dyn SqlSession>> = {
-            let mut guard = self
-                .sessions
-                .write()
-                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
-            let matching_ids: Vec<String> = guard
-                .iter()
-                .filter(|(_, s)| s.connection_id.as_deref() == Some(connection_id))
-                .map(|(id, _)| id.clone())
-                .collect();
-            matching_ids
-                .into_iter()
-                .filter_map(|id| guard.remove(&id).map(|s| s.session))
-                .collect()
-        };
-
-        let driver = {
-            let mut guard = self
+        let (driver, sessions_to_close) = {
+            let mut connections = self
                 .connections
                 .write()
                 .map_err(|_| AppError::Connection("connection registry lock poisoned".into()))?;
-            guard.remove(connection_id).map(|c| c.driver)
+            let mut sessions = self
+                .sessions
+                .write()
+                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+            let mut removed = Vec::new();
+            sessions.retain(|_, slot| {
+                if slot.connection_id.as_deref() != Some(connection_id) {
+                    return true;
+                }
+                removed.extend(slot.session.take());
+                false
+            });
+            (connections.remove(connection_id).map(|c| c.driver), removed)
         };
 
         for session in sessions_to_close {
@@ -480,20 +509,18 @@ impl ConnectionRegistry {
             exp_guard.clear();
         }
 
-        let sessions: Vec<Arc<dyn SqlSession>> = {
-            let mut guard = self
-                .sessions
-                .write()
-                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
-            guard.drain().map(|(_, s)| s.session).collect()
-        };
-
-        let drivers: Vec<Arc<dyn DatabaseDriver>> = {
-            let mut guard = self
+        let (drivers, sessions) = {
+            let mut connections = self
                 .connections
                 .write()
                 .map_err(|_| AppError::Connection("connection registry lock poisoned".into()))?;
-            guard.drain().map(|(_, c)| c.driver).collect()
+            let mut sessions = self
+                .sessions
+                .write()
+                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+            let drivers: Vec<_> = connections.drain().map(|(_, c)| c.driver).collect();
+            let sessions: Vec<_> = sessions.drain().filter_map(|(_, s)| s.session).collect();
+            (drivers, sessions)
         };
 
         for session in sessions {

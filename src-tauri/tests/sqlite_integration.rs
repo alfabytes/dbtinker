@@ -1064,3 +1064,310 @@ async fn cancels_long_running_recursive_cte_and_streams_table_export() {
 
     driver.disconnect().await.unwrap();
 }
+
+fn page_request(table: &str) -> TablePageRequest {
+    TablePageRequest {
+        schema: None,
+        table: table.into(),
+        filters: vec![],
+        raw_where: None,
+        sorts: vec![],
+        page: 1,
+        page_size: 50,
+    }
+}
+
+fn export_request(table: &str, path: &std::path::Path, format: ExportFormat) -> TableExportRequest {
+    TableExportRequest {
+        schema: None,
+        table: table.into(),
+        format,
+        scope: ExportScope::FullTable,
+        filters: vec![],
+        raw_where: None,
+        sorts: vec![],
+        page: 1,
+        page_size: 50,
+        dest_path: path.to_string_lossy().into_owned(),
+    }
+}
+
+#[tokio::test]
+async fn generated_columns_nullable_keys_and_exact_composite_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let driver = SqliteDriver::connect(&tmp.path().join("keys.db"), false).unwrap();
+    exec_sql_ok(&driver, &[
+        "CREATE TABLE items (_rowid_ TEXT, computed AS (length(k)), k TEXT, b BLOB, value TEXT, PRIMARY KEY(k,b))",
+        "INSERT INTO items(k,b,value) VALUES (NULL,X'12','first'),(NULL,X'12','second'),(printf('%011000d',1),zeroblob(65),'large')",
+        "CREATE TABLE shadowed (_rowid_, rowid, oid, k TEXT PRIMARY KEY)",
+        "INSERT INTO shadowed VALUES (1,2,3,NULL)",
+    ]).await;
+    let page = driver
+        .fetch_table_page(&page_request("items"))
+        .await
+        .unwrap();
+    assert_eq!(
+        page.columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["_rowid_", "computed", "k", "b", "value"]
+    );
+    assert_eq!(page.primary_key, ["k", "b"]);
+    assert_eq!(page.rows[2][1], CellValue::Int("11000".into()));
+    assert_eq!(
+        page.row_keys[0],
+        [("rowid".into(), CellValue::Int("1".into()))]
+    );
+    assert_ne!(page.row_keys[0], page.row_keys[1]);
+    let fetch = |pk| TableCellFetchRequest {
+        schema: None,
+        table: "items".into(),
+        column: "value".into(),
+        pk,
+    };
+    assert_eq!(
+        driver
+            .fetch_table_cell_value(&fetch(page.row_keys[2].clone()))
+            .await
+            .unwrap(),
+        CellValue::text_from_str("large")
+    );
+    for key in [
+        vec![
+            ("k".into(), page.rows[2][2].clone()),
+            ("b".into(), page.rows[2][3].clone()),
+        ],
+        page.row_keys[2][..1].to_vec(),
+        vec![
+            ("k".into(), CellValue::Null),
+            ("b".into(), page.rows[0][3].clone()),
+        ],
+    ] {
+        assert!(matches!(
+            driver.fetch_table_cell_value(&fetch(key.clone())).await,
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            driver
+                .commit_staged_changes(None, "items", &[StagedOp::Delete { pk: key }])
+                .await,
+            Err(AppError::Validation(_))
+        ));
+    }
+    let delete_first = StagedOp::Delete {
+        pk: page.row_keys[0].clone(),
+    };
+    driver
+        .commit_staged_changes(None, "items", std::slice::from_ref(&delete_first))
+        .await
+        .unwrap();
+    assert_eq!(
+        driver
+            .commit_staged_changes(None, "items", &[delete_first])
+            .await,
+        Err(AppError::ConcurrentModification {
+            expected: 1,
+            actual: 0
+        })
+    );
+    assert_eq!(
+        driver
+            .fetch_table_cell_value(&fetch(page.row_keys[1].clone()))
+            .await
+            .unwrap(),
+        CellValue::text_from_str("second")
+    );
+    let shadow = driver
+        .fetch_table_page(&page_request("shadowed"))
+        .await
+        .unwrap();
+    assert!(shadow.row_keys[0].is_empty());
+    let out = tmp.path().join("items.sql");
+    driver
+        .stream_table_export(
+            &export_request("items", &out, ExportFormat::SqlInsert),
+            Arc::new(AtomicBool::new(false)),
+            Box::new(|_| {}),
+        )
+        .await
+        .unwrap();
+    let dump = std::fs::read_to_string(out).unwrap();
+    assert!(!dump.contains("computed"));
+    exec_sql_ok(
+        &driver,
+        &["DELETE FROM items", dump.lines().next().unwrap()],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn exports_preserve_files_and_refuse_database_aliases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("source.db");
+    let driver = SqliteDriver::connect(&path, false).unwrap();
+    exec_sql_ok(
+        &driver,
+        &["CREATE TABLE t (id INTEGER)", "INSERT INTO t VALUES (1)"],
+    )
+    .await;
+    let alias = tmp.path().join("alias");
+    std::fs::hard_link(&path, &alias).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let session = driver.open_sql_session("s".into()).await.unwrap();
+    let batch = session
+        .execute_statements("b", vec!["SELECT * FROM t".into()], 2)
+        .await
+        .unwrap();
+    let id = batch.results[0].result_id.as_ref().unwrap();
+    for dest in [&alias, &path] {
+        assert!(driver
+            .stream_table_export(
+                &export_request("t", dest, ExportFormat::Csv),
+                Arc::new(AtomicBool::new(false)),
+                Box::new(|_| {})
+            )
+            .await
+            .is_err());
+        assert!(session
+            .export_buffered_result(id, ExportFormat::Csv, "t", dest)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(dest).unwrap(), original);
+    }
+    let dest = tmp.path().join("existing.csv");
+    std::fs::write(&dest, "original").unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    assert_eq!(
+        driver
+            .stream_table_export(
+                &export_request("t", &dest, ExportFormat::Csv),
+                cancelled,
+                Box::new(move |_| flag.store(true, std::sync::atomic::Ordering::Release))
+            )
+            .await,
+        Err(AppError::QueryCancelled)
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+}
+
+#[tokio::test]
+async fn queued_cancel_is_isolated_and_finishing_run_cannot_restore_its_buffer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let driver = SqliteDriver::connect(&tmp.path().join("queue.db"), false).unwrap();
+    let session = driver.open_sql_session("editor".into()).await.unwrap();
+    let running = session.execute_statements("running", vec![
+        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<300000) SELECT max(n) FROM seq".into()
+    ], 1);
+    tokio::pin!(running);
+    tokio::select! { biased; _ = &mut running => panic!("expected queued response"), _ = std::future::ready(()) => {} }
+    let queued = session.execute_statements("queued", vec!["SELECT 2".into()], 1);
+    tokio::pin!(queued);
+    tokio::select! { biased; _ = &mut queued => panic!("expected queued response"), _ = std::future::ready(()) => {} }
+    session.cancel_execution("queued").await.unwrap();
+    let finished = running.await.unwrap();
+    assert_eq!(
+        finished.results[0].rows[0][0],
+        CellValue::Int("300000".into())
+    );
+    assert_eq!(queued.await, Err(AppError::QueryCancelled));
+    assert!(session
+        .fetch_buffered_cell(finished.results[0].result_id.as_ref().unwrap(), 0, 0)
+        .await
+        .is_err());
+    let last = session
+        .execute_statements("last", vec!["SELECT 3".into()], 1)
+        .await
+        .unwrap();
+    let last_id = last.results[0].result_id.as_ref().unwrap();
+    assert!(session.fetch_buffered_cell(last_id, 0, 0).await.is_ok());
+    session.close().await.unwrap();
+    assert!(session.fetch_buffered_cell(last_id, 0, 0).await.is_err());
+}
+
+#[tokio::test]
+async fn export_cancels_before_first_row_and_releases_shared_progress_handler() {
+    let tmp = tempfile::tempdir().unwrap();
+    let uri = format!("file:{}?mode=memory&cache=shared", uuid::Uuid::new_v4());
+    let driver = Arc::new(SqliteDriver::connect(std::path::Path::new(&uri), false).unwrap());
+    exec_sql_ok(&driver, &["CREATE VIEW slow AS WITH RECURSIVE q(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM q WHERE n<100000000) SELECT max(n) AS n FROM q"]).await;
+    let dest = tmp.path().join("slow.csv");
+    let flag = Arc::new(AtomicBool::new(false));
+    let request = export_request("slow", &dest, ExportFormat::Csv);
+    let export = tokio::spawn({
+        let driver = driver.clone();
+        let flag = flag.clone();
+        async move {
+            driver
+                .stream_table_export(&request, flag, Box::new(|_| {}))
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while tmp.path().read_dir().unwrap().next().is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    flag.store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), export)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(AppError::QueryCancelled)
+    );
+    assert_eq!(tmp.path().read_dir().unwrap().count(), 0);
+    // Exercise enough VM instructions to invoke any progress handler left installed.
+    exec_sql_ok(&driver, &["CREATE TABLE t(i)", "WITH RECURSIVE q(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM q WHERE n<2000) INSERT INTO t SELECT n FROM q"]).await;
+    assert_eq!(
+        driver
+            .fetch_table_page(&TablePageRequest {
+                raw_where: Some("i > 0".into()),
+                ..page_request("t")
+            })
+            .await
+            .unwrap()
+            .total_rows,
+        Some(2000)
+    );
+}
+
+#[test]
+fn closing_or_disconnecting_during_open_cannot_publish_a_session() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        for disconnect in [false, true] {
+            let registry = ConnectionRegistry::new();
+            let driver =
+                Arc::new(SqliteDriver::connect(&tmp.path().join("registry.db"), false).unwrap());
+            registry.register_driver("conn".into(), driver.clone());
+            // Reserve the only blocking thread until the registry has submitted the open.
+            let (release, wait) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || wait.recv().unwrap());
+            let opening = registry.get_or_open_session("conn", "editor");
+            tokio::pin!(opening);
+            tokio::select! { biased; _ = &mut opening => panic!("expected asynchronous SQLite startup"), _ = std::future::ready(()) => {} }
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            if disconnect {
+                registry.disconnect("conn").await.unwrap();
+            } else {
+                registry.close_session("editor").await.unwrap();
+            }
+            assert!(opening.await.is_err());
+            assert!(registry.get_session("editor").is_err());
+            if disconnect {
+                assert!(driver.open_sql_session("next".into()).await.is_err());
+            } else {
+                assert!(registry.get_or_open_session("conn", "editor").await.is_ok());
+            }
+        }
+    });
+}

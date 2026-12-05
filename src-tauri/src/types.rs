@@ -419,6 +419,9 @@ pub struct TablePageRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TablePage {
+    /// Exact per-row identity for fetch and staged changes. Empty when unavailable.
+    #[serde(default)]
+    pub row_keys: Vec<Vec<(String, CellValue)>>,
     pub columns: Vec<ColumnInfo>,
     pub rows: Vec<Vec<CellValue>>,
     pub primary_key: Vec<String>,
@@ -462,11 +465,7 @@ pub struct RowRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "op",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum StagedOp {
     Delete {
         pk: Vec<(String, CellValue)>,
