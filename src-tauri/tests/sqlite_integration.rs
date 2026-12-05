@@ -1137,6 +1137,15 @@ async fn generated_columns_nullable_keys_and_exact_composite_keys() {
     assert_eq!(page.rows[2][1], CellValue::Int("11000".into()));
     assert!(page.row_keys[0].is_empty());
     assert!(page.row_keys[1].is_empty());
+    let mut filtered_request = page_request("items");
+    filtered_request.filters.push(FilterCondition {
+        column: "b".into(),
+        op: FilterOperator::BinaryEq,
+        value: Some("00".repeat(65)),
+    });
+    let filtered = driver.fetch_table_page(&filtered_request).await.unwrap();
+    assert_eq!(filtered.total_rows, Some(1));
+    assert_eq!(filtered.rows[0][4], CellValue::text_from_str("large"));
     let fetch = |pk| TableCellFetchRequest {
         schema: None,
         table: "items".into(),

@@ -6,6 +6,7 @@ import type {
 } from "../../lib/ipc";
 const operators: [FilterOperator, string][] = [
   ["eq", "="],
+  ["binary_eq", "= (hex bytes)"],
   ["neq", "!="],
   ["gt", ">"],
   ["gte", ">="],

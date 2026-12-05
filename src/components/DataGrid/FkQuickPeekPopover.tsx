@@ -3,6 +3,7 @@ import {
   ipc,
   type CellValue,
   type ColumnInfo,
+  type FilterCondition,
   type ForeignKeyInfo,
   type RowKey,
   type RowRecord,
@@ -73,25 +74,24 @@ export function FkQuickPeekPopover({
     };
   }, [tab.connectionId, tab.schema, tab.table, foreignKey, columns, row, pk]);
   function open() {
-    if (!values) return;
-    const targetId = `fk:${JSON.stringify([tab.profileId, foreignKey.referencedSchema, foreignKey.referencedTable, values])}`;
-    const filters = values.map((value, index) => ({
+    if (!values || values.some(needsFullValue)) return;
+    const filters = values.map<FilterCondition>((value, index) => ({
       column: foreignKey.referencedColumns[index],
-      op: "eq" as const,
-      value: cellText(value),
+      op: value.kind === "binary" ? "binary_eq" : "eq",
+      value: value.kind === "binary" ? value.value.previewHex : cellText(value),
     }));
-    const existing = useWorkspaceStore.getState().tabs[targetId];
-    const reusable =
-      !existing ||
-      (existing.type === "table" &&
-        existing.connectionId === tab.connectionId &&
-        JSON.stringify(existing.filters) === JSON.stringify(filters));
-    const id =
-      !reusable || useStagedEditsStore.getState().pendingCount(targetId)
-        ? crypto.randomUUID()
-        : targetId;
+    const serializedFilters = JSON.stringify(filters);
+    const existing = Object.values(useWorkspaceStore.getState().tabs).find(
+      (target) =>
+        target.type === "table" &&
+        target.connectionId === tab.connectionId &&
+        target.table === foreignKey.referencedTable &&
+        (target.schema ?? null) === (foreignKey.referencedSchema ?? null) &&
+        JSON.stringify(target.filters) === serializedFilters &&
+        !useStagedEditsStore.getState().pendingCount(target.id),
+    );
     useWorkspaceStore.getState().openTab({
-      id,
+      id: existing?.id ?? crypto.randomUUID(),
       title: foreignKey.referencedTable,
       type: "table",
       profileId: tab.profileId,
@@ -131,7 +131,7 @@ export function FkQuickPeekPopover({
       )}
       <div className="modal-actions">
         <button
-          disabled={!values || values.some((value) => value.kind === "binary")}
+          disabled={!values || values.some(needsFullValue)}
           onClick={open}
         >
           Open table filtered

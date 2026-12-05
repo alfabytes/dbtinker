@@ -715,7 +715,7 @@ it.each(["dirty", "different filters"])(
       ).toEqual([]);
   },
 );
-it("fetches the complete binary FK value before peeking", async () => {
+it("fetches the complete binary FK value and opens the target with a byte filter", async () => {
   page.columns[1].isForeignKey = true;
   page.foreignKeys = [
     {
@@ -746,6 +746,13 @@ it("fetches the complete binary FK value before peeking", async () => {
   expect(ipc.peekForeignKey).toHaveBeenCalledWith(
     "live",
     expect.objectContaining({ values: [full] }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open table filtered" }));
+  expect(Object.values(useWorkspaceStore.getState().tabs)).toContainEqual(
+    expect.objectContaining({
+      table: "blobs",
+      filters: [{ column: "id", op: "binary_eq", value: "00".repeat(65) }],
+    }),
   );
 });
 it("peeks the staged FK value shown in the cell", async () => {

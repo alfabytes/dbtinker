@@ -226,6 +226,26 @@ fn build_where_clause(
         match cond.op {
             FilterOperator::IsNull => clauses.push(format!("{col} IS NULL")),
             FilterOperator::IsNotNull => clauses.push(format!("{col} IS NOT NULL")),
+            FilterOperator::BinaryEq => {
+                let hex = cond
+                    .value
+                    .as_ref()
+                    .filter(|hex| {
+                        hex.len().is_multiple_of(2)
+                            && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+                    .ok_or_else(|| {
+                        AppError::Validation(
+                            "binary filter requires complete hexadecimal bytes".into(),
+                        )
+                    })?;
+                params.push(CellValue::Binary {
+                    byte_len: hex.len() / 2,
+                    preview_hex: hex.clone(),
+                });
+                let ph = placeholder(engine, params.len());
+                clauses.push(format!("{col} = {ph}"));
+            }
             FilterOperator::In => {
                 let raw = cond
                     .value
@@ -275,9 +295,10 @@ fn build_where_clause(
                         Engine::Postgres => "ILIKE",
                         Engine::Mysql | Engine::Sqlite => "LIKE",
                     },
-                    FilterOperator::IsNull | FilterOperator::IsNotNull | FilterOperator::In => {
-                        unreachable!()
-                    }
+                    FilterOperator::IsNull
+                    | FilterOperator::IsNotNull
+                    | FilterOperator::In
+                    | FilterOperator::BinaryEq => unreachable!(),
                 };
                 params.push(CellValue::Text {
                     value: val.clone(),

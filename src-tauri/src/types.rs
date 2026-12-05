@@ -372,6 +372,7 @@ pub struct ObjectDefinition {
 #[serde(rename_all = "snake_case")]
 pub enum FilterOperator {
     Eq,
+    BinaryEq,
     Neq,
     Gt,
     Gte,

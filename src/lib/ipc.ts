@@ -138,7 +138,7 @@ export interface ObjectDefinition {
   definitionSql: string;
 }
 
-export type FilterOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'like' | 'ilike' | 'is_null' | 'is_not_null' | 'in';
+export type FilterOperator = 'eq' | 'binary_eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'like' | 'ilike' | 'is_null' | 'is_not_null' | 'in';
 export interface FilterCondition { column: string; op: FilterOperator; value?: string | null }
 export interface SortSpec { column: string; desc: boolean }
 
