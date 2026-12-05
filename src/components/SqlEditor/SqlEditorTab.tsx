@@ -4,6 +4,7 @@ import {
   closeBrackets,
   closeBracketsKeymap,
   completionKeymap,
+  completionStatus,
 } from "@codemirror/autocomplete";
 import {
   Compartment,
@@ -148,6 +149,117 @@ type LastRunSpec =
       sql: string;
     };
 
+interface TabRuntimeState {
+  connectionId?: string;
+  sessionId: string;
+  inTransaction: boolean;
+  generation: number;
+  activeExecId: string | null;
+  cancelledExecId: string | null;
+  startedAt: number | null;
+  batch?: ExecutionBatchResult;
+  topError: AppError | string | null;
+  statusNote: string;
+  errorLine: number | null;
+  lastRun: LastRunSpec | null;
+  savedQueryId?: string;
+  listeners: Set<() => void>;
+}
+
+const tabRuntimeMap = new Map<string, TabRuntimeState>();
+
+function notifyRuntime(runtime: TabRuntimeState) {
+  for (const listener of runtime.listeners) {
+    listener();
+  }
+}
+
+function getOrCreateRuntime(tab: SqlTab): TabRuntimeState {
+  let runtime = tabRuntimeMap.get(tab.id);
+  if (!runtime) {
+    runtime = {
+      connectionId: tab.connectionId,
+      sessionId: tab.sessionId ?? tab.id,
+      inTransaction: !!tab.inTransaction,
+      generation: 0,
+      activeExecId: null,
+      cancelledExecId: null,
+      startedAt: null,
+      batch: undefined,
+      topError: null,
+      statusNote: "",
+      errorLine: null,
+      lastRun: null,
+      savedQueryId: extractSavedQueryId(tab.id),
+      listeners: new Set(),
+    };
+    tabRuntimeMap.set(tab.id, runtime);
+  }
+  return runtime;
+}
+
+function transitionTabConnection(
+  tabId: string,
+  runtime: TabRuntimeState,
+  nextConnectionId: string | undefined,
+  nextSessionId: string,
+): boolean {
+  const prevConnectionId = runtime.connectionId;
+  const prevSessionId = runtime.sessionId;
+  const prevExecId = runtime.activeExecId;
+  const prevCancelled = runtime.cancelledExecId;
+  if (prevConnectionId === nextConnectionId) return false;
+
+  runtime.connectionId = nextConnectionId;
+  runtime.sessionId = nextSessionId;
+  runtime.inTransaction = false;
+  runtime.generation++;
+  runtime.activeExecId = null;
+  runtime.cancelledExecId = null;
+  runtime.startedAt = null;
+  runtime.batch = undefined;
+  runtime.topError = null;
+  runtime.statusNote = "";
+  runtime.errorLine = null;
+  runtime.lastRun = null;
+
+  if (prevConnectionId && nextConnectionId) {
+    if (prevExecId && prevCancelled !== prevExecId) {
+      void ipc.cancelSqlExecution(prevSessionId, prevExecId).catch(() => {});
+    }
+    void ipc.closeSqlSession(prevSessionId).catch(() => {});
+  }
+
+  const storeEntry = useWorkspaceStore.getState().tabs[tabId];
+  if (storeEntry?.type === "sql" && storeEntry.inTransaction) {
+    useWorkspaceStore
+      .getState()
+      .updateTab(tabId, { sessionId: nextSessionId, inTransaction: false });
+  }
+
+  notifyRuntime(runtime);
+  return true;
+}
+
+useWorkspaceStore.subscribe((state, prevState) => {
+  if (state.tabs === prevState.tabs) return;
+  for (const [id, runtime] of tabRuntimeMap.entries()) {
+    const entry = state.tabs[id];
+    if (!entry || entry.type !== "sql") {
+      tabRuntimeMap.delete(id);
+      continue;
+    }
+    if (entry.connectionId !== runtime.connectionId) {
+      transitionTabConnection(
+        id,
+        runtime,
+        entry.connectionId,
+        entry.sessionId ?? entry.id,
+      );
+    }
+  }
+});
+
 export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   const storeTab = useWorkspaceStore((state) => state.tabs[tab.id]);
   const currentTab = storeTab?.type === "sql" ? storeTab : tab;
@@ -164,42 +276,29 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   );
 
   const sessionId = currentTab.sessionId ?? currentTab.id;
+  const runtime = getOrCreateRuntime(currentTab);
+  runtime.sessionId = sessionId;
+
+  const [, forceRender] = useState(0);
   const [resolvedTheme, setResolvedTheme] = useState<Theme>(() =>
     resolveTheme(themePreference),
   );
-  const [inTransaction, setInTransaction] = useState(
-    !!currentTab.inTransaction,
+  const [elapsedMs, setElapsedMs] = useState(() =>
+    runtime.startedAt != null ? Math.max(0, Date.now() - runtime.startedAt) : 0,
   );
-  const [runningExecId, setRunningExecId] = useState<string | null>(null);
-  const [elapsedMs, setElapsedMs] = useState(0);
-  const [batch, setBatch] = useState<ExecutionBatchResult>();
-  const [topError, setTopError] = useState<AppError | string | null>(null);
-  const [statusNote, setStatusNote] = useState("");
   const [saveOpen, setSaveOpen] = useState(false);
-  const [savedQueryId, setSavedQueryId] = useState<string | undefined>(() =>
-    extractSavedQueryId(currentTab.id),
-  );
 
   const rootRef = useRef<HTMLElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const languageCompartment = useRef(new Compartment());
   const themeCompartment = useRef(new Compartment());
-  const mountedRef = useRef(true);
-  const runGenRef = useRef(0);
-  const activeExecIdRef = useRef<string | null>(null);
-  const cancelledExecIdRef = useRef<string | null>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | undefined>(
-    undefined,
-  );
   const scratchpadTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
   const pendingSqlRef = useRef<string | null>(null);
   const syncedSqlRef = useRef(currentTab.sql);
   const syncingExternalDocRef = useRef(false);
-  const lastRunRef = useRef<LastRunSpec | null>(null);
-  const prevConnectionIdRef = useRef(currentTab.connectionId);
 
   const handlersRef = useRef({
     runCursor: () => {},
@@ -207,13 +306,6 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     cancel: () => {},
     openSave: () => {},
   });
-
-  function stopElapsedTimer() {
-    if (timerRef.current !== undefined) {
-      clearInterval(timerRef.current);
-      timerRef.current = undefined;
-    }
-  }
 
   function flushScratchpad() {
     if (scratchpadTimerRef.current !== undefined) {
@@ -235,42 +327,47 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     }
   }
 
-  function syncTransactionState(nextInTx: boolean) {
-    setInTransaction(nextInTx);
+  function syncTransactionState(
+    targetSessionId: string,
+    nextInTx: boolean,
+  ) {
+    runtime.inTransaction = nextInTx;
     useWorkspaceStore
       .getState()
-      .updateTab(tab.id, { sessionId, inTransaction: nextInTx });
+      .updateTab(tab.id, { sessionId: targetSessionId, inTransaction: nextInTx });
   }
 
   async function executeSpec(spec: LastRunSpec, rowLimit = DEFAULT_ROW_LIMIT) {
     const connectionId = currentTab.connectionId;
-    if (!connectionId || activeExecIdRef.current) return;
+    if (!connectionId || runtime.activeExecId) return;
 
     flushScratchpad();
+    const tabId = tab.id;
+    const execSessionId = sessionId;
+    const wasInWorkspaceStore = Object.hasOwn(
+      useWorkspaceStore.getState().tabs,
+      tabId,
+    );
     const execId = crypto.randomUUID();
-    const generation = ++runGenRef.current;
-    activeExecIdRef.current = execId;
-    cancelledExecIdRef.current = null;
-    setRunningExecId(execId);
-    setElapsedMs(0);
-    setTopError(null);
-    setStatusNote("");
-    setEditorErrorLine(null);
+    const generation = ++runtime.generation;
 
-    const startedAt = Date.now();
-    stopElapsedTimer();
-    timerRef.current = setInterval(() => {
-      if (mountedRef.current && activeExecIdRef.current === execId) {
-        setElapsedMs(Date.now() - startedAt);
-      }
-    }, 100);
+    runtime.connectionId = connectionId;
+    runtime.sessionId = execSessionId;
+    runtime.activeExecId = execId;
+    runtime.cancelledExecId = null;
+    runtime.startedAt = Date.now();
+    runtime.topError = null;
+    runtime.statusNote = "";
+    runtime.errorLine = null;
+    setEditorErrorLine(null);
+    notifyRuntime(runtime);
 
     try {
       const result =
         spec.mode === "cursor"
           ? await ipc.executeSqlCursor(
               connectionId,
-              sessionId,
+              execSessionId,
               execId,
               spec.sql,
               spec.cursorOffset,
@@ -279,66 +376,81 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
             )
           : await ipc.executeSqlScript(
               connectionId,
-              sessionId,
+              execSessionId,
               execId,
               spec.sql,
               rowLimit,
             );
 
-      if (!mountedRef.current || generation !== runGenRef.current) return;
+      const liveStoreEntry = useWorkspaceStore.getState().tabs[tabId];
+      const stillValidTab = liveStoreEntry
+        ? liveStoreEntry.type === "sql" &&
+          liveStoreEntry.connectionId === connectionId
+        : !wasInWorkspaceStore && tabRuntimeMap.get(tabId) === runtime;
+      if (!stillValidTab || generation !== runtime.generation) return;
 
-      setBatch(result);
-      syncTransactionState(result.inTransaction);
+      runtime.batch = result;
+      syncTransactionState(execSessionId, result.inTransaction);
 
       const failed = result.results.find((stmt) => stmt.error);
       if (failed?.error?.kind === "sql" && failed.error.data.line != null) {
-        const view = viewRef.current;
-        if (view) {
-          const docText = view.state.doc.toString();
-          setEditorErrorLine(
-            resolveErrorLine(
-              docText,
-              view.state.doc.lines,
-              failed.error.data.line,
-              failed.statement,
-            ),
-          );
-        }
+        const docText =
+          viewRef.current?.state.doc.toString() ??
+          (liveStoreEntry?.type === "sql" ? liveStoreEntry.sql : spec.sql);
+        const docLines =
+          viewRef.current?.state.doc.lines ?? docText.split("\n").length;
+        runtime.errorLine = resolveErrorLine(
+          docText,
+          docLines,
+          failed.error.data.line,
+          failed.statement,
+        );
+        setEditorErrorLine(runtime.errorLine);
       }
+      notifyRuntime(runtime);
     } catch (reason) {
-      if (!mountedRef.current || generation !== runGenRef.current) return;
+      const liveStoreEntry = useWorkspaceStore.getState().tabs[tabId];
+      const stillValidTab = liveStoreEntry
+        ? liveStoreEntry.type === "sql" &&
+          liveStoreEntry.connectionId === connectionId
+        : !wasInWorkspaceStore && tabRuntimeMap.get(tabId) === runtime;
+      if (!stillValidTab || generation !== runtime.generation) return;
+
       const appErr = reason as AppError | undefined;
       if (appErr?.kind === "queryCancelled") {
-        setStatusNote("Query cancelled.");
+        runtime.statusNote = "Query cancelled.";
       } else {
-        setTopError(appErr && typeof appErr === "object" && "kind" in appErr ? appErr : errorText(reason));
+        runtime.topError =
+          appErr && typeof appErr === "object" && "kind" in appErr
+            ? appErr
+            : errorText(reason);
         if (appErr?.kind === "sql" && appErr.data.line != null) {
-          const view = viewRef.current;
-          if (view) {
-            setEditorErrorLine(
-              resolveErrorLine(
-                view.state.doc.toString(),
-                view.state.doc.lines,
-                appErr.data.line,
-              ),
-            );
-          }
+          const docText =
+            viewRef.current?.state.doc.toString() ??
+            (liveStoreEntry?.type === "sql" ? liveStoreEntry.sql : spec.sql);
+          const docLines =
+            viewRef.current?.state.doc.lines ?? docText.split("\n").length;
+          runtime.errorLine = resolveErrorLine(
+            docText,
+            docLines,
+            appErr.data.line,
+          );
+          setEditorErrorLine(runtime.errorLine);
         }
       }
+      notifyRuntime(runtime);
     } finally {
-      if (activeExecIdRef.current === execId) {
-        activeExecIdRef.current = null;
-        stopElapsedTimer();
-        if (mountedRef.current) {
-          setRunningExecId(null);
-        }
+      if (runtime.activeExecId === execId) {
+        runtime.activeExecId = null;
+        runtime.startedAt = null;
+        notifyRuntime(runtime);
       }
     }
   }
 
   function runCursor() {
     const view = viewRef.current;
-    if (!view || activeExecIdRef.current) return;
+    if (!view || runtime.activeExecId) return;
     const state = view.state;
     const sqlText = state.doc.toString();
     const sel = state.selection.main;
@@ -350,53 +462,59 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
       cursorOffset: sel.head,
       selection,
     };
-    lastRunRef.current = spec;
+    runtime.lastRun = spec;
     void executeSpec(spec, DEFAULT_ROW_LIMIT);
   }
 
   function runScript() {
     const view = viewRef.current;
-    if (!view || activeExecIdRef.current) return;
+    if (!view || runtime.activeExecId) return;
     const spec: LastRunSpec = {
       mode: "script",
       sql: view.state.doc.toString(),
     };
-    lastRunRef.current = spec;
+    runtime.lastRun = spec;
     void executeSpec(spec, DEFAULT_ROW_LIMIT);
   }
 
   function runSessionControl(statement: "COMMIT" | "ROLLBACK") {
-    if (activeExecIdRef.current) return;
+    if (runtime.activeExecId) return;
     void executeSpec({ mode: "script", sql: statement }, DEFAULT_ROW_LIMIT);
   }
 
   function cancelExecution() {
-    const execId = activeExecIdRef.current;
-    if (!execId || cancelledExecIdRef.current === execId) return;
-    cancelledExecIdRef.current = execId;
-    void ipc.cancelSqlExecution(sessionId, execId).catch((reason) => {
-      if (mountedRef.current) {
-        setTopError(errorText(reason));
+    const execId = runtime.activeExecId;
+    if (!execId || runtime.cancelledExecId === execId) return;
+    runtime.cancelledExecId = execId;
+    void ipc.cancelSqlExecution(runtime.sessionId, execId).catch((reason) => {
+      if (tabRuntimeMap.get(tab.id) === runtime) {
+        runtime.topError = errorText(reason);
+        notifyRuntime(runtime);
       }
     });
   }
 
   async function handleResetSession() {
     const connectionId = currentTab.connectionId;
-    if (!connectionId || activeExecIdRef.current) return;
-    runGenRef.current++;
-    setTopError(null);
-    setStatusNote("");
+    if (!connectionId || runtime.activeExecId) return;
+    runtime.generation++;
+    runtime.topError = null;
+    runtime.statusNote = "";
+    runtime.errorLine = null;
+    runtime.lastRun = null;
     setEditorErrorLine(null);
+    notifyRuntime(runtime);
     try {
       await ipc.resetSqlSession(connectionId, sessionId);
-      if (!mountedRef.current) return;
-      setBatch(undefined);
-      syncTransactionState(false);
-      setStatusNote("Session reset.");
+      if (tabRuntimeMap.get(tab.id) !== runtime) return;
+      runtime.batch = undefined;
+      runtime.statusNote = "Session reset.";
+      syncTransactionState(sessionId, false);
+      notifyRuntime(runtime);
     } catch (reason) {
-      if (mountedRef.current) {
-        setTopError(errorText(reason));
+      if (tabRuntimeMap.get(tab.id) === runtime) {
+        runtime.topError = errorText(reason);
+        notifyRuntime(runtime);
       }
     }
   }
@@ -406,12 +524,33 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     runScript,
     cancel: cancelExecution,
     openSave: () => {
-      if (!activeExecIdRef.current) {
+      if (!runtime.activeExecId) {
         flushScratchpad();
         setSaveOpen(true);
       }
     },
   };
+
+  useEffect(() => {
+    const listener = () => forceRender((tick) => tick + 1);
+    runtime.listeners.add(listener);
+    return () => {
+      runtime.listeners.delete(listener);
+    };
+  }, [runtime]);
+
+  useEffect(() => {
+    if (!runtime.activeExecId || runtime.startedAt == null) {
+      setElapsedMs(0);
+      return;
+    }
+    const startedAt = runtime.startedAt;
+    setElapsedMs(Math.max(0, Date.now() - startedAt));
+    const interval = setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - startedAt));
+    }, 100);
+    return () => clearInterval(interval);
+  }, [runtime.activeExecId, runtime.startedAt]);
 
   useEffect(
     () => watchTheme(themePreference, setResolvedTheme),
@@ -419,29 +558,27 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   );
 
   useEffect(() => {
-    setInTransaction(!!currentTab.inTransaction);
-  }, [currentTab.inTransaction]);
+    if (currentTab.inTransaction !== undefined) {
+      runtime.inTransaction = !!currentTab.inTransaction;
+      forceRender((tick) => tick + 1);
+    }
+  }, [runtime, currentTab.inTransaction]);
 
   useEffect(() => {
-    if (prevConnectionIdRef.current === currentTab.connectionId) return;
-    prevConnectionIdRef.current = currentTab.connectionId;
-    runGenRef.current++;
-    activeExecIdRef.current = null;
-    cancelledExecIdRef.current = null;
-    lastRunRef.current = null;
-    stopElapsedTimer();
-    setRunningExecId(null);
-    setElapsedMs(0);
-    setBatch(undefined);
-    setTopError(null);
-    setStatusNote("");
-    setInTransaction(!!currentTab.inTransaction);
-    setEditorErrorLine(null);
-  }, [currentTab.connectionId, currentTab.inTransaction]);
+    setEditorErrorLine(runtime.errorLine);
+  }, [runtime.errorLine]);
 
-  // Mount CodeMirror 6 instance once per tab lifecycle
   useEffect(() => {
-    mountedRef.current = true;
+    transitionTabConnection(
+      tab.id,
+      runtime,
+      currentTab.connectionId,
+      sessionId,
+    );
+  }, [tab.id, runtime, currentTab.connectionId, sessionId]);
+
+  // Mount CodeMirror 6 instance once per mounted tab lifecycle
+  useEffect(() => {
     const parent = mountRef.current;
     if (!parent) return;
 
@@ -517,6 +654,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
         themeCompartment.current.of(buildEditorTheme(resolvedTheme)),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged || syncingExternalDocRef.current) return;
+          runtime.errorLine = null;
           const nextSql = update.state.doc.toString();
           pendingSqlRef.current = nextSql;
           if (scratchpadTimerRef.current !== undefined) {
@@ -531,11 +669,11 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
 
     const view = new EditorView({ state: initialState, parent });
     viewRef.current = view;
+    if (runtime.errorLine != null) {
+      view.dispatch({ effects: setErrorLineEffect.of(runtime.errorLine) });
+    }
 
     return () => {
-      mountedRef.current = false;
-      runGenRef.current++;
-      stopElapsedTimer();
       flushScratchpad();
       view.destroy();
       viewRef.current = null;
@@ -593,28 +731,42 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     }
   }, [currentTab.sql]);
 
-  // Escape cancels running query when no modal is open
+  // Escape cancels running query in the focused pane when no modal or autocomplete popup is open
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (
         event.key !== "Escape" ||
-        !activeExecIdRef.current ||
+        !runtime.activeExecId ||
         document.querySelector('[role="dialog"]')
       ) {
         return;
       }
-      const insideThisTab = rootRef.current?.contains(event.target as Node);
-      const activeId = useWorkspaceStore.getState().activeTabId;
-      if (insideThisTab || activeId === tab.id || activeId === null) {
-        event.preventDefault();
-        handlersRef.current.cancel();
+      if (
+        viewRef.current &&
+        completionStatus(viewRef.current.state) === "active"
+      ) {
+        return;
       }
+      const targetElement =
+        event.target instanceof Element
+          ? event.target
+          : (event.target as Node | null)?.parentElement ?? null;
+      const owner = targetElement?.closest(".sql-editor-tab");
+      if (owner) {
+        if (owner !== rootRef.current) return;
+      } else {
+        const activeId = useWorkspaceStore.getState().activeTabId;
+        if (activeId !== tab.id && activeId !== null) return;
+      }
+      event.preventDefault();
+      handlersRef.current.cancel();
     }
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [tab.id]);
+  }, [tab.id, runtime]);
 
-  const running = runningExecId !== null;
+  const running = runtime.activeExecId !== null;
+  const inTransaction = runtime.inTransaction;
   const currentSql = () =>
     viewRef.current?.state.doc.toString() ?? currentTab.sql;
 
@@ -722,15 +874,15 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
 
       <ResultPane
         sessionId={sessionId}
-        batch={batch}
-        topError={topError}
-        statusNote={statusNote}
+        batch={runtime.batch}
+        topError={runtime.topError}
+        statusNote={runtime.statusNote}
         running={running}
         onFetchMore={
-          lastRunRef.current
+          runtime.lastRun
             ? () => {
-                if (lastRunRef.current) {
-                  void executeSpec(lastRunRef.current, EXPANDED_ROW_LIMIT);
+                if (runtime.lastRun) {
+                  void executeSpec(runtime.lastRun, EXPANDED_ROW_LIMIT);
                 }
               }
             : undefined
@@ -739,16 +891,17 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
 
       {saveOpen && (
         <SaveQueryModal
-          initialId={savedQueryId}
+          initialId={runtime.savedQueryId}
           initialTitle={currentTab.title}
           sql={currentSql()}
           profileId={currentTab.profileId || undefined}
           onClose={() => setSaveOpen(false)}
           onSaved={(saved) => {
-            setSavedQueryId(saved.id);
+            runtime.savedQueryId = saved.id;
             useWorkspaceStore
               .getState()
               .updateTab(tab.id, { title: saved.title, sql: saved.sql });
+            notifyRuntime(runtime);
             setSaveOpen(false);
           }}
         />

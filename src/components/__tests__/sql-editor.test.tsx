@@ -8,7 +8,11 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CompletionContext } from "@codemirror/autocomplete";
+import {
+  CompletionContext,
+  completionStatus,
+  startCompletion,
+} from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
@@ -20,6 +24,7 @@ import {
 } from "@codemirror/lang-sql";
 import { save } from "@tauri-apps/plugin-dialog";
 import App from "../../App";
+import { openSavedQuery } from "../SchemaSidebar/SchemaSidebar";
 import { SplitWorkspace } from "../SplitWorkspace/SplitWorkspace";
 import {
   buildCodeMirrorSchema,
@@ -666,7 +671,7 @@ it("highlights SQL error lines, debounces scratchpad persistence, saves queries,
   expect(screen.getByText("Custom SQL slot")).toBeTruthy();
 });
 
-it("clears stale results when switching connections in place and formats readOnlyBlocked errors cleanly", async () => {
+it("closes the prior session, cancels in-flight SQL, and clears inTransaction when switching connectionId in place", async () => {
   useConnectionsStore.setState({
     profiles: [profile],
     openConnections: {
@@ -690,6 +695,13 @@ it("clears stale results when switching connections in place and formats readOnl
     keychainAvailable: false,
   });
 
+  const closeSqlSession = vi.spyOn(ipc, "closeSqlSession").mockResolvedValue();
+  const cancelSqlExecution = vi
+    .spyOn(ipc, "cancelSqlExecution")
+    .mockResolvedValue();
+  const executeScript = vi
+    .spyOn(ipc, "executeSqlScript")
+    .mockImplementation(() => new Promise(() => {}));
   const executeCursor = vi
     .spyOn(ipc, "executeSqlCursor")
     .mockResolvedValueOnce({
@@ -706,7 +718,7 @@ it("clears stale results when switching connections in place and formats readOnl
           error: null,
         },
       ],
-      inTransaction: false,
+      inTransaction: true,
       totalElapsedMs: 2,
       stoppedOnError: false,
     })
@@ -729,19 +741,374 @@ it("clears stale results when switching connections in place and formats readOnl
       stoppedOnError: true,
     });
 
-  const { rerender } = render(<SqlEditorTab tab={baseSqlTab} />);
+  useWorkspaceStore.getState().openTab(baseSqlTab);
+  render(<SqlEditorTab tab={baseSqlTab} />);
+
+  // Enter transaction and render buffered result on "live"
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   expect(await screen.findByText("from_live")).toBeTruthy();
-  expect(executeCursor).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("IN TRANSACTION")).toBeTruthy();
+  expect(
+    (useWorkspaceStore.getState().tabs[baseSqlTab.id] as SqlTab).inTransaction,
+  ).toBe(true);
 
-  // Switch connectionId in place to read-only MySQL replica -> stale buffered grid must clear
-  rerender(<SqlEditorTab tab={{ ...baseSqlTab, connectionId: "replica" }} />);
+  // Start an in-flight script on "live", then switch connectionId in place via workspace store
+  fireEvent.click(screen.getByRole("button", { name: "Run Script" }));
+  await waitFor(() => expect(executeScript).toHaveBeenCalledTimes(1));
+  const inFlightExecId = executeScript.mock.calls[0][2];
+
+  act(() => {
+    useWorkspaceStore
+      .getState()
+      .updateTab(baseSqlTab.id, { connectionId: "replica" });
+  });
+
   await waitFor(() => expect(screen.queryByText("from_live")).toBeNull());
+  expect(cancelSqlExecution).toHaveBeenCalledWith("sql-tab-1", inFlightExecId);
+  expect(closeSqlSession).toHaveBeenCalledWith("sql-tab-1");
+  expect(screen.queryByText("IN TRANSACTION")).toBeNull();
+  expect(
+    (useWorkspaceStore.getState().tabs[baseSqlTab.id] as SqlTab).inTransaction,
+  ).toBe(false);
   expect(screen.getByText("Read-only")).toBeTruthy();
   expect(screen.getByText("mysql")).toBeTruthy();
 
   // Execute blocked write -> shows human-readable read-only message instead of raw enum tag
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  expect(executeCursor).toHaveBeenCalledTimes(2);
   expect(await screen.findByText(/Connection is read-only/i)).toBeTruthy();
+});
+
+it("preserves rendered results, active running queries, and unmounted inTransaction updates across tab switches", async () => {
+  let resolveSecondRun!: (batch: ExecutionBatchResult) => void;
+  let resolveThirdRun!: (batch: ExecutionBatchResult) => void;
+
+  const executeCursor = vi
+    .spyOn(ipc, "executeSqlCursor")
+    .mockResolvedValueOnce({
+      results: [
+        {
+          resultId: "r-keep",
+          statement: "SELECT 'persisted_across_tabs'",
+          columns: ["greeting"],
+          rows: [[text("persisted_across_tabs")]],
+          rowsAffected: null,
+          truncated: false,
+          rowLimit: 1000,
+          elapsedMs: 3,
+          error: null,
+        },
+      ],
+      inTransaction: false,
+      totalElapsedMs: 3,
+      stoppedOnError: false,
+    })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecondRun = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveThirdRun = resolve;
+        }),
+    );
+  const cancelExecution = vi
+    .spyOn(ipc, "cancelSqlExecution")
+    .mockResolvedValue();
+
+  useWorkspaceStore.getState().openTab(baseSqlTab);
+  useWorkspaceStore.getState().openTab({
+    id: "other-table",
+    title: "users",
+    type: "table",
+    table: "users",
+    profileId: "local",
+    connectionId: "live",
+    disconnected: false,
+  });
+  const paneId = useWorkspaceStore.getState().activePaneId;
+  useWorkspaceStore.getState().setActiveTab(paneId, baseSqlTab.id);
+
+  render(
+    <SplitWorkspace
+      slots={{ table: () => <p>Users table placeholder</p> }}
+      onReconnect={vi.fn()}
+      onCloseTab={vi.fn()}
+      onNewQuery={vi.fn()}
+    />,
+  );
+
+  // 1. Run query, switch to table tab (unmounts SqlEditorTab), switch back -> result still rendered without re-running
+  fireEvent.click(await screen.findByRole("button", { name: "Run" }));
+  expect(await screen.findByText("persisted_across_tabs")).toBeTruthy();
+  expect(executeCursor).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole("tab", { name: /users/ }));
+  expect(await screen.findByText("Users table placeholder")).toBeTruthy();
+  expect(screen.queryByText("persisted_across_tabs")).toBeNull();
+
+  fireEvent.click(screen.getByRole("tab", { name: /Untitled query/ }));
+  expect(await screen.findByText("persisted_across_tabs")).toBeTruthy();
+  expect(executeCursor).toHaveBeenCalledTimes(1);
+
+  // 2. Start slow query, switch away and back while still running -> Cancel button still cancels active execId
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(executeCursor).toHaveBeenCalledTimes(2));
+  const secondExecId = executeCursor.mock.calls[1][2];
+
+  fireEvent.click(screen.getByRole("tab", { name: /users/ }));
+  expect(await screen.findByText("Users table placeholder")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("tab", { name: /Untitled query/ }));
+  const cancelBtn = await screen.findByRole("button", { name: "Cancel" });
+  fireEvent.click(cancelBtn);
+  expect(cancelExecution).toHaveBeenCalledWith("sql-tab-1", secondExecId);
+
+  await act(async () => {
+    resolveSecondRun({
+      results: [],
+      inTransaction: false,
+      totalElapsedMs: 10,
+      stoppedOnError: false,
+    });
+  });
+
+  // 3. Start BEGIN; query, switch away so SqlEditorTab is unmounted when promise resolves -> store still records inTransaction: true
+  fireEvent.click(await screen.findByRole("button", { name: "Run" }));
+  await waitFor(() => expect(executeCursor).toHaveBeenCalledTimes(3));
+
+  fireEvent.click(screen.getByRole("tab", { name: /users/ }));
+  expect(await screen.findByText("Users table placeholder")).toBeTruthy();
+
+  await act(async () => {
+    resolveThirdRun({
+      results: [
+        {
+          resultId: null,
+          statement: "BEGIN",
+          columns: [],
+          rows: [],
+          rowsAffected: 0,
+          truncated: false,
+          rowLimit: 1000,
+          elapsedMs: 1,
+          error: null,
+        },
+      ],
+      inTransaction: true,
+      totalElapsedMs: 1,
+      stoppedOnError: false,
+    });
+  });
+
+  expect(
+    (useWorkspaceStore.getState().tabs[baseSqlTab.id] as SqlTab).inTransaction,
+  ).toBe(true);
+
+  fireEvent.click(screen.getByRole("tab", { name: /Untitled query/ }));
+  expect(await screen.findByText("IN TRANSACTION")).toBeTruthy();
+});
+
+it("scopes Escape cancellation to the focused split pane and lets Escape dismiss autocomplete first", async () => {
+  const executeCursor = vi
+    .spyOn(ipc, "executeSqlCursor")
+    .mockImplementation(() => new Promise(() => {}));
+  const cancelExecution = vi
+    .spyOn(ipc, "cancelSqlExecution")
+    .mockResolvedValue();
+
+  const leftTab: SqlTab = {
+    ...baseSqlTab,
+    id: "sql-left",
+    title: "Left query",
+    sql: "SELECT ",
+  };
+  const rightTab: SqlTab = {
+    ...baseSqlTab,
+    id: "sql-right",
+    title: "Right query",
+    sql: "SELECT users",
+  };
+
+  useWorkspaceStore.getState().openTab(leftTab, "main");
+  const rightPaneId = useWorkspaceStore
+    .getState()
+    .splitPane("main", "horizontal")!;
+  useWorkspaceStore.getState().openTab(rightTab, rightPaneId);
+
+  render(
+    <SplitWorkspace
+      onReconnect={vi.fn()}
+      onCloseTab={vi.fn()}
+      onNewQuery={vi.fn()}
+    />,
+  );
+
+  const leftRegion = screen.getByRole("region", {
+    name: "Left query SQL editor",
+  });
+  const rightRegion = screen.getByRole("region", {
+    name: "Right query SQL editor",
+  });
+
+  fireEvent.click(within(leftRegion).getByRole("button", { name: "Run" }));
+  fireEvent.click(within(rightRegion).getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(executeCursor).toHaveBeenCalledTimes(2));
+
+  const rightExecId = executeCursor.mock.calls.find(
+    (call) => call[1] === "sql-right",
+  )![2];
+
+  // Make left pane active in workspace store while user interacts with right editor
+  act(() => {
+    useWorkspaceStore.getState().setActivePane("main");
+  });
+
+  const rightTextbox = within(rightRegion).getByRole("textbox", {
+    name: "SQL query",
+  });
+  const rightView = EditorView.findFromDOM(rightTextbox)!;
+  act(() => {
+    rightView.dispatch({ selection: { anchor: rightView.state.doc.length } });
+    startCompletion(rightView);
+  });
+  await waitFor(() =>
+    expect(completionStatus(rightView.state)).toBe("active"),
+  );
+
+  // First Escape closes autocomplete without cancelling either running query
+  fireEvent.keyDown(rightTextbox, { key: "Escape" });
+  await waitFor(() => expect(completionStatus(rightView.state)).toBeNull());
+  expect(cancelExecution).not.toHaveBeenCalled();
+
+  // Second Escape inside right editor cancels ONLY sql-right, leaving activePane ("sql-left") untouched
+  fireEvent.keyDown(rightTextbox, { key: "Escape" });
+  await waitFor(() =>
+    expect(cancelExecution).toHaveBeenCalledWith("sql-right", rightExecId),
+  );
+  expect(cancelExecution).toHaveBeenCalledTimes(1);
+});
+
+it("preserves global saved query scope on re-save and reuses savedQueryId after scratchpad remount", async () => {
+  vi.spyOn(ipc, "listSavedQueries").mockResolvedValue([
+    {
+      id: "global-1",
+      title: "Global KPIs",
+      sql: "SELECT 1;",
+      connectionId: null,
+      updatedAt: "2026-12-05T00:00:00Z",
+    },
+  ]);
+  const saveQuery = vi
+    .spyOn(ipc, "saveQuery")
+    .mockImplementation(async (query) => ({
+      ...query,
+      id: query.id || "scratch-saved-42",
+      updatedAt: "2026-12-05T01:00:00Z",
+    }));
+
+  const liveConn = useConnectionsStore.getState().openConnections.live;
+  openSavedQuery(
+    {
+      id: "global-1",
+      title: "Global KPIs",
+      sql: "SELECT 1;",
+      connectionId: null,
+      updatedAt: "2026-12-05T00:00:00Z",
+    },
+    liveConn,
+  );
+  useWorkspaceStore.getState().openTab({
+    ...baseSqlTab,
+    id: "scratch-tab",
+    title: "Untitled query",
+    sql: "SELECT 42;",
+  });
+  useWorkspaceStore.getState().openTab({
+    id: "dummy-table",
+    title: "users",
+    type: "table",
+    table: "users",
+    profileId: "local",
+    connectionId: "live",
+    disconnected: false,
+  });
+
+  const paneId = useWorkspaceStore.getState().activePaneId;
+  const globalTabId = Object.keys(useWorkspaceStore.getState().tabs).find((k) =>
+    k.startsWith("query:global-1:"),
+  )!;
+  useWorkspaceStore.getState().setActiveTab(paneId, globalTabId);
+
+  render(
+    <SplitWorkspace
+      slots={{ table: () => <p>Table view</p> }}
+      onReconnect={vi.fn()}
+      onCloseTab={vi.fn()}
+      onNewQuery={vi.fn()}
+    />,
+  );
+
+  // 1. Re-saving global query while connected to "local" keeps Scope = "all" (connectionId: null)
+  fireEvent.click(await screen.findByRole("button", { name: "Save Query" }));
+  const globalModal = await screen.findByRole("dialog", { name: "Save query" });
+  await waitFor(() =>
+    expect(
+      (within(globalModal).getByLabelText("Scope") as HTMLSelectElement).value,
+    ).toBe("all"),
+  );
+  fireEvent.click(within(globalModal).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(saveQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "global-1",
+        title: "Global KPIs",
+        connectionId: null,
+      }),
+    ),
+  );
+
+  // 2. Save new scratchpad query -> switch tabs (unmount) -> switch back -> re-save reuses "scratch-saved-42"
+  fireEvent.click(screen.getByRole("tab", { name: /Untitled query/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save Query" }));
+  const scratchModal1 = await screen.findByRole("dialog", {
+    name: "Save query",
+  });
+  fireEvent.change(within(scratchModal1).getByLabelText("Title"), {
+    target: { value: "Scratch metrics" },
+  });
+  fireEvent.click(within(scratchModal1).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(saveQuery).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: "",
+        title: "Scratch metrics",
+        connectionId: "local",
+      }),
+    ),
+  );
+
+  // Unmount scratch-tab by activating table tab, then remount scratch-tab
+  fireEvent.click(screen.getByRole("tab", { name: /users/ }));
+  expect(await screen.findByText("Table view")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("tab", { name: /Scratch metrics/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save Query" }));
+  const scratchModal2 = await screen.findByRole("dialog", {
+    name: "Save query",
+  });
+  fireEvent.click(within(scratchModal2).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(saveQuery).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: "scratch-saved-42",
+        title: "Scratch metrics",
+        connectionId: "local",
+      }),
+    ),
+  );
 });
 

@@ -29,6 +29,8 @@ export function SaveQueryModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const alive = useRef(true);
+  const userChangedScope = useRef(false);
+  const scopeLookupRef = useRef<Promise<"current" | "all"> | null>(null);
 
   useEffect(() => {
     alive.current = true;
@@ -37,6 +39,31 @@ export function SaveQueryModal({
     };
   }, []);
 
+  useEffect(() => {
+    if (!initialId || !profileId) {
+      scopeLookupRef.current = null;
+      return;
+    }
+    const lookup = ipc
+      .listSavedQueries()
+      .then((queries): "current" | "all" => {
+        const existing = Array.isArray(queries)
+          ? queries.find((item) => item.id === initialId)
+          : undefined;
+        const resolved: "current" | "all" = existing
+          ? existing.connectionId
+            ? "current"
+            : "all"
+          : "current";
+        if (alive.current && !userChangedScope.current) {
+          setScope(resolved);
+        }
+        return resolved;
+      })
+      .catch((): "current" | "all" => "current");
+    scopeLookupRef.current = lookup;
+  }, [initialId, profileId]);
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     const trimmed = title.trim();
@@ -44,11 +71,17 @@ export function SaveQueryModal({
     setBusy(true);
     setError("");
     try {
+      const effectiveScope = userChangedScope.current
+        ? scope
+        : scopeLookupRef.current
+          ? await scopeLookupRef.current
+          : scope;
       const saved = await ipc.saveQuery({
         id: initialId ?? "",
         title: trimmed,
         sql,
-        connectionId: scope === "current" && profileId ? profileId : null,
+        connectionId:
+          effectiveScope === "current" && profileId ? profileId : null,
         updatedAt: new Date().toISOString(),
       });
       if (alive.current) {
@@ -87,9 +120,10 @@ export function SaveQueryModal({
           <select
             value={scope}
             disabled={busy || !profileId}
-            onChange={(event) =>
-              setScope(event.target.value as "current" | "all")
-            }
+            onChange={(event) => {
+              userChangedScope.current = true;
+              setScope(event.target.value as "current" | "all");
+            }}
           >
             {profileId && (
               <option value="current">Current connection</option>
