@@ -1,0 +1,337 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type { ThemePreference } from './themes';
+
+export type Engine = 'postgres' | 'mysql' | 'sqlite';
+export type SslMode = 'disable' | 'prefer' | 'require' | 'verify-ca' | 'verify-full';
+export type HostKeyPolicy = 'strict' | 'trust_once' | 'trust_and_save';
+export type SecretKind = 'db_password' | 'ssh_password' | 'ssh_passphrase';
+export type SshAuthMethod = 'private_key' | 'password';
+
+export interface SshConfig {
+  host: string;
+  port: number;
+  username: string;
+  authMethod: SshAuthMethod;
+  privateKeyPath?: string | null;
+}
+
+export interface EnvTag { label: string; color: string }
+
+export interface ConnectionProfile {
+  id: string;
+  name: string;
+  engine: Engine;
+  host?: string | null;
+  port?: number | null;
+  database?: string | null;
+  username?: string | null;
+  filePath?: string | null;
+  sslMode: SslMode;
+  caCertPath?: string | null;
+  ssh?: SshConfig | null;
+  envTag?: EnvTag | null;
+  readOnly: boolean;
+  saveSecret: boolean;
+}
+
+export interface ResolvedSecrets {
+  dbPassword?: string | null;
+  sshPassword?: string | null;
+  sshPassphrase?: string | null;
+}
+
+export interface ActiveConnection {
+  connectionId: string;
+  profileId: string;
+  name: string;
+  engine: Engine;
+  readOnly: boolean;
+  envTag?: EnvTag | null;
+  database?: string | null;
+}
+
+export type AppError =
+  | { kind: 'validation' | 'storage' | 'keychainUnavailable' | 'connection' | 'io'; data: string }
+  | { kind: 'secretRequired'; data: { profileId: string; missing: SecretKind[] } }
+  | { kind: 'unknownSshHostKey'; data: { host: string; port: number; keyType: string; fingerprintSha256: string } }
+  | { kind: 'readOnlyBlocked' | 'queryCancelled' }
+  | { kind: 'concurrentModification'; data: { expected: number; actual: number } }
+  | { kind: 'sql'; data: { message: string; line: number | null; column: number | null } };
+
+interface TextCell { value: string; truncated: boolean; byteLen: number }
+
+export type CellValue =
+  | { kind: 'null' }
+  | { kind: 'bool'; value: boolean }
+  | { kind: 'float'; value: number }
+  | { kind: 'int'; value: string }
+  | { kind: 'decimal'; value: string }
+  | { kind: 'temporal'; value: string }
+  | { kind: 'text'; value: TextCell }
+  | { kind: 'json'; value: TextCell }
+  | { kind: 'binary'; value: { byteLen: number; previewHex: string } };
+
+export type ColumnValue = [string, CellValue];
+export type RowKey = ColumnValue[];
+export type ObjectKind = 'table' | 'view' | 'function';
+
+export interface SchemaTree { engine: Engine; schemas: SchemaNode[] }
+export interface SchemaNode { name: string; tables: TableSummary[]; views: TableSummary[]; functions: string[] }
+
+export interface TableSummary {
+  schema?: string | null;
+  name: string;
+  kind: ObjectKind;
+  columns: string[];
+  primaryKey: string[];
+  estimatedRows?: number | null;
+}
+
+export interface ColumnInfo {
+  name: string;
+  dataType: string;
+  nullable: boolean;
+  defaultExpr?: string | null;
+  isPrimaryKey: boolean;
+  isForeignKey: boolean;
+  comment?: string | null;
+}
+
+export interface IndexInfo {
+  name: string;
+  columns: string[];
+  unique: boolean;
+  primary: boolean;
+  indexType?: string | null;
+}
+
+export interface ForeignKeyInfo {
+  name: string;
+  columns: string[];
+  referencedSchema?: string | null;
+  referencedTable: string;
+  referencedColumns: string[];
+  onDelete?: string | null;
+  onUpdate?: string | null;
+}
+
+export interface CheckConstraintInfo { name: string; expression: string }
+
+export interface TableStructure {
+  schema?: string | null;
+  name: string;
+  kind: ObjectKind;
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  foreignKeys: ForeignKeyInfo[];
+  checkConstraints: CheckConstraintInfo[];
+  ddl: string;
+}
+
+export interface ObjectDefinition {
+  kind: ObjectKind;
+  schema?: string | null;
+  name: string;
+  signature?: string | null;
+  definitionSql: string;
+}
+
+export type FilterOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'like' | 'ilike' | 'is_null' | 'is_not_null' | 'in';
+export interface FilterCondition { column: string; op: FilterOperator; value?: string | null }
+export interface SortSpec { column: string; desc: boolean }
+
+export interface TablePageRequest {
+  schema?: string | null;
+  table: string;
+  filters?: FilterCondition[];
+  rawWhere?: string | null;
+  sorts?: SortSpec[];
+  page: number;
+  pageSize: number;
+}
+
+export interface TablePage {
+  rowKeys: RowKey[];
+  columns: ColumnInfo[];
+  rows: CellValue[][];
+  primaryKey: string[];
+  foreignKeys: ForeignKeyInfo[];
+  page: number;
+  pageSize: number;
+  totalRows?: number | null;
+  totalRowsEstimated: boolean;
+  editable: boolean;
+  readOnlyReason?: string | null;
+}
+
+export interface TableCellFetchRequest { schema?: string | null; table: string; column: string; pk: RowKey }
+export interface FkPeekRequest {
+  referencedSchema?: string | null;
+  referencedTable: string;
+  referencedColumns: string[];
+  values: CellValue[];
+}
+
+export interface RowRecord { columns: string[]; values: CellValue[] }
+
+export type StagedOp =
+  | { op: 'delete'; pk: RowKey }
+  | { op: 'update'; pk: RowKey; changes: ColumnValue[] }
+  | { op: 'insert'; values: ColumnValue[] };
+
+export interface CommitSummary { deleted: number; updated: number; inserted: number; elapsedMs: number }
+
+export interface StatementResult {
+  resultId?: string | null;
+  statement: string;
+  columns: string[];
+  rows: CellValue[][];
+  rowsAffected?: number | null;
+  truncated: boolean;
+  rowLimit: number;
+  elapsedMs: number;
+  error?: AppError | null;
+}
+
+export interface ExecutionBatchResult {
+  results: StatementResult[];
+  inTransaction: boolean;
+  totalElapsedMs: number;
+  stoppedOnError: boolean;
+}
+
+export type ExportFormat = 'csv' | 'json' | 'sql_insert';
+export type ExportScope = 'current_page' | 'filtered' | 'full_table';
+export interface TableExportRequest extends TablePageRequest { format: ExportFormat; scope: ExportScope; destPath: string }
+export interface ExportSummary { rowsExported: number; bytesWritten: number; destPath: string; elapsedMs: number }
+export interface ExportProgress { exportId: string; rowsExported: number }
+
+export interface SavedQuery {
+  id: string;
+  title: string;
+  sql: string;
+  connectionId?: string | null;
+  updatedAt: string;
+}
+
+interface BaseTab {
+  id: string;
+  title: string;
+  profileId: string;
+  connectionId?: string;
+  disconnected?: boolean;
+}
+
+export interface TableTab extends BaseTab {
+  type: 'table';
+  table: string;
+  schema?: string | null;
+  objectKind?: 'table' | 'view';
+  filters?: FilterCondition[];
+}
+
+export interface DefinitionTab extends BaseTab {
+  type: 'definition';
+  name: string;
+  schema?: string | null;
+  kind: ObjectKind;
+}
+
+export interface SqlTab extends BaseTab {
+  type: 'sql';
+  sql: string;
+  sessionId?: string;
+  inTransaction?: boolean;
+}
+
+export type WorkspaceTab = TableTab | DefinitionTab | SqlTab;
+export type SplitDirection = 'horizontal' | 'vertical';
+export interface LeafPane { type: 'pane'; id: string; tabIds: string[]; activeTabId: string | null }
+export interface SplitBranch {
+  type: 'split';
+  id: string;
+  direction: SplitDirection;
+  ratio: number;
+  first: SplitNode;
+  second: SplitNode;
+}
+export type SplitNode = LeafPane | SplitBranch;
+
+export interface WorkspaceSnapshot {
+  layout?: SplitNode | null;
+  tabs: WorkspaceTab[];
+  activePaneId?: string | null;
+  activeTabId?: string | null;
+  sidebarOpen: boolean;
+  theme?: ThemePreference | null;
+}
+
+export interface AppCloseRequest {
+  openTransactionSessionIds: string[];
+  runningSqlSessionIds: string[];
+}
+
+export const ipc = {
+  listProfiles: () => invoke<ConnectionProfile[]>('list_profiles'),
+  saveProfile: (profile: ConnectionProfile, secrets?: ResolvedSecrets) =>
+    invoke<ConnectionProfile>('save_profile', { profile, secrets }),
+  deleteProfile: (profileId: string) => invoke<void>('delete_profile', { profileId }),
+  keychainStatus: () => invoke<{ available: boolean }>('keychain_status'),
+  testConnection: (
+    profile: ConnectionProfile, secrets?: ResolvedSecrets, trustPolicy?: HostKeyPolicy, expectedFingerprint?: string,
+  ) => invoke<void>('test_connection', { profile, secrets, trustPolicy, expectedFingerprint }),
+  connectProfile: (
+    profileId: string, runtimeSecrets?: ResolvedSecrets, trustPolicy?: HostKeyPolicy, expectedFingerprint?: string,
+  ) => invoke<ActiveConnection>('connect_profile', { profileId, runtimeSecrets, trustPolicy, expectedFingerprint }),
+  disconnectProfile: (connectionId: string) => invoke<void>('disconnect_profile', { connectionId }),
+
+  introspectSchema: (connectionId: string) => invoke<SchemaTree>('introspect_schema', { connectionId }),
+  getTableStructure: (connectionId: string, schema: string | null | undefined, table: string) =>
+    invoke<TableStructure>('get_table_structure', { connectionId, schema, table }),
+  getObjectDefinition: (connectionId: string, kind: ObjectKind, schema: string | null | undefined, name: string) =>
+    invoke<ObjectDefinition>('get_object_definition', { connectionId, kind, schema, name }),
+
+  fetchTablePage: (connectionId: string, req: TablePageRequest) =>
+    invoke<TablePage>('fetch_table_page', { connectionId, req }),
+  fetchTableCellValue: (connectionId: string, req: TableCellFetchRequest) =>
+    invoke<CellValue>('fetch_table_cell_value', { connectionId, req }),
+  peekForeignKey: (connectionId: string, req: FkPeekRequest) =>
+    invoke<RowRecord | null>('peek_foreign_key', { connectionId, req }),
+  previewStagedChanges: (connectionId: string, schema: string | null | undefined, table: string, ops: StagedOp[]) =>
+    invoke<string[]>('preview_staged_changes', { connectionId, schema, table, ops }),
+  commitStagedChanges: (connectionId: string, schema: string | null | undefined, table: string, ops: StagedOp[]) =>
+    invoke<CommitSummary>('commit_staged_changes', { connectionId, schema, table, ops }),
+
+  executeSqlCursor: (connectionId: string, sessionId: string, execId: string, sql: string,
+    cursorOffset: number, selection?: string, rowLimit = 1_000) =>
+    invoke<ExecutionBatchResult>('execute_sql_cursor', { connectionId, sessionId, execId, sql, cursorOffset, selection, rowLimit }),
+  executeSqlScript: (connectionId: string, sessionId: string, execId: string, sql: string, rowLimit = 1_000) =>
+    invoke<ExecutionBatchResult>('execute_sql_script', { connectionId, sessionId, execId, sql, rowLimit }),
+  cancelSqlExecution: (sessionId: string, execId: string) =>
+    invoke<void>('cancel_sql_execution', { sessionId, execId }),
+  fetchBufferedCell: (sessionId: string, resultId: string, rowIdx: number, colIdx: number) =>
+    invoke<CellValue>('fetch_buffered_cell', { sessionId, resultId, rowIdx, colIdx }),
+  resetSqlSession: (connectionId: string, sessionId: string) =>
+    invoke<void>('reset_sql_session', { connectionId, sessionId }),
+  closeSqlSession: (sessionId: string) => invoke<void>('close_sql_session', { sessionId }),
+  listSavedQueries: () => invoke<SavedQuery[]>('list_saved_queries'),
+  saveQuery: (query: SavedQuery) => invoke<SavedQuery>('save_query', { query }),
+  deleteSavedQuery: (id: string) => invoke<void>('delete_saved_query', { id }),
+
+  exportTable: (connectionId: string, exportId: string, req: TableExportRequest) =>
+    invoke<ExportSummary>('export_table', { connectionId, exportId, req }),
+  exportSqlResult: (sessionId: string, resultId: string, format: ExportFormat, tableName: string, destPath: string) =>
+    invoke<ExportSummary>('export_sql_result', { sessionId, resultId, format, tableName, destPath }),
+  cancelExport: (exportId: string) => invoke<void>('cancel_export', { exportId }),
+  onExportProgress: (onProgress: (progress: ExportProgress) => void) =>
+    listen<ExportProgress>('export-progress', ({ payload }) => onProgress(payload)),
+
+  loadWorkspace: () => invoke<WorkspaceSnapshot>('load_workspace'),
+  saveWorkspace: (snapshot: WorkspaceSnapshot) => invoke<void>('save_workspace', { snapshot }),
+  confirmAppClose: (confirmedSessionIds?: string[], snapshot?: WorkspaceSnapshot) =>
+    invoke<void>('confirm_app_close', { confirmedSessionIds, snapshot }),
+  onAppCloseRequested: (onClose: (request: AppCloseRequest) => void) =>
+    listen<AppCloseRequest>('app-close-requested', ({ payload }) => onClose(payload)),
+  onCloseTabRequested: (onClose: () => void) => listen('close-tab-requested', onClose),
+};
