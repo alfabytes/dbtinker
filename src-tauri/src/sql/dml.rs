@@ -29,14 +29,48 @@ fn ordered_ops(ops: &[StagedOp]) -> Vec<&StagedOp> {
     refs
 }
 
+fn validate_dml_cell(label: &str, col: &str, val: &CellValue) -> Result<(), AppError> {
+    match val {
+        CellValue::Text {
+            truncated: true, ..
+        } => Err(AppError::Validation(format!(
+            "{label} column '{col}' contains a truncated text preview; fetch full cell value before staging"
+        ))),
+        CellValue::Json {
+            truncated: true, ..
+        } => Err(AppError::Validation(format!(
+            "{label} column '{col}' contains a truncated JSON preview; fetch full cell value before staging"
+        ))),
+        CellValue::Binary {
+            byte_len,
+            preview_hex,
+        } => {
+            if byte_len.checked_mul(2) != Some(preview_hex.len()) {
+                return Err(AppError::Validation(format!(
+                    "{label} column '{col}' contains a truncated or mismatched binary payload (expected {byte_len} bytes, got {} hex chars)",
+                    preview_hex.len()
+                )));
+            }
+            if !preview_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(AppError::Validation(format!(
+                    "{label} column '{col}' contains non-hexadecimal binary data"
+                )));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn validate_pk(pk: &[(String, CellValue)]) -> Result<(), AppError> {
     if pk.is_empty() {
         return Err(AppError::Validation(
             "primary key must not be empty for UPDATE or DELETE".into(),
         ));
     }
-    for (col, _) in pk {
+    for (col, val) in pk {
         validate_ident("primary key column", col)?;
+        validate_dml_cell("primary key", col, val)?;
     }
     Ok(())
 }
@@ -104,6 +138,7 @@ pub fn render_staged_preview(
                 let mut set_parts = Vec::with_capacity(changes.len());
                 for (col, val) in changes {
                     validate_ident("column name", col)?;
+                    validate_dml_cell("UPDATE", col, val)?;
                     set_parts.push(format!(
                         "{} = {}",
                         quote_ident(engine, col),
@@ -130,6 +165,7 @@ pub fn render_staged_preview(
                     let mut lits = Vec::with_capacity(values.len());
                     for (col, val) in values {
                         validate_ident("column name", col)?;
+                        validate_dml_cell("INSERT", col, val)?;
                         cols.push(quote_ident(engine, col));
                         lits.push(format_sql_literal(engine, val));
                     }
@@ -182,6 +218,7 @@ pub fn build_staged_statements(
                 let mut set_parts = Vec::with_capacity(changes.len());
                 for (col, val) in changes {
                     validate_ident("column name", col)?;
+                    validate_dml_cell("UPDATE", col, val)?;
                     params.push(val.clone());
                     let ph = placeholder(engine, params.len());
                     set_parts.push(format!("{} = {ph}", quote_ident(engine, col)));
@@ -215,6 +252,7 @@ pub fn build_staged_statements(
                     let mut params = Vec::with_capacity(values.len());
                     for (col, val) in values {
                         validate_ident("column name", col)?;
+                        validate_dml_cell("INSERT", col, val)?;
                         cols.push(quote_ident(engine, col));
                         params.push(val.clone());
                         phs.push(placeholder(engine, params.len()));
@@ -423,5 +461,96 @@ mod tests {
             ),
             Err(AppError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn rejects_truncated_and_invalid_binary_cells_in_pk_changes_and_values() {
+        let trunc_text = CellValue::Text {
+            value: "prefix".into(),
+            truncated: true,
+            byte_len: 20_000,
+        };
+        let trunc_json = CellValue::Json {
+            value: "{\"a\":".into(),
+            truncated: true,
+            byte_len: 20_000,
+        };
+        let trunc_bin = CellValue::binary_from_bytes(&[0xab; 64]);
+        let bad_hex_bin = CellValue::Binary {
+            byte_len: 2,
+            preview_hex: "zzzz".into(),
+        };
+        let odd_hex_bin = CellValue::Binary {
+            byte_len: 2,
+            preview_hex: "abc".into(),
+        };
+
+        for bad_cell in [trunc_text, trunc_json, trunc_bin, bad_hex_bin, odd_hex_bin] {
+            let in_pk_delete = [StagedOp::Delete {
+                pk: vec![("k".into(), bad_cell.clone())],
+            }];
+            assert!(matches!(
+                render_staged_preview(Engine::Postgres, None, "t", &in_pk_delete),
+                Err(AppError::Validation(_))
+            ));
+            assert!(matches!(
+                build_staged_statements(Engine::Postgres, None, "t", &in_pk_delete),
+                Err(AppError::Validation(_))
+            ));
+
+            let in_pk_update = [StagedOp::Update {
+                pk: vec![("k".into(), bad_cell.clone())],
+                changes: vec![("v".into(), CellValue::Int("1".into()))],
+            }];
+            assert!(matches!(
+                render_staged_preview(Engine::Postgres, None, "t", &in_pk_update),
+                Err(AppError::Validation(_))
+            ));
+            assert!(matches!(
+                build_staged_statements(Engine::Postgres, None, "t", &in_pk_update),
+                Err(AppError::Validation(_))
+            ));
+
+            let in_changes = [StagedOp::Update {
+                pk: vec![("id".into(), CellValue::Int("1".into()))],
+                changes: vec![("payload".into(), bad_cell.clone())],
+            }];
+            assert!(matches!(
+                render_staged_preview(Engine::Postgres, None, "t", &in_changes),
+                Err(AppError::Validation(_))
+            ));
+            assert!(matches!(
+                build_staged_statements(Engine::Postgres, None, "t", &in_changes),
+                Err(AppError::Validation(_))
+            ));
+
+            let in_insert = [StagedOp::Insert {
+                values: vec![("payload".into(), bad_cell)],
+            }];
+            assert!(matches!(
+                render_staged_preview(Engine::Postgres, None, "t", &in_insert),
+                Err(AppError::Validation(_))
+            ));
+            assert!(matches!(
+                build_staged_statements(Engine::Postgres, None, "t", &in_insert),
+                Err(AppError::Validation(_))
+            ));
+        }
+
+        // Complete, untruncated <=32-byte binary still succeeds
+        let full_bin = CellValue::binary_from_bytes(&[0xca, 0xfe]);
+        let ok_ops = [StagedOp::Insert {
+            values: vec![("blob".into(), full_bin)],
+        }];
+        assert_eq!(
+            render_staged_preview(Engine::Postgres, None, "t", &ok_ops).unwrap(),
+            vec![r#"INSERT INTO "t" ("blob") VALUES ('\xcafe');"#]
+        );
+        assert_eq!(
+            build_staged_statements(Engine::Postgres, None, "t", &ok_ops)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

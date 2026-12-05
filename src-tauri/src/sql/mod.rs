@@ -160,7 +160,9 @@ pub fn format_sql_literal(engine: Engine, val: &CellValue) -> String {
         | CellValue::Json { value, .. }
         | CellValue::Temporal(value) => quote_string_literal(engine, value),
         CellValue::Binary { preview_hex, .. } => {
-            if preview_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if preview_hex.len().is_multiple_of(2)
+                && preview_hex.bytes().all(|b| b.is_ascii_hexdigit())
+            {
                 match engine {
                     Engine::Postgres => format!("'\\x{preview_hex}'"),
                     Engine::Mysql | Engine::Sqlite => format!("X'{preview_hex}'"),
@@ -191,7 +193,7 @@ fn clean_raw_where(raw: &str) -> Result<Option<String>, AppError> {
         ));
     }
     if cleaned.len() > 5
-        && cleaned[..5].eq_ignore_ascii_case("where")
+        && cleaned.as_bytes()[..5].eq_ignore_ascii_case(b"where")
         && (cleaned.as_bytes()[5].is_ascii_whitespace() || cleaned.as_bytes()[5] == b'(')
     {
         cleaned = cleaned[5..].trim_start();
@@ -685,5 +687,56 @@ mod tests {
         assert_eq!(format_sql_literal(Engine::Postgres, &bin), r"'\xdeadbeef'");
         assert_eq!(format_sql_literal(Engine::Mysql, &bin), "X'deadbeef'");
         assert_eq!(format_sql_literal(Engine::Sqlite, &bin), "X'deadbeef'");
+
+        let odd_bin = CellValue::Binary {
+            byte_len: 2,
+            preview_hex: "abc".into(),
+        };
+        assert_eq!(format_sql_literal(Engine::Postgres, &odd_bin), "'abc'");
+        assert_eq!(format_sql_literal(Engine::Mysql, &odd_bin), "'abc'");
+        assert_eq!(format_sql_literal(Engine::Sqlite, &odd_bin), "'abc'");
+    }
+
+    #[test]
+    fn raw_where_handles_multibyte_utf8_spanning_byte_index_five() {
+        for expr in ["id='é'", "a='🦀'", r#""日本語" = 1"#] {
+            let req = TablePageRequest {
+                schema: None,
+                table: "users".into(),
+                filters: vec![],
+                raw_where: Some(expr.into()),
+                sorts: vec![],
+                page: 1,
+                page_size: 25,
+            };
+            let sel = build_table_select(Engine::Postgres, &req).unwrap();
+            assert_eq!(
+                sel.sql,
+                format!(r#"SELECT * FROM "users" WHERE {expr} LIMIT 25 OFFSET 0"#)
+            );
+            let cnt = build_table_count(Engine::Postgres, &req).unwrap();
+            assert_eq!(
+                cnt.sql,
+                format!(r#"SELECT COUNT(*) FROM "users" WHERE {expr}"#)
+            );
+        }
+
+        let prefixed = build_table_select(
+            Engine::Postgres,
+            &TablePageRequest {
+                schema: None,
+                table: "users".into(),
+                filters: vec![],
+                raw_where: Some("WHERE id='é';".into()),
+                sorts: vec![],
+                page: 1,
+                page_size: 25,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            prefixed.sql,
+            r#"SELECT * FROM "users" WHERE id='é' LIMIT 25 OFFSET 0"#
+        );
     }
 }
