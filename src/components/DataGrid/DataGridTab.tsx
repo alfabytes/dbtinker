@@ -41,10 +41,12 @@ type Peek = { foreignKey: ForeignKeyInfo; row: CellValue[]; pk: RowKey };
 const emptyKey: RowKey = [];
 const rowHeight = 34;
 const columnWidth = 190;
-function reasonLabel(reason?: string | null) {
+export function reasonLabel(reason?: string | null) {
+  if (!reason) return "Read-only";
+  if (/^read-only\b/i.test(reason)) return reason;
   if (reason === "no_primary_key") return "Read-only (no primary key)";
   if (reason === "view") return "Read-only (view)";
-  return reason ? `Read-only (${reason.replaceAll("_", " ")})` : "Read-only";
+  return `Read-only (${reason.replaceAll("_", " ")})`;
 }
 export function DataGridTab({ tab }: { tab: TableTab }) {
   const [view, setView] = useState<"data" | "structure">("data");

@@ -41,6 +41,7 @@ beforeEach(() => {
   vi.mocked(openDialog).mockResolvedValue("/tmp/local.sqlite");
   useConnectionsStore.setState({
     profiles: [],
+    savedQueries: [],
     openConnections: {},
     schemaCache: {},
     activeConnectionId: null,
@@ -521,3 +522,108 @@ it.each(["close", "disconnect", "quit"])(
     });
   },
 );
+
+it("normalizes blank optional fields and cleared secrets when submitting ConnectionModal", async () => {
+  vi.spyOn(ipc, "testConnection").mockResolvedValue();
+  render(<App />);
+  await screen.findByRole("button", { name: "Reconnect" });
+  fireEvent.click(
+    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "New connection" }));
+  const dialog = await screen.findByRole("dialog", { name: "New connection" });
+
+  // Leave database/username blank (or whitespace), enter then clear CA cert and password
+  fireEvent.change(within(dialog).getByLabelText("Database"), {
+    target: { value: "   " },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Username"), {
+    target: { value: "  " },
+  });
+  fireEvent.change(within(dialog).getByLabelText("CA certificate"), {
+    target: { value: "/tmp/ca.pem" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("CA certificate"), {
+    target: { value: "" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Password"), {
+    target: { value: "temp-pass" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Password"), {
+    target: { value: "" },
+  });
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "Test Connection" }),
+  );
+
+  await screen.findByText("Connection successful.");
+  const [submittedProfile, submittedSecrets] = vi.mocked(ipc.testConnection)
+    .mock.calls[0]!;
+  expect(submittedProfile.database).toBeUndefined();
+  expect(submittedProfile.username).toBeUndefined();
+  expect(submittedProfile.caCertPath).toBeUndefined();
+  expect(submittedSecrets).toEqual({});
+  expect("dbPassword" in (submittedSecrets ?? {})).toBe(false);
+});
+
+it("proceeds with tab close, disconnect, and app quit even when closeSqlSession rejects", async () => {
+  vi.spyOn(ipc, "closeSqlSession").mockRejectedValue({
+    kind: "connection",
+    data: "SSH tunnel dropped",
+  });
+  vi.spyOn(ipc, "disconnectProfile").mockResolvedValue();
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
+  );
+
+  // Disconnect still completes despite closeSqlSession failure
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql.disconnected).toBe(true),
+  );
+  expect(ipc.disconnectProfile).toHaveBeenCalledWith("live");
+
+  // App quit still calls confirmAppClose despite closeSqlSession failure
+  act(() =>
+    onAppClose({ openTransactionSessionIds: [], runningSqlSessionIds: [] }),
+  );
+  await waitFor(() => expect(ipc.confirmAppClose).toHaveBeenCalledOnce());
+
+  // Tab close still closes the tab despite closeSqlSession failure
+  act(() => onCloseTab());
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql).toBeUndefined(),
+  );
+});
+
+it("immediately shows a query saved in SqlEditorTab inside SchemaSidebar without refreshing", async () => {
+  vi.spyOn(ipc, "saveQuery").mockImplementation(async (query) => ({
+    ...query,
+    id: "saved-99",
+  }));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
+  );
+
+  const listCallsBefore = vi.mocked(ipc.listSavedQueries).mock.calls.length;
+  fireEvent.click(await screen.findByRole("button", { name: "Save Query" }));
+  const modal = await screen.findByRole("dialog", { name: "Save query" });
+  fireEvent.change(within(modal).getByLabelText("Title"), {
+    target: { value: "Daily signups" },
+  });
+  fireEvent.click(within(modal).getByRole("button", { name: "Save" }));
+
+  const sidebar = screen.getByRole("complementary", {
+    name: "Schema browser",
+  });
+  expect(
+    await within(sidebar).findByRole("button", { name: "Daily signups" }),
+  ).toBeTruthy();
+  expect(vi.mocked(ipc.listSavedQueries).mock.calls.length).toBe(
+    listCallsBefore,
+  );
+});

@@ -15,6 +15,10 @@ use crate::sql::{
 };
 use crate::types::*;
 
+pub(super) fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
 pub(super) fn endpoint(profile: &ConnectionProfile) -> Result<(&str, u16), AppError> {
     let host = profile.host.as_deref().unwrap_or("localhost");
     let port = profile.port.unwrap_or(match profile.engine {
@@ -409,19 +413,51 @@ pub(super) async fn end_execution(active: &Mutex<Option<ActiveExecution>>) {
     active.lock().await.take();
 }
 
-/// Read-only editor sessions accept reads and transaction controls. The server
-/// still enforces transaction access mode; called server code has its own privileges.
-pub(super) fn readonly_statement(engine: Engine, sql: &str) -> Result<&str, AppError> {
+fn next_char_end(sql: &str, idx: usize) -> usize {
+    sql.get(idx..)
+        .and_then(|s| s.chars().next())
+        .map_or(sql.len(), |ch| idx + ch.len_utf8())
+}
+
+fn is_pg_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
+}
+
+fn is_pg_ident_cont(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+}
+
+fn match_postgres_dollar_tag(sql: &str, start: usize) -> Option<&str> {
+    let bytes = sql.as_bytes();
+    if bytes.get(start) != Some(&b'$') {
+        return None;
+    }
+    if start > 0 && is_pg_ident_cont(bytes[start - 1]) {
+        return None;
+    }
+    match bytes.get(start + 1).copied() {
+        Some(b'$') => Some(&sql[start..start + 2]),
+        Some(first) if is_pg_ident_start(first) => {
+            let mut j = start + 2;
+            while j < bytes.len() && is_pg_ident_cont(bytes[j]) {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'$') {
+                Some(&sql[start..=j])
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn has_mysql_executable_comment(sql: &str) -> bool {
+    sql.contains("/*!") || sql.contains("/*M!") || sql.contains("/*m!")
+}
+
+fn strip_leading_comments(engine: Engine, mut command: &str) -> Result<&str, AppError> {
     let blocked = || AppError::ReadOnlyBlocked;
-    if crate::sql::split::split_statements(engine, sql).len() != 1 {
-        return Err(blocked());
-    }
-    if engine == Engine::Mysql
-        && (sql.contains("/*!") || sql.contains("/*M!") || sql.contains("/*m!"))
-    {
-        return Err(blocked());
-    }
-    let mut command = sql;
     loop {
         command = command.trim_start();
         let line_comment = command
@@ -463,18 +499,267 @@ pub(super) fn readonly_statement(engine: Engine, sql: &str) -> Result<&str, AppE
             }
             command = &tail[tail.len() - bytes.len()..];
         } else {
-            break;
+            return Ok(command);
         }
     }
-    let words = command
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        .filter(|word| !word.is_empty());
-    let mut first = words.clone();
-    let leading = first
-        .next()
-        .map(str::to_ascii_uppercase)
+}
+
+fn scan_readonly_words(engine: Engine, sql: &str) -> Result<Vec<&str>, AppError> {
+    let blocked = || AppError::ReadOnlyBlocked;
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut words = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b >= 0x80 {
+            if let Some(ch) = sql[i..].chars().next() {
+                if ch.is_whitespace() {
+                    i += ch.len_utf8();
+                    continue;
+                }
+            }
+        }
+
+        // Standard `--` line comment (MySQL requires trailing ASCII whitespace or EOF)
+        if b == b'-'
+            && bytes.get(i + 1) == Some(&b'-')
+            && (engine == Engine::Postgres
+                || bytes.get(i + 2).is_none_or(u8::is_ascii_whitespace))
+        {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            if i < len {
+                i += 1;
+            }
+            continue;
+        }
+
+        // MySQL `#` line comment
+        if engine == Engine::Mysql && b == b'#' {
+            i += 1;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            if i < len {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Block comment `/* ... */` (nested on Postgres)
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            if engine == Engine::Mysql
+                && (sql[i..].starts_with("/*!")
+                    || sql[i..].starts_with("/*M!")
+                    || sql[i..].starts_with("/*m!"))
+            {
+                return Err(blocked());
+            }
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                if engine == Engine::Postgres && bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*')
+                {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i = next_char_end(sql, i);
+                }
+            }
+            if depth != 0 {
+                return Err(blocked());
+            }
+            continue;
+        }
+
+        // PostgreSQL `E'...'` / `e'...'` escape string literal
+        if engine == Engine::Postgres
+            && matches!(b, b'E' | b'e')
+            && bytes.get(i + 1) == Some(&b'\'')
+            && (i == 0 || !is_pg_ident_cont(bytes[i - 1]))
+        {
+            i += 2;
+            let mut closed = false;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    if i + 1 >= len {
+                        return Err(blocked());
+                    }
+                    i = next_char_end(sql, i + 1);
+                } else if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i = next_char_end(sql, i);
+                }
+            }
+            if !closed {
+                return Err(blocked());
+            }
+            continue;
+        }
+
+        // Single-quoted string literal `'...'`
+        if b == b'\'' {
+            let backslash_escapes = engine == Engine::Mysql;
+            i += 1;
+            let mut closed = false;
+            while i < len {
+                if backslash_escapes && bytes[i] == b'\\' {
+                    if i + 1 >= len {
+                        return Err(blocked());
+                    }
+                    i = next_char_end(sql, i + 1);
+                } else if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i = next_char_end(sql, i);
+                }
+            }
+            if !closed {
+                return Err(blocked());
+            }
+            continue;
+        }
+
+        // Double-quoted identifier (Postgres / MySQL ANSI_QUOTES) or MySQL string literal
+        if b == b'"' {
+            let backslash_escapes = engine == Engine::Mysql;
+            let content_start = i + 1;
+            i += 1;
+            let mut closed = false;
+            let mut content_end = content_start;
+            while i < len {
+                if backslash_escapes && bytes[i] == b'\\' {
+                    if i + 1 >= len {
+                        return Err(blocked());
+                    }
+                    i = next_char_end(sql, i + 1);
+                } else if bytes[i] == b'"' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        i += 2;
+                    } else {
+                        content_end = i;
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i = next_char_end(sql, i);
+                }
+            }
+            if !closed {
+                return Err(blocked());
+            }
+            // Prevent bypassing PostgreSQL `set_config(...)` via `"set_config"(...)`.
+            if engine == Engine::Postgres
+                && sql[content_start..content_end].eq_ignore_ascii_case("set_config")
+            {
+                return Err(blocked());
+            }
+            continue;
+        }
+
+        // Backtick-quoted identifier (MySQL)
+        if b == b'`' && engine == Engine::Mysql {
+            i += 1;
+            let mut closed = false;
+            while i < len {
+                if bytes[i] == b'`' {
+                    if bytes.get(i + 1) == Some(&b'`') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i = next_char_end(sql, i);
+                }
+            }
+            if !closed {
+                return Err(blocked());
+            }
+            continue;
+        }
+
+        // PostgreSQL dollar-quoted string literal `$tag$...$tag$`
+        if engine == Engine::Postgres && b == b'$' {
+            if let Some(tag) = match_postgres_dollar_tag(sql, i) {
+                i += tag.len();
+                let Some(close_rel) = sql[i..].find(tag) else {
+                    return Err(blocked());
+                };
+                i += close_rel + tag.len();
+                continue;
+            }
+        }
+
+        // Unquoted ASCII keyword or identifier
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            words.push(&sql[start..i]);
+            continue;
+        }
+
+        i = next_char_end(sql, i);
+    }
+
+    Ok(words)
+}
+
+pub(super) fn readonly_leading_keyword(engine: Engine, sql: &str) -> Option<String> {
+    if engine == Engine::Mysql && has_mysql_executable_comment(sql) {
+        return None;
+    }
+    let words = scan_readonly_words(engine, sql).ok()?;
+    words.first().map(|word| word.to_ascii_uppercase())
+}
+
+/// Read-only editor sessions accept reads and transaction controls. The server
+/// still enforces transaction access mode; called server code has its own privileges.
+pub(super) fn readonly_statement(engine: Engine, sql: &str) -> Result<&str, AppError> {
+    let blocked = || AppError::ReadOnlyBlocked;
+    if crate::sql::split::split_statements(engine, sql).len() != 1 {
+        return Err(blocked());
+    }
+    if engine == Engine::Mysql && has_mysql_executable_comment(sql) {
+        return Err(blocked());
+    }
+    let command = strip_leading_comments(engine, sql)?;
+    let words = scan_readonly_words(engine, command)?;
+    let leading = words
+        .first()
+        .map(|word| word.to_ascii_uppercase())
         .ok_or_else(blocked)?;
-    let has_word = |target: &str| words.clone().any(|word| word.eq_ignore_ascii_case(target));
+    let has_word = |target: &str| words.iter().any(|word| word.eq_ignore_ascii_case(target));
     match leading.as_str() {
         "SELECT" | "VALUES" | "TABLE" if !has_word("INTO") && !has_word("SET_CONFIG") => Ok(sql),
         "WITH"
@@ -563,5 +848,95 @@ pub(super) async fn finish_export(writer: ExportWriter) -> Result<ExportSummary,
 pub(super) async fn wait_for_cancel(cancel: &AtomicBool) {
     while !cancel.load(Ordering::Acquire) {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_empty_trims_and_filters_blank_values() {
+        assert_eq!(non_empty(None), None);
+        assert_eq!(non_empty(Some("")), None);
+        assert_eq!(non_empty(Some("   \t\n ")), None);
+        assert_eq!(non_empty(Some("  app_db  ")), Some("app_db"));
+    }
+
+    #[test]
+    fn readonly_statement_allows_keywords_inside_strings_identifiers_and_comments() {
+        let pg_allowed = [
+            "WITH logs AS (SELECT * FROM audit WHERE action = 'delete') SELECT * FROM logs",
+            "WITH logs AS (SELECT * FROM audit WHERE action = 'insert' AND note = 'don''t update') SELECT * FROM logs",
+            "WITH logs AS (SELECT * FROM audit WHERE note = E'it\\'s a delete') SELECT * FROM logs",
+            "WITH logs AS (SELECT $tag$delete update insert into$tag$) SELECT * FROM logs",
+            "SELECT 'into', 'set_config'",
+            "SELECT \"into\", \"delete\" FROM \"update\"",
+            "WITH logs AS (SELECT * FROM audit /* delete update */ -- insert\n) SELECT * FROM logs",
+        ];
+        for sql in pg_allowed {
+            assert_eq!(
+                readonly_statement(Engine::Postgres, sql),
+                Ok(sql),
+                "expected Postgres read-only query to be allowed: {sql}"
+            );
+        }
+
+        let mysql_allowed = [
+            "WITH logs AS (SELECT * FROM audit WHERE action = 'delete') SELECT * FROM logs",
+            "WITH logs AS (SELECT * FROM audit WHERE note = 'don\\'t update' AND kind = 'insert') SELECT * FROM logs",
+            "SELECT 'into'",
+            "SELECT `into`, `delete` FROM `update`",
+            "WITH logs AS (SELECT * FROM audit # delete\n /* insert */ -- update\n) SELECT * FROM logs",
+            "SHOW TABLES",
+            "SHOW DATABASES",
+            "SAVEPOINT sp1",
+        ];
+        for sql in mysql_allowed {
+            assert_eq!(
+                readonly_statement(Engine::Mysql, sql),
+                Ok(sql),
+                "expected MySQL read-only query to be allowed: {sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn readonly_statement_still_blocks_real_mutations_and_bypasses() {
+        let pg_blocked = [
+            "WITH d AS (DELETE FROM audit RETURNING *) SELECT * FROM d",
+            "WITH u AS (UPDATE audit SET x = 1 RETURNING *) SELECT * FROM u",
+            "WITH i AS (INSERT INTO audit VALUES (1) RETURNING *) SELECT * FROM i",
+            "SELECT * INTO temp_t FROM audit",
+            "SELECT set_config('default_transaction_read_only', 'off', false)",
+            "SELECT \"set_config\"('default_transaction_read_only', 'off', false)",
+            "DELETE FROM audit",
+            "SELECT 1; DELETE FROM audit",
+            "SELECT 'unterminated",
+        ];
+        for sql in pg_blocked {
+            assert_eq!(
+                readonly_statement(Engine::Postgres, sql),
+                Err(AppError::ReadOnlyBlocked),
+                "expected Postgres query to be blocked: {sql}"
+            );
+        }
+
+        let mysql_blocked = [
+            "SELECT 'ok' INTO OUTFILE '/tmp/x'",
+            "INSERT INTO audit VALUES (1)",
+            "UPDATE audit SET x = 1",
+            "DELETE FROM audit",
+            "SHOW /*!50000 FULL */ TABLES",
+            "SELECT 1; DROP TABLE audit",
+            "SELECT 'unterminated",
+        ];
+        for sql in mysql_blocked {
+            assert_eq!(
+                readonly_statement(Engine::Mysql, sql),
+                Err(AppError::ReadOnlyBlocked),
+                "expected MySQL query to be blocked: {sql}"
+            );
+        }
     }
 }

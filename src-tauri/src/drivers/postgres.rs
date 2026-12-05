@@ -73,36 +73,43 @@ pub struct PostgresDriver {
     tunnel: Mutex<Option<SshTunnel>>,
 }
 
+fn build_config(
+    profile: &ConnectionProfile,
+    db_password: Option<&str>,
+    tunnel_port: Option<u16>,
+) -> Result<Config, AppError> {
+    let (host, port) = endpoint(profile)?;
+    let mut config = Config::new();
+    config.host(host).port(tunnel_port.unwrap_or(port));
+    if tunnel_port.is_some() {
+        config.hostaddr(std::net::Ipv4Addr::LOCALHOST.into());
+    }
+    if let Some(user) = non_empty(profile.username.as_deref()) {
+        config.user(user);
+    }
+    if let Some(database) = non_empty(profile.database.as_deref()) {
+        config.dbname(database);
+    }
+    if let Some(password) = db_password {
+        config.password(password);
+    }
+    config
+        .connect_timeout(CONNECT_TIMEOUT)
+        .ssl_mode(match profile.ssl_mode {
+            SslMode::Disable => tokio_postgres::config::SslMode::Disable,
+            SslMode::Prefer => tokio_postgres::config::SslMode::Prefer,
+            _ => tokio_postgres::config::SslMode::Require,
+        });
+    Ok(config)
+}
+
 impl PostgresDriver {
     pub async fn connect(
         profile: &ConnectionProfile,
         db_password: Option<&str>,
         tunnel: Option<SshTunnel>,
     ) -> Result<Self, AppError> {
-        let (host, port) = endpoint(profile)?;
-        let mut config = Config::new();
-        config
-            .host(host)
-            .port(tunnel.as_ref().map_or(port, SshTunnel::local_port));
-        if tunnel.is_some() {
-            config.hostaddr(std::net::Ipv4Addr::LOCALHOST.into());
-        }
-        if let Some(user) = &profile.username {
-            config.user(user);
-        }
-        if let Some(database) = &profile.database {
-            config.dbname(database);
-        }
-        if let Some(password) = db_password {
-            config.password(password);
-        }
-        config
-            .connect_timeout(CONNECT_TIMEOUT)
-            .ssl_mode(match profile.ssl_mode {
-                SslMode::Disable => tokio_postgres::config::SslMode::Disable,
-                SslMode::Prefer => tokio_postgres::config::SslMode::Prefer,
-                _ => tokio_postgres::config::SslMode::Require,
-            });
+        let config = build_config(profile, db_password, tunnel.as_ref().map(SshTunnel::local_port))?;
         let settings = Settings {
             config,
             tls: tls::connector(profile)?,
@@ -693,11 +700,10 @@ impl DatabaseDriver for PostgresDriver {
         let (delete_count, update_count) = staged_key_counts(ops);
         let statements = build_staged_statements(ENGINE, Some(&schema), name, ops)?;
         let transaction = client.transaction().await.map_err(map_error)?;
-        // Keep the identity definition stable until all the keyed writes finish.
+        // Acquire ACCESS SHARE so concurrent DDL cannot alter table identity
+        // while only requiring SELECT privilege (unblocking SELECT+INSERT roles).
         transaction
-            .batch_execute(&format!(
-                "LOCK TABLE ONLY {table} IN SHARE UPDATE EXCLUSIVE MODE"
-            ))
+            .batch_execute(&format!("LOCK TABLE ONLY {table} IN ACCESS SHARE MODE"))
             .await
             .map_err(map_error)?;
         let (_, inheritance_parent) = relation_kind(&transaction, &schema, name).await?;
@@ -1096,5 +1102,42 @@ impl SqlSession for PostgresSession {
         self.buffer.clear();
         self.in_transaction.store(false, Ordering::Release);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_config_ignores_blank_username_and_database() {
+        let profile = ConnectionProfile {
+            id: "pg".into(),
+            name: "PG".into(),
+            engine: Engine::Postgres,
+            host: Some("localhost".into()),
+            port: Some(5432),
+            database: Some("   ".into()),
+            username: Some(String::new()),
+            file_path: None,
+            ssl_mode: SslMode::Prefer,
+            ca_cert_path: Some("  ".into()),
+            ssh: None,
+            env_tag: None,
+            read_only: false,
+            save_secret: false,
+        };
+        let config = build_config(&profile, None, None).unwrap();
+        assert_eq!(config.get_user(), None);
+        assert_eq!(config.get_dbname(), None);
+
+        let populated = ConnectionProfile {
+            database: Some("  analytics ".into()),
+            username: Some(" alice ".into()),
+            ..profile
+        };
+        let populated_config = build_config(&populated, None, None).unwrap();
+        assert_eq!(populated_config.get_user(), Some("alice"));
+        assert_eq!(populated_config.get_dbname(), Some("analytics"));
     }
 }

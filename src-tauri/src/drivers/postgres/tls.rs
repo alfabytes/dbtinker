@@ -68,13 +68,18 @@ pub(super) fn connector(profile: &ConnectionProfile) -> Result<MakeRustlsConnect
 
     let builder = rustls::ClientConfig::builder();
     let algorithms = builder.crypto_provider().signature_verification_algorithms;
+    let ca_cert_path = profile
+        .ca_cert_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty());
     let mut roots = None;
     if matches!(profile.ssl_mode, SslMode::VerifyCa | SslMode::VerifyFull)
         || (matches!(profile.ssl_mode, SslMode::Prefer | SslMode::Require)
-            && profile.ca_cert_path.is_some())
+            && ca_cert_path.is_some())
     {
         let mut store = RootCertStore::empty();
-        if let Some(path) = &profile.ca_cert_path {
+        if let Some(path) = ca_cert_path {
             let file = File::open(path)
                 .map_err(|err| AppError::Connection(format!("PostgreSQL TLS CA file: {err}")))?;
             for cert in CertificateDer::pem_reader_iter(BufReader::new(file)) {
@@ -106,4 +111,38 @@ pub(super) fn connector(profile: &ConnectionProfile) -> Result<MakeRustlsConnect
             .with_no_client_auth()
     };
     Ok(MakeRustlsConnect::new(config))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Engine;
+
+    #[test]
+    fn connector_ignores_empty_or_whitespace_ca_cert_path() {
+        for ca_cert_path in [Some(String::new()), Some("   ".into())] {
+            for ssl_mode in [SslMode::Prefer, SslMode::Require] {
+                let profile = ConnectionProfile {
+                    id: "pg".into(),
+                    name: "PG".into(),
+                    engine: Engine::Postgres,
+                    host: Some("localhost".into()),
+                    port: Some(5432),
+                    database: None,
+                    username: None,
+                    file_path: None,
+                    ssl_mode,
+                    ca_cert_path: ca_cert_path.clone(),
+                    ssh: None,
+                    env_tag: None,
+                    read_only: false,
+                    save_secret: false,
+                };
+                assert!(
+                    connector(&profile).is_ok(),
+                    "expected connector to ignore blank ca_cert_path for {ssl_mode:?}"
+                );
+            }
+        }
+    }
 }

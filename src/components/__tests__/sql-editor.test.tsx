@@ -137,6 +137,7 @@ beforeEach(() => {
     .restoreWorkspace({ tabs: [], sidebarOpen: true });
   useConnectionsStore.setState({
     profiles: [profile],
+    savedQueries: [],
     openConnections: {
       live: {
         connectionId: "live",
@@ -674,6 +675,7 @@ it("highlights SQL error lines, debounces scratchpad persistence, saves queries,
 it("closes the prior session, cancels in-flight SQL, and clears inTransaction when switching connectionId in place", async () => {
   useConnectionsStore.setState({
     profiles: [profile],
+    savedQueries: [],
     openConnections: {
       live: {
         connectionId: "live",
@@ -1110,5 +1112,105 @@ it("preserves global saved query scope on re-save and reuses savedQueryId after 
       }),
     ),
   );
+});
+
+it("ignores a late handleResetSession resolution after a newer query runs", async () => {
+  let resolveReset!: () => void;
+  vi.spyOn(ipc, "resetSqlSession").mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveReset = resolve;
+      }),
+  );
+  vi.spyOn(ipc, "executeSqlScript").mockResolvedValue({
+    results: [
+      {
+        statement: "BEGIN; SELECT 42 AS answer;",
+        resultId: "r-new",
+        columns: ["answer"],
+        rows: [[{ kind: "int", value: "42" }]],
+        truncated: false,
+        rowLimit: 1000,
+        elapsedMs: 4,
+      },
+    ],
+    totalElapsedMs: 4,
+    stoppedOnError: false,
+    inTransaction: true,
+  });
+
+  const raceTab: SqlTab = {
+    id: "sql-reset-race",
+    title: "Race test",
+    type: "sql",
+    profileId: "local",
+    connectionId: "live",
+    disconnected: false,
+    sql: "BEGIN; SELECT 42 AS answer;",
+  };
+  useWorkspaceStore.getState().openTab(raceTab);
+  render(<SqlEditorTab tab={raceTab} />);
+
+  // Start Reset Session (remains pending)
+  fireEvent.click(screen.getByRole("button", { name: "Reset Session" }));
+  expect(ipc.resetSqlSession).toHaveBeenCalledWith("live", "sql-reset-race");
+
+  // Run a newer query before resetSqlSession resolves
+  fireEvent.click(screen.getByRole("button", { name: /^Run Script/i }));
+  expect(
+    await screen.findByRole("gridcell", { name: "answer: 42" }),
+  ).toBeTruthy();
+  expect(screen.getByText(/In transaction/i)).toBeTruthy();
+
+  // Late reset resolution must NOT wipe the newer query's results or transaction state
+  await act(async () => {
+    resolveReset();
+    await Promise.resolve();
+  });
+
+  expect(screen.getByRole("gridcell", { name: "answer: 42" })).toBeTruthy();
+  expect(screen.getByText(/In transaction/i)).toBeTruthy();
+  expect(screen.queryByText("Session reset.")).toBeNull();
+  expect(
+    (useWorkspaceStore.getState().tabs[raceTab.id] as SqlTab).inTransaction,
+  ).toBe(true);
+});
+
+it("skips redundant workspace updateTab writes when transaction state is unchanged on read-only queries", async () => {
+  vi.spyOn(ipc, "executeSqlScript").mockResolvedValue({
+    results: [
+      {
+        statement: "SELECT 1 AS n",
+        resultId: "r-ro",
+        columns: ["n"],
+        rows: [[{ kind: "int", value: "1" }]],
+        truncated: false,
+        rowLimit: 1000,
+        elapsedMs: 2,
+      },
+    ],
+    totalElapsedMs: 2,
+    stoppedOnError: false,
+    inTransaction: false,
+  });
+
+  const roTab: SqlTab = {
+    id: "sql-ro-sync",
+    title: "RO query",
+    type: "sql",
+    profileId: "local",
+    connectionId: "live",
+    sessionId: "sql-ro-sync",
+    inTransaction: false,
+    disconnected: false,
+    sql: "SELECT 1 AS n",
+  };
+  useWorkspaceStore.getState().openTab(roTab);
+  const updateTabSpy = vi.spyOn(useWorkspaceStore.getState(), "updateTab");
+
+  render(<SqlEditorTab tab={roTab} />);
+  fireEvent.click(screen.getByRole("button", { name: /^Run Script/i }));
+  expect(await screen.findByRole("gridcell", { name: "n: 1" })).toBeTruthy();
+  expect(updateTabSpy).not.toHaveBeenCalled();
 });
 

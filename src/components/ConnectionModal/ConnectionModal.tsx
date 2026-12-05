@@ -23,6 +23,11 @@ export interface ConnectionModalProps {
   ) => void;
   onCancel: () => void;
 }
+function normalizeOptional(value?: string | null): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 export function ConnectionModal({
   profile: initial,
   keychainAvailable,
@@ -39,8 +44,8 @@ export function ConnectionModal({
         engine: "postgres",
         host: "localhost",
         port: 5432,
-        database: "",
-        username: "",
+        database: undefined,
+        username: undefined,
         sslMode: "prefer",
         readOnly: false,
         saveSecret: true,
@@ -51,6 +56,13 @@ export function ConnectionModal({
   const [pickerError, setPickerError] = useState("");
   const patch = (values: Partial<ConnectionProfile>) =>
     setProfile((current) => ({ ...current, ...values }));
+  const setSecretField = (key: keyof ResolvedSecrets, value: string) =>
+    setSecrets((current) => {
+      const next = { ...current };
+      if (value) next[key] = value;
+      else delete next[key];
+      return next;
+    });
   const ssh = (values: Partial<SshConfig>) =>
     patch({
       ssh: {
@@ -74,20 +86,44 @@ export function ConnectionModal({
     }
   }
   function submit(intent: ConnectionIntent) {
+    const database = normalizeOptional(profile.database);
+    const username = normalizeOptional(profile.username);
+    const caCertPath = normalizeOptional(profile.caCertPath);
+    const host = normalizeOptional(profile.host);
+    const filePath = normalizeOptional(profile.filePath);
+    const normalizedSsh = profile.ssh
+      ? {
+          ...profile.ssh,
+          host: profile.ssh.host.trim(),
+          username: profile.ssh.username.trim(),
+          privateKeyPath: normalizeOptional(profile.ssh.privateKeyPath),
+        }
+      : profile.ssh;
+    const cleanedSecrets: ResolvedSecrets = {};
+    if (secrets.dbPassword) cleanedSecrets.dbPassword = secrets.dbPassword;
+    if (secrets.sshPassword) cleanedSecrets.sshPassword = secrets.sshPassword;
+    if (secrets.sshPassphrase)
+      cleanedSecrets.sshPassphrase = secrets.sshPassphrase;
     onSubmit(
       {
         ...profile,
+        host,
+        database,
+        username,
+        filePath,
+        caCertPath,
+        ssh: normalizedSsh,
         name:
           profile.name.trim() ||
-          profile.database ||
-          (profile.engine === "sqlite" ? "SQLite" : profile.host) ||
+          database ||
+          (profile.engine === "sqlite" ? "SQLite" : host) ||
           "Connection",
         saveSecret:
           keychainAvailable === true &&
           profile.engine !== "sqlite" &&
           profile.saveSecret,
       },
-      secrets,
+      cleanedSecrets,
       intent,
     );
   }
@@ -120,9 +156,7 @@ export function ConnectionModal({
                     patch(rest);
                     setSecrets((current) => ({
                       ...current,
-                      ...(password !== undefined
-                        ? { dbPassword: password }
-                        : {}),
+                      ...(password ? { dbPassword: password } : {}),
                     }));
                     setUri("");
                   }
@@ -221,7 +255,7 @@ export function ConnectionModal({
                     autoComplete="off"
                     value={secrets.dbPassword ?? ""}
                     onChange={(event) =>
-                      setSecrets({ ...secrets, dbPassword: event.target.value })
+                      setSecretField("dbPassword", event.target.value)
                     }
                   />
                 </label>
@@ -359,10 +393,10 @@ export function ConnectionModal({
                             autoComplete="off"
                             value={secrets.sshPassphrase ?? ""}
                             onChange={(event) =>
-                              setSecrets({
-                                ...secrets,
-                                sshPassphrase: event.target.value,
-                              })
+                              setSecretField(
+                                "sshPassphrase",
+                                event.target.value,
+                              )
                             }
                           />
                         </label>
@@ -375,10 +409,7 @@ export function ConnectionModal({
                           autoComplete="off"
                           value={secrets.sshPassword ?? ""}
                           onChange={(event) =>
-                            setSecrets({
-                              ...secrets,
-                              sshPassword: event.target.value,
-                            })
+                            setSecretField("sshPassword", event.target.value)
                           }
                         />
                       </label>

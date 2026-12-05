@@ -1,4 +1,6 @@
-use super::connections::{prompt_for_db_password, resolve_secrets};
+use super::connections::{
+    normalize_profile, prompt_for_db_password, resolve_secrets, update_keychain,
+};
 use super::query::cursor_statements;
 use crate::error::AppError;
 use crate::keychain::{MemorySecretStore, SecretStore, UnavailableSecretStore};
@@ -136,4 +138,71 @@ async fn quitting_requires_acknowledgement_of_backend_transactions_and_running_s
     assert!(state.begin_sql_work("late-query").is_err());
     state.registry.disconnect_all().await.unwrap();
     assert!(state.registry.open_transaction_sessions().is_empty());
+}
+
+#[test]
+fn normalize_profile_trims_and_clears_blank_optional_fields() {
+    let mut profile: ConnectionProfile = serde_json::from_value(serde_json::json!({
+        "id": "pg-1",
+        "name": "  Local PG  ",
+        "engine": "postgres",
+        "host": "localhost",
+        "database": "   ",
+        "username": "",
+        "caCertPath": " \t ",
+        "ssh": {
+            "host": " bastion.internal ",
+            "port": 22,
+            "username": " ops ",
+            "authMethod": "private_key",
+            "privateKeyPath": "   "
+        }
+    }))
+    .unwrap();
+
+    normalize_profile(&mut profile);
+
+    assert_eq!(profile.name, "Local PG");
+    assert_eq!(profile.database, None);
+    assert_eq!(profile.username, None);
+    assert_eq!(profile.ca_cert_path, None);
+    let ssh = profile.ssh.expect("ssh config retained");
+    assert_eq!(ssh.host, "bastion.internal");
+    assert_eq!(ssh.username, "ops");
+    assert_eq!(ssh.private_key_path, None);
+}
+
+#[test]
+fn empty_secrets_do_not_overwrite_keychain_and_blank_keychain_entry_resolves_to_none() {
+    let profile = profile();
+    let keychain = MemorySecretStore::new();
+    keychain
+        .set(&profile.id, SecretKind::DbPassword, "existing-secret")
+        .unwrap();
+
+    // Passing Some("") on save must not clobber the stored keychain password.
+    update_keychain(
+        &keychain,
+        &profile,
+        ResolvedSecrets {
+            db_password: Some(String::new()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        keychain.get(&profile.id, SecretKind::DbPassword).unwrap(),
+        Some("existing-secret".into())
+    );
+
+    // If a stale empty string exists in keychain, secret resolution treats it as missing.
+    keychain
+        .set(&profile.id, SecretKind::DbPassword, "")
+        .unwrap();
+    assert_eq!(
+        resolve_secrets(&keychain, &profile, ResolvedSecrets::default())
+            .unwrap()
+            .db_password,
+        None
+    );
 }

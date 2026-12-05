@@ -280,7 +280,7 @@ impl<W: Write> SqlInsertExporter<W> {
 }
 
 enum AnyExporter<W: Write> {
-    Csv(CsvExporter<W>),
+    Csv(Box<CsvExporter<W>>),
     Json(JsonExporter<W>),
     SqlInsert(SqlInsertExporter<W>),
 }
@@ -296,7 +296,7 @@ impl<W: Write> AnyExporter<W> {
 
     fn finish(self) -> Result<W, AppError> {
         match self {
-            Self::Csv(e) => e.finish(),
+            Self::Csv(e) => (*e).finish(),
             Self::Json(e) => e.finish(),
             Self::SqlInsert(e) => e.finish(),
         }
@@ -418,7 +418,7 @@ where
 
     let counting = CountingWriter::new(writer);
     let mut exporter = match format {
-        ExportFormat::Csv => AnyExporter::Csv(CsvExporter::new(columns, counting)?),
+        ExportFormat::Csv => AnyExporter::Csv(Box::new(CsvExporter::new(columns, counting)?)),
         ExportFormat::Json => AnyExporter::Json(JsonExporter::new(columns.to_vec(), counting)?),
         ExportFormat::SqlInsert => AnyExporter::SqlInsert(SqlInsertExporter::new(
             engine, schema, table_name, columns, counting,

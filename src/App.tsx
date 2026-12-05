@@ -6,7 +6,6 @@ import {
   type ConnectionProfile,
   type HostKeyPolicy,
   type ResolvedSecrets,
-  type SavedQuery,
   type SecretKind,
 } from "./lib/ipc";
 import { resolveTheme, watchTheme } from "./lib/themes";
@@ -72,7 +71,6 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const workspace = useWorkspaceStore();
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState("");
-  const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([]);
   const [managerOpen, setManagerOpen] = useState(false);
   const [editor, setEditor] = useState<{ profile?: ConnectionProfile }>();
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -97,12 +95,11 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         useConnectionsStore.getState().loadProfiles(),
         useConnectionsStore.getState().checkKeychain(),
         ipc.loadWorkspace(),
-        ipc.listSavedQueries(),
+        useConnectionsStore.getState().loadSavedQueries(),
       ]);
       if (cancelled) return;
       if (results[2].status === "fulfilled")
         useWorkspaceStore.getState().restoreWorkspace(results[2].value);
-      if (results[3].status === "fulfilled") setSavedQueries(results[3].value);
       const failure = results.find((result) => result.status === "rejected");
       if (failure?.status === "rejected") report(failure.reason);
       setReady(true);
@@ -315,8 +312,13 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           )
         )
           return;
-        if (tab.type === "sql")
-          await ipc.closeSqlSession(tab.sessionId ?? tab.id);
+        if (tab.type === "sql") {
+          try {
+            await ipc.closeSqlSession(tab.sessionId ?? tab.id);
+          } catch (error) {
+            report(error);
+          }
+        }
         useStagedEditsStore.getState().clearTab(tabId);
         useWorkspaceStore.getState().closeTab(paneId, tabId);
         await useWorkspaceStore.getState().flushWorkspace();
@@ -360,10 +362,16 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           )
         )
           return;
-        for (const tab of Object.values(useWorkspaceStore.getState().tabs)) {
-          if (tab.type === "sql")
-            await ipc.closeSqlSession(tab.sessionId ?? tab.id);
-        }
+        const closeResults = await Promise.allSettled(
+          Object.values(useWorkspaceStore.getState().tabs)
+            .filter((tab) => tab.type === "sql")
+            .map((tab) => ipc.closeSqlSession(tab.sessionId ?? tab.id)),
+        );
+        const firstCloseError = closeResults.find(
+          (result): result is PromiseRejectedResult =>
+            result.status === "rejected",
+        );
+        if (firstCloseError) report(firstCloseError.reason);
         await useWorkspaceStore.getState().flushWorkspace();
         await ipc.confirmAppClose(
           ids,
@@ -458,10 +466,16 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         )
       )
         return false;
-      for (const tab of tabs) {
-        if (tab.type === "sql")
-          await ipc.closeSqlSession(tab.sessionId ?? tab.id);
-      }
+      const closeResults = await Promise.allSettled(
+        tabs
+          .filter((tab) => tab.type === "sql")
+          .map((tab) => ipc.closeSqlSession(tab.sessionId ?? tab.id)),
+      );
+      const firstCloseError = closeResults.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === "rejected",
+      );
+      if (firstCloseError) report(firstCloseError.reason);
       try {
         await useConnectionsStore.getState().disconnect(connectionId);
       } finally {
@@ -527,14 +541,14 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   async function refresh() {
     try {
       if (active) await connections.refreshSchema(active.connectionId);
-      setSavedQueries(await ipc.listSavedQueries());
+      await useConnectionsStore.getState().loadSavedQueries();
     } catch (error) {
       report(error);
     }
   }
   useEffect(() => {
     if (paletteOpen)
-      void ipc.listSavedQueries().then(setSavedQueries).catch(report);
+      void useConnectionsStore.getState().loadSavedQueries().catch(report);
   }, [paletteOpen, report]);
   const commands: PaletteItem[] = [
     { id: "new-query", label: "New Query Tab", onSelect: () => newQuery() },
@@ -565,7 +579,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       detail: profile.engine,
       onSelect: () => reconnect(profile.id),
     })),
-    ...savedQueries.map((query) => ({
+    ...connections.savedQueries.map((query) => ({
       id: `query:${query.id}`,
       label: query.title,
       detail: "Saved query",
@@ -640,7 +654,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                   ? connections.schemaCache[active.connectionId]
                   : undefined
               }
-              savedQueries={savedQueries}
+              savedQueries={connections.savedQueries}
               onRefresh={() => void refresh()}
               onNewConnection={() => setManagerOpen(true)}
             />

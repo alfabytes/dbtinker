@@ -42,40 +42,55 @@ pub struct MysqlDriver {
     tunnel: Mutex<Option<SshTunnel>>,
 }
 
+const MYSQL_ER_UNSUPPORTED_PS: u16 = 1295;
+
+fn build_opts_builder(
+    profile: &ConnectionProfile,
+    db_password: Option<&str>,
+    tunnel_port: Option<u16>,
+) -> Result<OptsBuilder, AppError> {
+    let (host, port) = endpoint(profile)?;
+    let mut builder = OptsBuilder::default()
+        .ip_or_hostname(host)
+        .tcp_port(tunnel_port.unwrap_or(port))
+        .prefer_socket(false)
+        .client_found_rows(true)
+        .db_name(non_empty(profile.database.as_deref()).map(str::to_owned))
+        .user(non_empty(profile.username.as_deref()).map(str::to_owned))
+        .pass(db_password);
+    if tunnel_port.is_some() {
+        builder = builder.resolved_ips(Some(vec![std::net::Ipv4Addr::LOCALHOST.into()]));
+    }
+    if profile.read_only {
+        builder = builder.setup(vec!["SET SESSION TRANSACTION READ ONLY"]);
+    }
+    if profile.ssl_mode != SslMode::Disable {
+        let verify = matches!(profile.ssl_mode, SslMode::VerifyCa | SslMode::VerifyFull);
+        let mut ssl = SslOpts::default()
+            .with_danger_accept_invalid_certs(!verify)
+            .with_danger_skip_domain_validation(profile.ssl_mode != SslMode::VerifyFull);
+        if let Some(path) = non_empty(profile.ca_cert_path.as_deref()) {
+            ssl = ssl.with_root_certs(vec![std::path::PathBuf::from(path).into()]);
+            if verify {
+                ssl = ssl.with_disable_built_in_roots(true);
+            }
+        }
+        builder = builder.ssl_opts(ssl);
+    }
+    Ok(builder)
+}
+
 impl MysqlDriver {
     pub async fn connect(
         profile: &ConnectionProfile,
         db_password: Option<&str>,
         tunnel: Option<SshTunnel>,
     ) -> Result<Self, AppError> {
-        let (host, port) = endpoint(profile)?;
-        let mut builder = OptsBuilder::default()
-            .ip_or_hostname(host)
-            .tcp_port(tunnel.as_ref().map_or(port, SshTunnel::local_port))
-            .prefer_socket(false)
-            .client_found_rows(true)
-            .db_name(profile.database.clone())
-            .user(profile.username.clone())
-            .pass(db_password);
-        if tunnel.is_some() {
-            builder = builder.resolved_ips(Some(vec![std::net::Ipv4Addr::LOCALHOST.into()]));
-        }
-        if profile.read_only {
-            builder = builder.setup(vec!["SET SESSION TRANSACTION READ ONLY"]);
-        }
-        if profile.ssl_mode != SslMode::Disable {
-            let verify = matches!(profile.ssl_mode, SslMode::VerifyCa | SslMode::VerifyFull);
-            let mut ssl = SslOpts::default()
-                .with_danger_accept_invalid_certs(!verify)
-                .with_danger_skip_domain_validation(profile.ssl_mode != SslMode::VerifyFull);
-            if let Some(path) = &profile.ca_cert_path {
-                ssl = ssl.with_root_certs(vec![std::path::PathBuf::from(path).into()]);
-                if verify {
-                    ssl = ssl.with_disable_built_in_roots(true);
-                }
-            }
-            builder = builder.ssl_opts(ssl);
-        }
+        let builder = build_opts_builder(
+            profile,
+            db_password,
+            tunnel.as_ref().map(SshTunnel::local_port),
+        )?;
         let mut opts: Opts = builder.clone().into();
         let mut pool = Pool::new(opts.clone());
         match timed_browse(&pool).await {
@@ -748,6 +763,20 @@ impl CancelTarget {
     }
 }
 
+fn can_fallback_from_unsupported_ps(sql: &str) -> bool {
+    if crate::sql::split::split_statements(ENGINE, sql).len() != 1 {
+        return false;
+    }
+    matches!(
+        readonly_leading_keyword(ENGINE, sql).as_deref(),
+        Some("SHOW" | "DESCRIBE" | "DESC" | "SAVEPOINT" | "RELEASE")
+    )
+}
+
+fn is_unsupported_ps_error(error: &Error) -> bool {
+    matches!(error, Error::Server(err) if err.code == MYSQL_ER_UNSUPPORTED_PS)
+}
+
 async fn execute_one(
     conn: &mut Conn,
     sql: &str,
@@ -756,9 +785,18 @@ async fn execute_one(
     budget: &mut ResultRowBudget,
 ) -> Result<StatementData, Error> {
     // Use one server-parsed statement for read-only SQL. MySQL does not prepare
-    // START TRANSACTION, so only that fixed read-only command uses text protocol.
+    // START TRANSACTION, so that fixed read-only command uses text protocol.
+    // Non-preparable read-only commands (SHOW, DESCRIBE, DESC, SAVEPOINT, RELEASE)
+    // fail COM_STMT_PREPARE with ER_UNSUPPORTED_PS (1295) and fall back to text
+    // protocol only when verified as a single allowlisted statement.
     if prepared && sql != "START TRANSACTION READ ONLY" {
-        collect_result(conn.exec_iter(sql, ()).await?, limit, budget).await
+        match conn.exec_iter(sql, ()).await {
+            Ok(stream) => collect_result(stream, limit, budget).await,
+            Err(err) if is_unsupported_ps_error(&err) && can_fallback_from_unsupported_ps(sql) => {
+                collect_result(conn.query_iter(sql).await?, limit, budget).await
+            }
+            Err(err) => Err(err),
+        }
     } else {
         collect_result(conn.query_iter(sql).await?, limit, budget).await
     }
@@ -933,5 +971,108 @@ impl SqlSession for MysqlSession {
         self.buffer.clear();
         self.in_transaction.store(false, Ordering::Release);
         termination
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mysql_async::ServerError;
+
+    #[test]
+    fn build_opts_ignores_blank_database_username_and_ca_cert_path() {
+        let profile = ConnectionProfile {
+            id: "my".into(),
+            name: "MySQL".into(),
+            engine: Engine::Mysql,
+            host: Some("127.0.0.1".into()),
+            port: Some(3306),
+            database: Some("   ".into()),
+            username: Some(String::new()),
+            file_path: None,
+            ssl_mode: SslMode::Prefer,
+            ca_cert_path: Some("   ".into()),
+            ssh: None,
+            env_tag: None,
+            read_only: false,
+            save_secret: false,
+        };
+        let opts: Opts = build_opts_builder(&profile, None, None).unwrap().into();
+        assert_eq!(opts.db_name(), None);
+        assert_eq!(opts.user(), None);
+        assert!(opts
+            .ssl_opts()
+            .expect("ssl_opts for prefer")
+            .root_certs()
+            .is_empty());
+
+        let populated = ConnectionProfile {
+            database: Some(" app ".into()),
+            username: Some(" root ".into()),
+            ca_cert_path: Some(" /tmp/ca.pem ".into()),
+            ..profile
+        };
+        let populated_opts: Opts = build_opts_builder(&populated, None, None).unwrap().into();
+        assert_eq!(populated_opts.db_name(), Some("app"));
+        assert_eq!(populated_opts.user(), Some("root"));
+        assert_eq!(
+            populated_opts
+                .ssl_opts()
+                .expect("ssl_opts for prefer")
+                .root_certs()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn unsupported_ps_fallback_only_allows_single_allowlisted_commands() {
+        for allowed in [
+            "SHOW TABLES",
+            "SHOW DATABASES;",
+            "/* comment */ SHOW FULL TABLES",
+            "-- line comment\nDESCRIBE users",
+            "# hash comment\nDESC users",
+            "SAVEPOINT sp1",
+            "RELEASE SAVEPOINT sp1",
+        ] {
+            assert!(
+                can_fallback_from_unsupported_ps(allowed),
+                "expected fallback allowed for: {allowed}"
+            );
+        }
+
+        for denied in [
+            "SHOW TABLES; DROP TABLE users",
+            "SHOW /*!50000 FULL */ TABLES",
+            "SELECT 1",
+            "SET SESSION TRANSACTION READ WRITE",
+            "INSERT INTO users VALUES (1)",
+            "DELETE FROM users",
+            "CREATE TABLE t (id INT)",
+            "",
+        ] {
+            assert!(
+                !can_fallback_from_unsupported_ps(denied),
+                "expected fallback denied for: {denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn recognizes_mysql_er_unsupported_ps_code_1295() {
+        let unsupported = Error::Server(ServerError {
+            code: MYSQL_ER_UNSUPPORTED_PS,
+            message: "This command is not supported in the prepared statement protocol yet".into(),
+            state: "HY000".into(),
+        });
+        assert!(is_unsupported_ps_error(&unsupported));
+
+        let other = Error::Server(ServerError {
+            code: 1064,
+            message: "syntax error".into(),
+            state: "42000".into(),
+        });
+        assert!(!is_unsupported_ps_error(&other));
     }
 }

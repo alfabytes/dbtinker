@@ -332,6 +332,14 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     nextInTx: boolean,
   ) {
     runtime.inTransaction = nextInTx;
+    const existing = useWorkspaceStore.getState().tabs[tab.id];
+    if (
+      existing?.type === "sql" &&
+      existing.sessionId === targetSessionId &&
+      Boolean(existing.inTransaction) === nextInTx
+    ) {
+      return;
+    }
     useWorkspaceStore
       .getState()
       .updateTab(tab.id, { sessionId: targetSessionId, inTransaction: nextInTx });
@@ -497,25 +505,43 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   async function handleResetSession() {
     const connectionId = currentTab.connectionId;
     if (!connectionId || runtime.activeExecId) return;
-    runtime.generation++;
+    const tabId = tab.id;
+    const resetSessionId = sessionId;
+    const wasInWorkspaceStore = Object.hasOwn(
+      useWorkspaceStore.getState().tabs,
+      tabId,
+    );
+    const generation = ++runtime.generation;
     runtime.topError = null;
     runtime.statusNote = "";
     runtime.errorLine = null;
     runtime.lastRun = null;
     setEditorErrorLine(null);
     notifyRuntime(runtime);
+    const isCurrent = () => {
+      if (
+        tabRuntimeMap.get(tabId) !== runtime ||
+        generation !== runtime.generation
+      ) {
+        return false;
+      }
+      const liveStoreEntry = useWorkspaceStore.getState().tabs[tabId];
+      return liveStoreEntry
+        ? liveStoreEntry.type === "sql" &&
+            liveStoreEntry.connectionId === connectionId
+        : !wasInWorkspaceStore;
+    };
     try {
-      await ipc.resetSqlSession(connectionId, sessionId);
-      if (tabRuntimeMap.get(tab.id) !== runtime) return;
+      await ipc.resetSqlSession(connectionId, resetSessionId);
+      if (!isCurrent()) return;
       runtime.batch = undefined;
       runtime.statusNote = "Session reset.";
-      syncTransactionState(sessionId, false);
+      syncTransactionState(resetSessionId, false);
       notifyRuntime(runtime);
     } catch (reason) {
-      if (tabRuntimeMap.get(tab.id) === runtime) {
-        runtime.topError = errorText(reason);
-        notifyRuntime(runtime);
-      }
+      if (!isCurrent()) return;
+      runtime.topError = errorText(reason);
+      notifyRuntime(runtime);
     }
   }
 
@@ -898,6 +924,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
           onClose={() => setSaveOpen(false)}
           onSaved={(saved) => {
             runtime.savedQueryId = saved.id;
+            useConnectionsStore.getState().upsertSavedQuery(saved);
             useWorkspaceStore
               .getState()
               .updateTab(tab.id, { title: saved.title, sql: saved.sql });

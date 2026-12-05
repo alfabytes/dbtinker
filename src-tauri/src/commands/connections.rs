@@ -51,6 +51,27 @@ fn with_keychain_fallback<T>(outcome: Result<T, AppError>, fallback: T) -> Resul
     }
 }
 
+fn normalize_optional_field(field: &mut Option<String>) {
+    *field = field
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+}
+
+pub(super) fn normalize_profile(profile: &mut ConnectionProfile) {
+    profile.name = profile.name.trim().to_owned();
+    normalize_optional_field(&mut profile.database);
+    normalize_optional_field(&mut profile.username);
+    normalize_optional_field(&mut profile.file_path);
+    normalize_optional_field(&mut profile.ca_cert_path);
+    if let Some(ssh) = profile.ssh.as_mut() {
+        ssh.host = ssh.host.trim().to_owned();
+        ssh.username = ssh.username.trim().to_owned();
+        normalize_optional_field(&mut ssh.private_key_path);
+    }
+}
+
 pub(super) fn resolve_secrets(
     keychain: &dyn SecretStore,
     profile: &ConnectionProfile,
@@ -61,20 +82,24 @@ pub(super) fn resolve_secrets(
         if !uses_secret(profile, kind) {
             *target = None;
         } else if profile.save_secret && target.is_none() {
-            *target = with_keychain_fallback(keychain.get(&profile.id, kind), None)?;
+            *target = with_keychain_fallback(keychain.get(&profile.id, kind), None)?
+                .filter(|secret| !secret.is_empty());
         }
     }
     Ok(secrets)
 }
 
-fn update_keychain(
+pub(super) fn update_keychain(
     keychain: &dyn SecretStore,
     profile: &ConnectionProfile,
     mut secrets: ResolvedSecrets,
 ) -> Result<(), AppError> {
     for kind in SECRET_KINDS {
         let result = if profile.save_secret && uses_secret(profile, kind) {
-            if let Some(secret) = secret_mut(&mut secrets, kind).as_deref() {
+            if let Some(secret) = secret_mut(&mut secrets, kind)
+                .as_deref()
+                .filter(|secret| !secret.is_empty())
+            {
                 keychain.set(&profile.id, kind, secret)
             } else {
                 continue;
@@ -120,7 +145,10 @@ async fn check_ssh_passphrase(
     let Some(path) = profile
         .ssh
         .as_ref()
-        .and_then(|ssh| ssh.private_key_path.clone())
+        .and_then(|ssh| ssh.private_key_path.as_deref())
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
     else {
         return Ok(());
     };
@@ -150,8 +178,14 @@ async fn open_profile(
     expected_fingerprint: Option<String>,
 ) -> Result<Arc<dyn DatabaseDriver>, AppError> {
     state.lifecycle()?.ensure_open()?;
-    let secrets = resolve_secrets(state.secrets.as_ref(), profile, secrets.unwrap_or_default())?;
-    let known_hosts = if profile.engine != Engine::Sqlite && profile.ssh.is_some() {
+    let mut normalized = profile.clone();
+    normalize_profile(&mut normalized);
+    let secrets = resolve_secrets(
+        state.secrets.as_ref(),
+        &normalized,
+        secrets.unwrap_or_default(),
+    )?;
+    let known_hosts = if normalized.engine != Engine::Sqlite && normalized.ssh.is_some() {
         app.path()
             .home_dir()
             .map_err(|error| AppError::Connection(error.to_string()))?
@@ -160,16 +194,16 @@ async fn open_profile(
     } else {
         PathBuf::new()
     };
-    check_ssh_passphrase(profile, &secrets).await?;
+    check_ssh_passphrase(&normalized, &secrets).await?;
     drivers::connect_profile_with_fingerprint(
-        profile,
+        &normalized,
         &secrets,
         &known_hosts,
         trust_policy.unwrap_or_default(),
         expected_fingerprint.as_deref(),
     )
     .await
-    .map_err(|error| prompt_for_db_password(profile, &secrets, error))
+    .map_err(|error| prompt_for_db_password(&normalized, &secrets, error))
 }
 
 #[tauri::command]
@@ -186,7 +220,8 @@ pub(crate) async fn save_profile(
     mut profile: ConnectionProfile,
     secrets: Option<ResolvedSecrets>,
 ) -> Result<ConnectionProfile, AppError> {
-    if profile.name.trim().is_empty() {
+    normalize_profile(&mut profile);
+    if profile.name.is_empty() {
         return Err(AppError::Validation("Connection name is required".into()));
     }
     if profile.id.trim().is_empty() {
@@ -285,6 +320,12 @@ pub(crate) async fn connect_profile(
         expected_fingerprint,
     )
     .await?;
+    let database = profile
+        .database
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let connection = ActiveConnection {
         connection_id: Uuid::new_v4().to_string(),
         profile_id: profile.id.clone(),
@@ -292,7 +333,7 @@ pub(crate) async fn connect_profile(
         engine: profile.engine,
         read_only: profile.read_only,
         env_tag: profile.env_tag.clone(),
-        database: profile.database.clone(),
+        database,
     };
     let register = (|| {
         let _lock = state.storage_lock()?;

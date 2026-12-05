@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DataGridTab } from "../DataGrid/DataGridTab";
+import { DataGridTab, reasonLabel } from "../DataGrid/DataGridTab";
 import { DefinitionView } from "../DefinitionView/DefinitionView";
 import { SplitWorkspace } from "../SplitWorkspace/SplitWorkspace";
 import {
@@ -910,4 +910,24 @@ it("restores accepted raw WHERE after the table remounts", async () => {
     "live",
     expect.objectContaining({ rawWhere: "id > 100" }),
   );
+});
+
+it("does not double-wrap Read-only prefixes on SQLite read-only grid badges", async () => {
+  expect(reasonLabel("Read-only (no primary key)")).toBe(
+    "Read-only (no primary key)",
+  );
+  expect(reasonLabel("Read-only (view)")).toBe("Read-only (view)");
+  expect(reasonLabel("Read-only connection")).toBe("Read-only connection");
+  expect(reasonLabel("no_primary_key")).toBe("Read-only (no primary key)");
+  expect(reasonLabel("view")).toBe("Read-only (view)");
+  expect(reasonLabel("table has no primary key")).toBe(
+    "Read-only (table has no primary key)",
+  );
+  expect(reasonLabel(undefined)).toBe("Read-only");
+
+  page.editable = false;
+  page.readOnlyReason = "Read-only (no primary key)";
+  render(<DataGridTab tab={tab} />);
+  expect(await screen.findByText("Read-only (no primary key)")).toBeTruthy();
+  expect(screen.queryByText(/Read-only \(Read-only/)).toBeNull();
 });

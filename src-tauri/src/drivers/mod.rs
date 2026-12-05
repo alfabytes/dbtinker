@@ -44,6 +44,7 @@ pub async fn connect_profile_with_fingerprint(
         let path = profile
             .file_path
             .as_deref()
+            .map(str::trim)
             .filter(|path| !path.is_empty())
             .ok_or_else(|| AppError::Validation("SQLite file path is required".into()))?;
         return Ok(Arc::new(sqlite::SqliteDriver::connect(

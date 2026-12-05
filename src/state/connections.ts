@@ -1,15 +1,18 @@
 import { create } from 'zustand';
 import {
-  ipc, type ActiveConnection, type ConnectionProfile, type HostKeyPolicy, type ResolvedSecrets, type SchemaTree,
+  ipc, type ActiveConnection, type ConnectionProfile, type HostKeyPolicy, type ResolvedSecrets, type SavedQuery, type SchemaTree,
 } from '../lib/ipc';
 
 interface ConnectionsState {
   profiles: ConnectionProfile[];
+  savedQueries: SavedQuery[];
   openConnections: Record<string, ActiveConnection>;
   schemaCache: Record<string, SchemaTree>;
   activeConnectionId: string | null;
   keychainAvailable: boolean | null;
   loadProfiles: () => Promise<ConnectionProfile[]>;
+  loadSavedQueries: () => Promise<SavedQuery[]>;
+  upsertSavedQuery: (query: SavedQuery) => void;
   checkKeychain: () => Promise<boolean>;
   saveProfile: (profile: ConnectionProfile, secrets?: ResolvedSecrets) => Promise<ConnectionProfile>;
   deleteProfile: (profileId: string) => Promise<void>;
@@ -26,6 +29,7 @@ export const useConnectionsStore = create<ConnectionsState>()((set, get) => {
   const schemaRequests = new Map<string, object>();
   return {
     profiles: [],
+    savedQueries: [],
     openConnections: {},
     schemaCache: {},
     activeConnectionId: null,
@@ -34,6 +38,22 @@ export const useConnectionsStore = create<ConnectionsState>()((set, get) => {
       const profiles = await ipc.listProfiles();
       set({ profiles });
       return profiles;
+    },
+    loadSavedQueries: async () => {
+      const savedQueries = await ipc.listSavedQueries();
+      set({ savedQueries });
+      return savedQueries;
+    },
+    upsertSavedQuery: (query) => {
+      set(({ savedQueries }) => {
+        const index = savedQueries.findIndex(({ id }) => id === query.id);
+        return {
+          savedQueries:
+            index < 0
+              ? [...savedQueries, query]
+              : savedQueries.map((entry, idx) => (idx === index ? query : entry)),
+        };
+      });
     },
     checkKeychain: async () => {
       const { available } = await ipc.keychainStatus();
