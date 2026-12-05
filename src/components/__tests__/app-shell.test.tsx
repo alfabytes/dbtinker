@@ -107,6 +107,58 @@ it("loads disconnected scratchpads without connecting, then reconnects only on i
   );
 });
 
+it("reconnects with the edited profile when Connect is chosen for an open database", async () => {
+  vi.spyOn(ipc, "saveProfile").mockImplementation(async (value) => value);
+  vi.spyOn(ipc, "disconnectProfile").mockResolvedValue();
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
+  );
+  vi.mocked(ipc.connectProfile).mockResolvedValueOnce({
+    connectionId: "updated",
+    profileId: profile.id,
+    name: profile.name,
+    engine: profile.engine,
+    readOnly: true,
+  });
+  fireEvent.click(screen.getByLabelText("Connection actions"));
+  fireEvent.click(screen.getByRole("button", { name: "Edit connection" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit connection" });
+  fireEvent.change(within(dialog).getByLabelText("Database"), {
+    target: { value: "other_db" },
+  });
+  fireEvent.click(within(dialog).getByLabelText("Read-only connection"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+  await waitFor(() =>
+    expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("updated"),
+  );
+  expect(ipc.disconnectProfile).toHaveBeenCalledWith("live");
+  expect(ipc.saveProfile).toHaveBeenCalledWith(
+    expect.objectContaining({ database: "other_db", readOnly: true }),
+    undefined,
+  );
+});
+
+it("binds an unscoped saved query to the connection chosen from its Reconnect action", async () => {
+  vi.mocked(ipc.loadWorkspace).mockResolvedValue({ tabs: [], sidebarOpen: true });
+  vi.mocked(ipc.listSavedQueries).mockResolvedValue([
+    { id: "global", title: "Global query", sql: "SELECT 5", updatedAt: "" },
+  ]);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Global query" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Connect Local" }));
+  await waitFor(() =>
+    expect(Object.values(useWorkspaceStore.getState().tabs)[0]).toMatchObject({
+      profileId: "local",
+      connectionId: "live",
+      disconnected: false,
+      sql: "SELECT 5",
+    }),
+  );
+});
+
 it("retains a supplied database password across missing SSH secrets and fingerprint approval without writing it to a profile", async () => {
   vi.spyOn(ipc, "saveProfile").mockImplementation(async (value) => value);
   vi.mocked(ipc.connectProfile)

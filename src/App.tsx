@@ -80,6 +80,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [modalMessage, setModalMessage] = useState("");
   const [prompt, setPrompt] = useState<Prompt>();
   const attempt = useRef<Attempt | null>(null);
+  const unboundQueryTab = useRef<string | undefined>(undefined);
   const lifecycleBusy = useRef(false);
   const active = connections.activeConnectionId
     ? connections.openConnections[connections.activeConnectionId]
@@ -126,6 +127,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     setPrompt(undefined);
     setBusy(false);
   }
+  function closeManager() {
+    unboundQueryTab.current = undefined;
+    setManagerOpen(false);
+  }
   async function runAttempt(current: Attempt) {
     if (attempt.current !== current) return;
     setBusy(true);
@@ -144,6 +149,18 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         setModalMessage("Connection successful.");
       } else {
         if (!current.persisted) {
+          const previous = Object.values(
+            useConnectionsStore.getState().openConnections,
+          ).find((connection) => connection.profileId === current.profile.id);
+          if (
+            previous &&
+            current.intent === "connect" &&
+            !(await disconnect(previous.connectionId))
+          ) {
+            cancelAttempt();
+            return;
+          }
+          if (attempt.current !== current) return;
           try {
             current.profile = await useConnectionsStore
               .getState()
@@ -163,6 +180,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             );
           }
           current.persisted = true;
+          if (previous && current.intent === "save")
+            setNotice("Profile saved. Changes apply after disconnecting and reconnecting.");
         }
         if (attempt.current !== current) return;
         if (current.intent === "connect") {
@@ -176,10 +195,13 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             );
           if (attempt.current !== current) return;
           for (const tab of Object.values(useWorkspaceStore.getState().tabs)) {
-            if (tab.profileId === current.profile.id)
+            const requestedQuery =
+              tab.type === "sql" && !tab.profileId && tab.id === unboundQueryTab.current;
+            if (tab.profileId === current.profile.id || requestedQuery)
               useWorkspaceStore
                 .getState()
                 .updateTab(tab.id, {
+                  profileId: connection.profileId,
                   connectionId: connection.connectionId,
                   disconnected: false,
                 });
@@ -190,7 +212,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             .catch(report);
         }
         setEditor(undefined);
-        setManagerOpen(false);
+        closeManager();
       }
       if (attempt.current === current) {
         attempt.current = null;
@@ -220,11 +242,21 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     attempt.current = current;
     void runAttempt(current);
   }
-  function reconnect(profileId: string) {
+  function reconnect(profileId: string, tabId?: string) {
     if (busy) return;
-    const profile = useConnectionsStore
-      .getState()
-      .profiles.find((profile) => profile.id === profileId);
+    const state = useConnectionsStore.getState();
+    if (!profileId && tabId) {
+      unboundQueryTab.current = tabId;
+      profileId = state.activeConnectionId
+        ? (state.openConnections[state.activeConnectionId]?.profileId ?? "")
+        : "";
+      if (!profileId) {
+        setNotice("Choose a connection for this query.");
+        setManagerOpen(true);
+        return;
+      }
+    }
+    const profile = state.profiles.find((profile) => profile.id === profileId);
     if (!profile) {
       setNotice(
         "This tab’s connection profile is unavailable. Add a connection first.",
@@ -586,7 +618,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         </div>
       )}
       {managerOpen && !editor && !prompt && (
-        <Modal title="Connections" onCancel={() => setManagerOpen(false)}>
+        <Modal title="Connections" onCancel={closeManager}>
           <div className="saved-connections">
             {connections.profiles.map((profile) => (
               <div className="saved-connection" key={profile.id}>
@@ -629,7 +661,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             )}
           </div>
           <div className="modal-actions">
-            <button onClick={() => setManagerOpen(false)}>Close</button>
+            <button onClick={closeManager}>Close</button>
             <button
               className="primary"
               onClick={() => {

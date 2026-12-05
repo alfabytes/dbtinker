@@ -189,7 +189,7 @@ export function ConnectionModal({
                     type="number"
                     min="1"
                     max="65535"
-                    value={profile.port ?? ""}
+                    value={profile.port ?? (profile.engine === "mysql" ? 3306 : 5432)}
                     onChange={(event) =>
                       patch({ port: Number(event.target.value) })
                     }

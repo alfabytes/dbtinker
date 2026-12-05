@@ -181,7 +181,7 @@ it("restores disconnected panes with explicit reconnect and profile environment 
     screen.getByLabelText("Dev environment").getAttribute("style"),
   ).toContain("rgb(52, 168, 115)");
   fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
-  expect(reconnect).toHaveBeenCalledWith("local");
+  expect(reconnect).toHaveBeenCalledWith("local", "t");
 });
 
 it("opens with Cmd+K, fuzzy-filters objects and actions, and executes with Enter", () => {

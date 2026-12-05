@@ -18,7 +18,7 @@ export interface WorkspaceSlots {
 }
 export interface SplitWorkspaceProps {
   slots?: WorkspaceSlots;
-  onReconnect: (profileId: string) => void;
+  onReconnect: (profileId: string, tabId: string) => void;
   onCloseTab: (paneId: string, tabId: string) => void;
   onNewQuery: (paneId: string) => void;
 }
@@ -117,7 +117,7 @@ function WorkspaceNode({
           </p>
           <button
             className="primary"
-            onClick={() => props.onReconnect(tab.profileId)}
+            onClick={() => props.onReconnect(tab.profileId, tab.id)}
           >
             Reconnect
           </button>
