@@ -1335,6 +1335,7 @@ async fn export_cancels_before_first_row_and_releases_shared_progress_handler() 
 #[test]
 fn closing_or_disconnecting_during_open_cannot_publish_a_session() {
     let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
         .max_blocking_threads(1)
         .build()
         .unwrap();
@@ -1426,4 +1427,74 @@ async fn sqlite_row_identity_uses_stored_case_for_fetch_commit_and_preview() {
             CellValue::text_from_str("lower")
         ]]
     );
+}
+
+#[tokio::test]
+async fn retains_full_rows_up_to_a_shared_batch_byte_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let driver = SqliteDriver::connect(&tmp.path().join("batch_budget.sqlite"), false).unwrap();
+    let session = driver
+        .open_sql_session("batch-budget".into())
+        .await
+        .unwrap();
+    let batch = session
+        .execute_statements(
+            "budget",
+            vec!["SELECT hex(zeroblob(500000)) AS payload".into(); 45],
+            1,
+        )
+        .await
+        .unwrap();
+    assert!(batch
+        .results
+        .iter()
+        .any(|result| result.truncated && result.rows.is_empty()));
+    let first = batch.results[0].result_id.as_deref().unwrap();
+    assert!(matches!(
+        session.fetch_buffered_cell(first, 0, 0).await.unwrap(),
+        CellValue::Text {
+            byte_len: 1_000_000,
+            truncated: false,
+            ..
+        }
+    ));
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_preserves_a_completed_write_and_skips_remaining_statements() {
+    let tmp = tempfile::tempdir().unwrap();
+    let driver = SqliteDriver::connect(&tmp.path().join("cancel_batch.sqlite"), false).unwrap();
+    exec_sql_ok(&driver, &["CREATE TABLE outcome (id INTEGER PRIMARY KEY)"]).await;
+    let session = driver
+        .open_sql_session("cancel-batch".into())
+        .await
+        .unwrap();
+    let running = session.clone();
+    let task = tokio::spawn(async move {
+        running.execute_statements("batch", vec![
+            "INSERT INTO outcome VALUES (1)".into(),
+            "WITH RECURSIVE c(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM c WHERE n<100000000) SELECT SUM(n) FROM c".into(),
+            "INSERT INTO outcome VALUES (2)".into(),
+        ], 10).await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    session.cancel_execution("batch").await.unwrap();
+    let batch = tokio::time::timeout(Duration::from_secs(4), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.results.len(), 2);
+    assert_eq!(batch.results[0].rows_affected, Some(1));
+    assert_eq!(batch.results[1].error, Some(AppError::QueryCancelled));
+    let check = session
+        .execute_statements("check", vec!["SELECT id FROM outcome".into()], 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        check.results[0].rows,
+        vec![vec![CellValue::Int("1".into())]]
+    );
+    session.close().await.unwrap();
 }

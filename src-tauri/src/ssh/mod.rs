@@ -254,6 +254,24 @@ impl client::Handler for HostVerifier {
     }
 }
 
+pub(crate) fn validate_trust_approval(
+    policy: HostKeyPolicy,
+    fingerprint: Option<&str>,
+) -> Result<(), AppError> {
+    if policy != HostKeyPolicy::Strict
+        && !fingerprint.is_some_and(|fingerprint| {
+            fingerprint
+                .strip_prefix("SHA256:")
+                .is_some_and(|hash| !hash.trim().is_empty())
+        })
+    {
+        return Err(AppError::Validation(
+            "SSH host trust requires the approved SHA-256 fingerprint".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub struct SshTunnel {
     local_port: u16,
     forwarder: Option<JoinHandle<()>>,
@@ -289,6 +307,7 @@ impl SshTunnel {
         trust_policy: HostKeyPolicy,
         expected_fingerprint: Option<&str>,
     ) -> Result<Self, AppError> {
+        validate_trust_approval(trust_policy, expected_fingerprint)?;
         let rejection = Arc::new(std::sync::Mutex::new(None));
         let verifier = HostVerifier {
             path: known_hosts_path.to_owned(),

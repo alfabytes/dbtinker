@@ -1683,7 +1683,9 @@ impl SqlSession for SqliteSession {
                         actor_cancelled.load(Ordering::Acquire)
                     })
                 });
-                in_tx_flag.store(!conn.is_autocommit(), Ordering::Release);
+                if tracker.lock().is_ok_and(|state| !state.closed) {
+                    in_tx_flag.store(!conn.is_autocommit(), Ordering::Release);
+                }
                 result
             })?;
             state.pending.insert(exec_id.to_owned(), cancelled);
@@ -1767,9 +1769,13 @@ impl SqlSession for SqliteSession {
                 flag.store(true, Ordering::Release);
             }
         }
-        let res = self.worker.shutdown(true).await;
         self.in_tx.store(false, Ordering::Release);
-        res
+        let worker = self.worker.clone();
+        let shutdown = tokio::spawn(async move { worker.shutdown(true).await });
+        tokio::time::timeout(super::network::CLOSE_TIMEOUT, shutdown)
+            .await
+            .map_err(|_| AppError::Connection("SQLite session close timed out".into()))?
+            .map_err(|err| AppError::Connection(format!("SQLite session close failed: {err}")))?
     }
 }
 
@@ -1783,19 +1789,23 @@ fn execute_batch(
     let batch_started = Instant::now();
     let mut results = Vec::with_capacity(statements.len());
     let mut stopped_on_error = false;
+    let mut budget = super::ResultRowBudget::default();
 
     for stmt_sql in statements {
         if is_cancelled() {
-            return Err(AppError::QueryCancelled);
+            if results.is_empty() {
+                return Err(AppError::QueryCancelled);
+            }
+            break;
         }
 
         let stmt_started = Instant::now();
         let exec_one_res =
-            execute_single_statement(conn, &stmt_sql, effective_limit, buffer, is_cancelled);
+            execute_single_statement(conn, &stmt_sql, effective_limit, buffer, &mut budget);
 
         match exec_one_res {
             Ok(stmt_res) => results.push(stmt_res),
-            Err(AppError::QueryCancelled) => {
+            Err(AppError::QueryCancelled) if results.is_empty() => {
                 return Err(AppError::QueryCancelled);
             }
             Err(err) => {
@@ -1831,28 +1841,16 @@ fn execute_single_statement(
     stmt_sql: &str,
     effective_limit: usize,
     buffer: &ResultBufferStore,
-    is_cancelled: &dyn Fn() -> bool,
+    budget: &mut super::ResultRowBudget,
 ) -> Result<StatementResult, AppError> {
     let started = Instant::now();
-    let mut stmt = conn.prepare(stmt_sql).map_err(|e| {
-        if is_cancelled() {
-            AppError::QueryCancelled
-        } else {
-            map_sqlite_err(e)
-        }
-    })?;
+    let mut stmt = conn.prepare(stmt_sql).map_err(map_sqlite_err)?;
 
     let is_readonly = stmt.readonly();
     let col_count = stmt.column_count();
 
     if col_count == 0 {
-        let affected = stmt.raw_execute().map_err(|e| {
-            if is_cancelled() {
-                AppError::QueryCancelled
-            } else {
-                map_sqlite_err(e)
-            }
-        })?;
+        let affected = stmt.raw_execute().map_err(map_sqlite_err)?;
         return Ok(StatementResult {
             result_id: None,
             statement: stmt_sql.to_string(),
@@ -1882,42 +1880,31 @@ fn execute_single_statement(
     let mut truncated = false;
 
     loop {
-        if is_cancelled() {
-            return Err(AppError::QueryCancelled);
-        }
-
-        let next_row = rows_cursor.next().map_err(|e| {
-            if is_cancelled() {
-                AppError::QueryCancelled
-            } else {
-                map_sqlite_err(e)
-            }
-        })?;
+        let next_row = rows_cursor.next().map_err(map_sqlite_err)?;
 
         let Some(row) = next_row else {
             break;
         };
 
-        if full_rows.len() < effective_limit {
+        if !truncated && full_rows.len() < effective_limit {
             let mut full_cells = Vec::with_capacity(col_count);
-            let mut page_cells = Vec::with_capacity(col_count);
             for idx in 0..col_count {
                 let vref = row.get_ref(idx).map_err(map_sqlite_err)?;
                 let is_json = json_flags.get(idx).copied().unwrap_or(false);
                 let full_cell = value_ref_to_cell(vref, is_json, false);
-                let page_cell = truncate_cell_for_page(&full_cell);
                 full_cells.push(full_cell);
-                page_cells.push(page_cell);
             }
-            full_rows.push(full_cells);
-            display_rows.push(page_cells);
-        } else {
-            truncated = true;
-            if is_readonly {
-                break;
+            if budget.retain(&full_cells) {
+                display_rows.push(full_cells.iter().map(truncate_cell_for_page).collect());
+                full_rows.push(full_cells);
+                continue;
             }
-            // For DML RETURNING statements, finish stepping remaining rows so all writes complete.
         }
+        truncated = true;
+        if is_readonly {
+            break;
+        }
+        // Complete DML RETURNING even after reaching the display budget.
     }
     drop(rows_cursor);
 

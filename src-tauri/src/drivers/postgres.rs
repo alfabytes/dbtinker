@@ -16,6 +16,7 @@ use tokio_postgres::{CancelToken, Client, Config, GenericClient, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::network::*;
+use super::ResultRowBudget;
 use super::{
     clamp_sql_row_limit, truncate_cell_for_page, DatabaseDriver, ExportProgressFn,
     ResultBufferStore, SqlSession,
@@ -41,27 +42,33 @@ struct Settings {
 
 impl Settings {
     async fn open(&self) -> Result<Client, AppError> {
+        self.open_with_transport().await.map(|(client, _)| client)
+    }
+
+    async fn open_with_transport(&self) -> Result<(Client, tokio::task::AbortHandle), AppError> {
         let (client, connection) =
             tokio::time::timeout(CONNECT_TIMEOUT, self.config.connect(self.tls.clone()))
                 .await
                 .map_err(|_| AppError::Connection("PostgreSQL handshake timed out".into()))?
                 .map_err(connection_error)?;
-        tokio::spawn(async move {
+        let transport = tokio::spawn(async move {
             let _ = connection.await;
-        });
+        })
+        .abort_handle();
         if self.read_only {
             client
                 .batch_execute("SET default_transaction_read_only = on")
                 .await
                 .map_err(connection_error)?;
         }
-        Ok(client)
+        Ok((client, transport))
     }
 }
 
 pub struct PostgresDriver {
     settings: Settings,
     browse: Mutex<Option<Client>>,
+    browsing_transport: tokio::task::AbortHandle,
     sessions: Sessions<PostgresSession>,
     tunnel: Mutex<Option<SshTunnel>>,
 }
@@ -101,10 +108,11 @@ impl PostgresDriver {
             tls: tls::connector(profile)?,
             read_only: profile.read_only,
         };
-        let client = settings.open().await?;
+        let (client, browsing_transport) = settings.open_with_transport().await?;
         Ok(Self {
             settings,
             browse: Mutex::new(Some(client)),
+            browsing_transport,
             sessions: Sessions::default(),
             tunnel: Mutex::new(tunnel),
         })
@@ -375,6 +383,29 @@ fn fk_action(code: &str) -> Option<String> {
     )
 }
 
+const INHERITED_ROWS_REASON: &str =
+    "PostgreSQL inheritance parents do not have a unique row key across child tables";
+
+async fn relation_kind(
+    client: &impl GenericClient,
+    schema: &str,
+    table: &str,
+) -> Result<(bool, bool), AppError> {
+    let row = client.query_opt("
+        SELECT c.relkind='p', c.relkind='r' AND EXISTS(SELECT 1 FROM pg_inherits WHERE inhparent=c.oid)
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=$1 AND c.relname=$2", &[&schema, &table]).await.map_err(map_error)?;
+    Ok(row.map(|row| (row.get(0), row.get(1))).unwrap_or_default())
+}
+
+fn ensure_reliable_identity(inheritance_parent: bool) -> Result<(), AppError> {
+    if inheritance_parent {
+        Err(AppError::Validation(INHERITED_ROWS_REASON.into()))
+    } else {
+        Ok(())
+    }
+}
+
 async fn relation_pk(
     client: &impl GenericClient,
     schema: &str,
@@ -546,10 +577,12 @@ impl DatabaseDriver for PostgresDriver {
             .await
             .map_err(map_error)?
             .map(|row| row.get(0));
+        let (_, inheritance_parent) = relation_kind(&*client, &schema, &req.table).await?;
         let estimate = large_table_estimate(
             &req,
             structure.kind,
             estimate
+                .filter(|_| !inheritance_parent)
                 .filter(|value| *value >= 0.0)
                 .map(|value| value as u64),
             rows.len(),
@@ -561,14 +594,20 @@ impl DatabaseDriver for PostgresDriver {
             let rows = browse_rows(&client, &count.sql, &count.params).await?;
             rows[0].get::<_, i64>(0) as u64
         };
-        Ok(table_page(
+        let mut page = table_page(
             &req,
             structure,
             rows,
             count,
             estimate.is_some(),
             self.is_read_only(),
-        ))
+        );
+        if inheritance_parent {
+            page.row_keys.clear();
+            page.editable = false;
+            page.read_only_reason = Some(INHERITED_ROWS_REASON.into());
+        }
+        Ok(page)
     }
 
     async fn fetch_table_cell_value(
@@ -579,13 +618,16 @@ impl DatabaseDriver for PostgresDriver {
         let schema = effective_schema(&client, req.schema.as_deref()).await?;
         validate_ident("column", &req.column)?;
         validate_row_key(&req.pk, &relation_pk(&*client, &schema, &req.table).await?)?;
-        let query = keyed_select(
-            ENGINE,
-            Some(&schema),
-            &req.table,
-            &quote_ident(ENGINE, &req.column),
-            &req.pk,
-        )?;
+        let (partitioned, inheritance_parent) =
+            relation_kind(&*client, &schema, &req.table).await?;
+        ensure_reliable_identity(inheritance_parent)?;
+        let column = quote_ident(ENGINE, &req.column);
+        let mut query = keyed_select(ENGINE, Some(&schema), &req.table, &column, &req.pk)?;
+        if !partitioned {
+            query
+                .sql
+                .insert_str(format!("SELECT {column} FROM ").len(), "ONLY ");
+        }
         let rows = browse_rows(&client, &query.sql, &query.params).await?;
         let row = rows
             .first()
@@ -596,13 +638,12 @@ impl DatabaseDriver for PostgresDriver {
     async fn peek_foreign_key(&self, req: &FkPeekRequest) -> Result<Option<RowRecord>, AppError> {
         let client = self.browsing().await?;
         let key = fk_key(req)?;
-        let query = keyed_select(
-            ENGINE,
-            req.referenced_schema.as_deref(),
-            &req.referenced_table,
-            "*",
-            &key,
-        )?;
+        let schema = effective_schema(&client, req.referenced_schema.as_deref()).await?;
+        let (partitioned, _) = relation_kind(&*client, &schema, &req.referenced_table).await?;
+        let mut query = keyed_select(ENGINE, Some(&schema), &req.referenced_table, "*", &key)?;
+        if !partitioned {
+            query.sql.insert_str("SELECT * FROM ".len(), "ONLY ");
+        }
         let rows = browse_rows(&client, &query.sql, &query.params).await?;
         rows.first()
             .map(|row| {
@@ -616,6 +657,19 @@ impl DatabaseDriver for PostgresDriver {
                 })
             })
             .transpose()
+    }
+
+    async fn preview_staged_changes(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        ops: &[StagedOp],
+    ) -> Result<Vec<String>, AppError> {
+        let client = self.browsing().await?;
+        let schema = effective_schema(&client, schema).await?;
+        let (_, inheritance_parent) = relation_kind(&*client, &schema, table).await?;
+        ensure_reliable_identity(inheritance_parent)?;
+        crate::sql::dml::render_staged_preview(ENGINE, Some(&schema), table, ops)
     }
 
     async fn commit_staged_changes(
@@ -640,9 +694,13 @@ impl DatabaseDriver for PostgresDriver {
         let transaction = client.transaction().await.map_err(map_error)?;
         // Keep the identity definition stable until all the keyed writes finish.
         transaction
-            .batch_execute(&format!("LOCK TABLE {table} IN ROW EXCLUSIVE MODE"))
+            .batch_execute(&format!(
+                "LOCK TABLE ONLY {table} IN SHARE UPDATE EXCLUSIVE MODE"
+            ))
             .await
             .map_err(map_error)?;
+        let (_, inheritance_parent) = relation_kind(&transaction, &schema, name).await?;
+        ensure_reliable_identity(inheritance_parent)?;
         let key = relation_pk(&transaction, &schema, name).await?;
         if key.is_empty() {
             return Err(AppError::Validation(
@@ -734,8 +792,9 @@ impl DatabaseDriver for PostgresDriver {
     }
 
     async fn open_sql_session(&self, _session_id: String) -> Result<Arc<dyn SqlSession>, AppError> {
+        self.sessions.check_open()?;
         let connected = self.browsing().await?;
-        let client = self.settings.open().await?;
+        let (client, transport) = self.settings.open_with_transport().await?;
         let cancel = client.cancel_token();
         let session = Arc::new(PostgresSession {
             client: Mutex::new(Some(client)),
@@ -743,6 +802,9 @@ impl DatabaseDriver for PostgresDriver {
             in_transaction: AtomicBool::default(),
             buffer: ResultBufferStore::new(),
             cancel,
+            transport,
+            closed: AtomicBool::new(false),
+            read_only: self.is_read_only(),
             tls: self.settings.tls.clone(),
         });
         self.sessions.register(&session)?;
@@ -751,9 +813,12 @@ impl DatabaseDriver for PostgresDriver {
     }
 
     async fn disconnect(&self) -> Result<(), AppError> {
-        self.browse.lock().await.take();
-        for session in self.sessions.take()? {
-            let _ = session.close().await;
+        let sessions = self.sessions.take()?;
+        let _ =
+            futures_util::future::join_all(sessions.iter().map(|session| session.close())).await;
+        self.browsing_transport.abort();
+        if let Ok(mut browse) = tokio::time::timeout(CLOSE_TIMEOUT, self.browse.lock()).await {
+            browse.take();
         }
         if let Some(tunnel) = self.tunnel.lock().await.take() {
             tunnel.close().await;
@@ -768,6 +833,9 @@ struct PostgresSession {
     in_transaction: AtomicBool,
     buffer: ResultBufferStore,
     cancel: CancelToken,
+    transport: tokio::task::AbortHandle,
+    closed: AtomicBool,
+    read_only: bool,
     tls: MakeRustlsConnect,
 }
 
@@ -830,7 +898,12 @@ fn update_transaction(state: &AtomicBool, mut sql: &str) {
     }
 }
 
-async fn execute_one(client: &Client, sql: &str, limit: usize) -> Result<StatementData, AppError> {
+async fn execute_one(
+    client: &Client,
+    sql: &str,
+    limit: usize,
+    budget: &mut ResultRowBudget,
+) -> Result<StatementData, AppError> {
     let statement = client
         .prepare(sql)
         .await
@@ -852,11 +925,14 @@ async fn execute_one(client: &Client, sql: &str, limit: usize) -> Result<Stateme
         .await
         .map_err(|err| statement_error(err, sql))?
     {
-        if rows.len() < limit {
-            rows.push(row_cells(&row)?);
-        } else {
-            truncated = true;
+        if !truncated && rows.len() < limit {
+            let cells = row_cells(&row)?;
+            if budget.retain(&cells) {
+                rows.push(cells);
+                continue;
+            }
         }
+        truncated = true;
     }
     let affected = if columns.is_empty() {
         stream.rows_affected()
@@ -882,33 +958,49 @@ impl SqlSession for PostgresSession {
         let guard = self.client.lock().await;
         let client = guard
             .as_ref()
+            .filter(|_| !self.closed.load(Ordering::Acquire))
             .ok_or_else(|| AppError::Connection("PostgreSQL session is closed".into()))?;
         self.buffer.clear();
         let started = Instant::now();
         let limit = clamp_sql_row_limit(limit);
+        let mut budget = ResultRowBudget::default();
         let mut results = Vec::with_capacity(statements.len());
+        begin_execution(&self.active, exec_id).await;
         for sql in statements {
-            begin_execution(&self.active, exec_id).await;
+            if self.closed.load(Ordering::Acquire) || stop_requested(&self.active).await {
+                break;
+            }
             let statement_started = Instant::now();
-            let mut result = execute_one(client, &sql, limit).await;
-            if result.is_ok() {
-                update_transaction(&self.in_transaction, &sql);
-            }
-            if end_execution(&self.active).await && result.is_ok() {
-                result = Err(AppError::QueryCancelled);
-            }
+            let command = if self.read_only {
+                readonly_statement(ENGINE, &sql)
+            } else {
+                Ok(sql.as_str())
+            };
+            let result = match command {
+                Ok(command) => {
+                    let result = execute_one(client, command, limit, &mut budget).await;
+                    if result.is_ok() && !self.closed.load(Ordering::Acquire) {
+                        update_transaction(&self.in_transaction, command);
+                    }
+                    result
+                }
+                Err(err) => Err(err),
+            };
             let failed = result.is_err();
-            results.push(statement_result(
-                &self.buffer,
-                sql,
-                limit,
-                statement_started,
-                result,
-            ));
+            if !self.closed.load(Ordering::Acquire) {
+                results.push(statement_result(
+                    &self.buffer,
+                    sql,
+                    limit,
+                    statement_started,
+                    result,
+                ));
+            }
             if failed {
                 break;
             }
         }
+        end_execution(&self.active).await;
         Ok(batch_result(results, started, self.in_transaction()))
     }
 
@@ -916,13 +1008,14 @@ impl SqlSession for PostgresSession {
         let mut guard = self.active.lock().await;
         if let Some(active) = guard
             .as_mut()
-            .filter(|active| active.id == exec_id && !active.cancelled)
+            .filter(|active| active.id == exec_id && !active.signalled)
         {
-            self.cancel
-                .cancel_query(self.tls.clone())
+            active.cancel_requested = true;
+            tokio::time::timeout(CLOSE_TIMEOUT, self.cancel.cancel_query(self.tls.clone()))
                 .await
+                .map_err(|_| AppError::Connection("PostgreSQL cancellation timed out".into()))?
                 .map_err(connection_error)?;
-            active.cancelled = true;
+            active.signalled = true;
         }
         Ok(())
     }
@@ -951,7 +1044,20 @@ impl SqlSession for PostgresSession {
     }
 
     async fn close(&self) -> Result<(), AppError> {
-        self.client.lock().await.take();
+        self.closed.store(true, Ordering::Release);
+        if let Ok(active) = self.active.try_lock() {
+            if active.is_some() {
+                let _ = tokio::time::timeout(
+                    CLOSE_TIMEOUT / 2,
+                    self.cancel.cancel_query(self.tls.clone()),
+                )
+                .await;
+            }
+        }
+        self.transport.abort();
+        if let Ok(mut client) = tokio::time::timeout(CLOSE_TIMEOUT, self.client.lock()).await {
+            client.take();
+        }
         self.buffer.clear();
         self.in_transaction.store(false, Ordering::Release);
         Ok(())

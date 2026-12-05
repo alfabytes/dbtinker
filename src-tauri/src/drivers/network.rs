@@ -381,24 +381,143 @@ impl<T> Sessions<T> {
     }
 }
 
+pub(super) const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(super) struct ActiveExecution {
     pub id: String,
-    pub cancelled: bool,
+    pub cancel_requested: bool,
+    pub signalled: bool,
 }
 
 pub(super) async fn begin_execution(active: &Mutex<Option<ActiveExecution>>, id: &str) {
     *active.lock().await = Some(ActiveExecution {
         id: id.into(),
-        cancelled: false,
+        cancel_requested: false,
+        signalled: false,
     });
 }
 
-pub(super) async fn end_execution(active: &Mutex<Option<ActiveExecution>>) -> bool {
+pub(super) async fn stop_requested(active: &Mutex<Option<ActiveExecution>>) -> bool {
     active
         .lock()
         .await
-        .take()
-        .is_some_and(|active| active.cancelled)
+        .as_ref()
+        .is_some_and(|active| active.cancel_requested)
+}
+
+pub(super) async fn end_execution(active: &Mutex<Option<ActiveExecution>>) {
+    active.lock().await.take();
+}
+
+/// Read-only editor sessions accept reads and transaction controls. The server
+/// still enforces transaction access mode; called server code has its own privileges.
+pub(super) fn readonly_statement(engine: Engine, sql: &str) -> Result<&str, AppError> {
+    let blocked = || AppError::ReadOnlyBlocked;
+    if crate::sql::split::split_statements(engine, sql).len() != 1 {
+        return Err(blocked());
+    }
+    if engine == Engine::Mysql
+        && (sql.contains("/*!") || sql.contains("/*M!") || sql.contains("/*m!"))
+    {
+        return Err(blocked());
+    }
+    let mut command = sql;
+    loop {
+        command = command.trim_start();
+        let line_comment = command
+            .strip_prefix("--")
+            .filter(|tail| {
+                engine == Engine::Postgres
+                    || tail.as_bytes().first().is_none_or(u8::is_ascii_whitespace)
+            })
+            .or_else(|| {
+                if engine == Engine::Mysql {
+                    command.strip_prefix('#')
+                } else {
+                    None
+                }
+            });
+        if let Some(tail) = line_comment {
+            command = tail.split_once('\n').map_or("", |(_, rest)| rest);
+        } else if let Some(tail) = command.strip_prefix("/*") {
+            let mut depth = 1;
+            let mut bytes = tail.as_bytes();
+            while let [first, second, ..] = bytes {
+                match (*first, *second) {
+                    (b'/', b'*') if engine == Engine::Postgres => {
+                        depth += 1;
+                        bytes = &bytes[2..];
+                    }
+                    (b'*', b'/') => {
+                        bytes = &bytes[2..];
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => bytes = &bytes[1..],
+                }
+            }
+            if depth != 0 {
+                return Err(blocked());
+            }
+            command = &tail[tail.len() - bytes.len()..];
+        } else {
+            break;
+        }
+    }
+    let words = command
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty());
+    let mut first = words.clone();
+    let leading = first
+        .next()
+        .map(str::to_ascii_uppercase)
+        .ok_or_else(blocked)?;
+    let has_word = |target: &str| words.clone().any(|word| word.eq_ignore_ascii_case(target));
+    match leading.as_str() {
+        "SELECT" | "VALUES" | "TABLE" if !has_word("INTO") && !has_word("SET_CONFIG") => Ok(sql),
+        "WITH"
+            if ![
+                "INTO",
+                "SET_CONFIG",
+                "DELETE",
+                "INSERT",
+                "UPDATE",
+                "MERGE",
+                "REPLACE",
+            ]
+            .into_iter()
+            .any(has_word) =>
+        {
+            Ok(sql)
+        }
+        "EXPLAIN" if !has_word("ANALYZE") && !has_word("ANALYSE") => Ok(sql),
+        "SHOW" | "SAVEPOINT" | "RELEASE" => Ok(sql),
+        "DESCRIBE" | "DESC" if engine == Engine::Mysql && !has_word("ANALYZE") => Ok(sql),
+        "COMMIT" | "END" | "ABORT" | "ROLLBACK" if !has_word("PREPARED") => Ok(sql),
+        "BEGIN" | "START" => {
+            let command = command
+                .trim()
+                .trim_end_matches(';')
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_uppercase();
+            match command.as_str() {
+                "BEGIN"
+                | "BEGIN WORK"
+                | "BEGIN TRANSACTION"
+                | "START TRANSACTION"
+                | "BEGIN READ ONLY"
+                | "BEGIN WORK READ ONLY"
+                | "BEGIN TRANSACTION READ ONLY"
+                | "START TRANSACTION READ ONLY" => Ok("START TRANSACTION READ ONLY"),
+                _ => Err(blocked()),
+            }
+        }
+        _ => Err(blocked()),
+    }
 }
 
 type ExportRow = Option<Result<Vec<CellValue>, AppError>>;

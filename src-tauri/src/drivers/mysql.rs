@@ -8,11 +8,14 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use mysql_async::consts::StatusFlags;
-use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, DriverError, Error, Opts, OptsBuilder, Pool, Row, SslOpts, TxOpts};
+use mysql_async::prelude::{Protocol, Queryable};
+use mysql_async::{
+    Conn, DriverError, Error, Opts, OptsBuilder, Pool, QueryResult, Row, SslOpts, TxOpts,
+};
 use tokio::sync::Mutex;
 
 use super::network::*;
+use super::ResultRowBudget;
 use super::{
     clamp_sql_row_limit, truncate_cell_for_page, DatabaseDriver, ExportProgressFn,
     ResultBufferStore, SqlSession,
@@ -601,11 +604,11 @@ impl DatabaseDriver for MysqlDriver {
         let mut req = req.clone();
         req.schema = Some(effective_schema(&mut conn, req.schema.as_deref()).await?);
         let query = build_export_query(ENGINE, &req)?;
-        let connection_id = conn.id();
+        let target = CancelTarget::mark(&mut conn).await?;
         let params = bind(&query.params)?;
         let mut stream = tokio::select! {
             _ = wait_for_cancel(&cancel) => {
-                let _ = kill_query(&self.opts, connection_id).await;
+                target.kill(&self.opts, false).await?;
                 return Err(AppError::QueryCancelled);
             }
             result = conn.exec_iter(query.sql, params) => result.map_err(map_error)?,
@@ -619,7 +622,11 @@ impl DatabaseDriver for MysqlDriver {
         loop {
             let row = tokio::select! {
                 _ = wait_for_cancel(&cancel) => {
-                    let _ = kill_query(&self.opts, connection_id).await;
+                    if let Err(error) = target.kill(&self.opts, false).await {
+                        drop(send);
+                        let _ = finish_export(writer).await;
+                        return Err(error);
+                    }
                     break;
                 }
                 result = stream.next() => result,
@@ -643,30 +650,31 @@ impl DatabaseDriver for MysqlDriver {
 
     async fn open_sql_session(&self, _session_id: String) -> Result<Arc<dyn SqlSession>, AppError> {
         self.sessions.check_open()?;
-        let conn = open_conn(self.opts.clone()).await?;
-        let connection_id = conn.id();
+        let mut conn = open_conn(self.opts.clone()).await?;
+        let target = CancelTarget::mark(&mut conn).await?;
         let session = Arc::new(MysqlSession {
             conn: Mutex::new(Some(conn)),
             active: Mutex::default(),
             in_transaction: AtomicBool::default(),
             buffer: ResultBufferStore::new(),
             opts: self.opts.clone(),
-            connection_id,
+            target,
+            read_only: self.read_only,
+            closed: AtomicBool::new(false),
+            terminate: tokio::sync::Notify::new(),
         });
         self.sessions.register(&session)?;
         Ok(session)
     }
 
     async fn disconnect(&self) -> Result<(), AppError> {
-        for session in self.sessions.take()? {
-            let _ = session.close().await;
-        }
-        let result = self
-            .pool
-            .clone()
-            .disconnect()
+        let sessions = self.sessions.take()?;
+        let _ =
+            futures_util::future::join_all(sessions.iter().map(|session| session.close())).await;
+        let result = tokio::time::timeout(CLOSE_TIMEOUT, self.pool.clone().disconnect())
             .await
-            .map_err(connection_error);
+            .map_err(|_| AppError::Connection("MySQL pool disconnect timed out".into()))
+            .and_then(|result| result.map_err(connection_error));
         if let Some(tunnel) = self.tunnel.lock().await.take() {
             tunnel.close().await;
         }
@@ -680,21 +688,84 @@ struct MysqlSession {
     in_transaction: AtomicBool,
     buffer: ResultBufferStore,
     opts: Opts,
+    target: CancelTarget,
+    read_only: bool,
+    closed: AtomicBool,
+    terminate: tokio::sync::Notify,
+}
+
+struct CancelTarget {
     connection_id: u32,
+    marker: String,
 }
 
-async fn kill_query(opts: &Opts, connection_id: u32) -> Result<(), AppError> {
-    let mut side = open_conn(opts.clone()).await?;
-    let result = side
-        .query_drop(format!("KILL QUERY {connection_id}"))
+impl CancelTarget {
+    async fn mark(conn: &mut Conn) -> Result<Self, AppError> {
+        let marker = format!("dbtinker:{}", uuid::Uuid::new_v4());
+        let acquired: Option<u8> = conn
+            .exec_first("SELECT GET_LOCK(?, 0)", (&marker,))
+            .await
+            .map_err(map_error)?
+            .flatten();
+        if acquired != Some(1) {
+            return Err(AppError::Connection(
+                "could not establish MySQL cancellation identity".into(),
+            ));
+        }
+        Ok(Self {
+            connection_id: conn.id(),
+            marker,
+        })
+    }
+
+    async fn kill(&self, opts: &Opts, terminate: bool) -> Result<(), AppError> {
+        tokio::time::timeout(CLOSE_TIMEOUT, async {
+            let mut side = open_conn(opts.clone()).await?;
+            // Named locks are backend-local and connection-owned. Checking a
+            // random owner marker on the same side connection prevents KILL
+            // against a reused ID or an ID on a different backend.
+            let owner: Option<u32> = side
+                .exec_first("SELECT IS_USED_LOCK(?)", (&self.marker,))
+                .await
+                .map_err(map_error)?
+                .flatten();
+            if owner != Some(self.connection_id) {
+                return Err(AppError::Connection(
+                    "could not verify the MySQL thread for cancellation".into(),
+                ));
+            }
+            let kind = if terminate { "CONNECTION" } else { "QUERY" };
+            side.query_drop(format!("KILL {kind} {}", self.connection_id))
+                .await
+                .map_err(map_error)?;
+            Ok(())
+        })
         .await
-        .map_err(map_error);
-    let _ = side.disconnect().await;
-    result
+        .map_err(|_| AppError::Connection("MySQL cancellation timed out".into()))?
+    }
 }
 
-async fn execute_one(conn: &mut Conn, sql: &str, limit: usize) -> Result<StatementData, Error> {
-    let mut stream = conn.query_iter(sql).await?;
+async fn execute_one(
+    conn: &mut Conn,
+    sql: &str,
+    prepared: bool,
+    limit: usize,
+    budget: &mut ResultRowBudget,
+) -> Result<StatementData, Error> {
+    // Use one server-parsed statement for read-only SQL. MySQL does not prepare
+    // START TRANSACTION, so only that fixed read-only command uses text protocol.
+    if prepared && sql != "START TRANSACTION READ ONLY" {
+        collect_result(conn.exec_iter(sql, ()).await?, limit, budget).await
+    } else {
+        collect_result(conn.query_iter(sql).await?, limit, budget).await
+    }
+}
+
+async fn collect_result<P: Protocol>(
+    mut stream: QueryResult<'_, '_, P>,
+    limit: usize,
+    budget: &mut ResultRowBudget,
+) -> Result<StatementData, Error> {
     let columns: Vec<_> = stream
         .columns_ref()
         .iter()
@@ -707,12 +778,11 @@ async fn execute_one(conn: &mut Conn, sql: &str, limit: usize) -> Result<Stateme
     while let Some(row) = stream.next().await? {
         if rows.len() == limit {
             truncated = true;
-        } else if decode_error.is_none() {
+        } else if !truncated && decode_error.is_none() {
             match row_cells(row) {
-                Ok(row) => rows.push(row),
-                Err(error) => {
-                    decode_error = Some(error);
-                }
+                Ok(row) if budget.retain(&row) => rows.push(row),
+                Ok(_) => truncated = true,
+                Err(error) => decode_error = Some(error),
             }
         }
     }
@@ -739,15 +809,36 @@ impl SqlSession for MysqlSession {
         let mut slot = self.conn.lock().await;
         let conn = slot
             .as_mut()
+            .filter(|_| !self.closed.load(Ordering::Acquire))
             .ok_or_else(|| AppError::Connection("MySQL session is closed".into()))?;
         self.buffer.clear();
         let started = Instant::now();
         let limit = clamp_sql_row_limit(limit);
+        let mut budget = ResultRowBudget::default();
         let mut results = Vec::with_capacity(statements.len());
+        begin_execution(&self.active, exec_id).await;
         for sql in statements {
-            begin_execution(&self.active, exec_id).await;
+            if self.closed.load(Ordering::Acquire) || stop_requested(&self.active).await {
+                break;
+            }
             let statement_started = Instant::now();
-            let mut result = execute_one(conn, &sql, limit).await;
+            let command = if self.read_only {
+                readonly_statement(ENGINE, &sql)
+            } else {
+                Ok(sql.as_str())
+            };
+            let result = match command {
+                Ok(command) => tokio::select! {
+                    _ = self.terminate.notified() => {
+                        Err(Error::Other(Box::new(AppError::Connection("MySQL session closed while executing".into()))))
+                    }
+                    result = execute_one(conn, command, self.read_only, limit, &mut budget) => result,
+                },
+                Err(err) => Err(Error::Other(Box::new(err))),
+            };
+            if self.closed.load(Ordering::Acquire) {
+                break;
+            }
             if let Some(packet) = conn.last_ok_packet() {
                 self.in_transaction.store(
                     packet
@@ -757,9 +848,6 @@ impl SqlSession for MysqlSession {
                 );
             } else if matches!(&result, Err(Error::Server(err)) if err.code == 1213) {
                 self.in_transaction.store(false, Ordering::Release);
-            }
-            if end_execution(&self.active).await && result.is_ok() {
-                result = Err(Error::Other(Box::new(AppError::QueryCancelled)));
             }
             let result = result.map_err(|err| match err {
                 Error::Other(err) => match err.downcast::<AppError>() {
@@ -780,6 +868,7 @@ impl SqlSession for MysqlSession {
                 break;
             }
         }
+        end_execution(&self.active).await;
         Ok(batch_result(results, started, self.in_transaction()))
     }
 
@@ -787,10 +876,11 @@ impl SqlSession for MysqlSession {
         let mut guard = self.active.lock().await;
         if let Some(active) = guard
             .as_mut()
-            .filter(|active| active.id == exec_id && !active.cancelled)
+            .filter(|active| active.id == exec_id && !active.signalled)
         {
-            kill_query(&self.opts, self.connection_id).await?;
-            active.cancelled = true;
+            active.cancel_requested = true;
+            self.target.kill(&self.opts, false).await?;
+            active.signalled = true;
         }
         Ok(())
     }
@@ -819,12 +909,26 @@ impl SqlSession for MysqlSession {
     }
 
     async fn close(&self) -> Result<(), AppError> {
-        let conn = self.conn.lock().await.take();
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let running = self
+            .active
+            .try_lock()
+            .map_or(true, |active| active.is_some());
+        let termination = if running {
+            self.target.kill(&self.opts, true).await
+        } else {
+            Ok(())
+        };
+        self.terminate.notify_one();
+        if let Ok(mut slot) = tokio::time::timeout(CLOSE_TIMEOUT / 2, self.conn.lock()).await {
+            if let Some(conn) = slot.take() {
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT / 2, conn.disconnect()).await;
+            }
+        }
         self.buffer.clear();
         self.in_transaction.store(false, Ordering::Release);
-        if let Some(conn) = conn {
-            conn.disconnect().await.map_err(connection_error)?;
-        }
-        Ok(())
+        termination
     }
 }

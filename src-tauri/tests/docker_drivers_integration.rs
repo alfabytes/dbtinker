@@ -389,7 +389,7 @@ async fn contract(engine: Engine, port: &str) {
             vec![if pg {
                 "SELECT pg_sleep(15)".into()
             } else {
-                "SELECT SLEEP(15)".into()
+                "SELECT id FROM dt_rows WHERE SLEEP(15) = 0".into()
             }],
             1,
         )
@@ -419,6 +419,27 @@ async fn contract(engine: Engine, port: &str) {
         .await
         .unwrap();
     let s = ro.open_sql_session("ro".into()).await.unwrap();
+    for sql in [
+        "START TRANSACTION READ WRITE",
+        "SET TRANSACTION READ WRITE",
+        "RESET ALL",
+        "SET ROLE NONE",
+        "CREATE TEMPORARY TABLE dt_should_not_exist (id INT)",
+        "SELECT 1; SELECT 2",
+    ] {
+        let result = s
+            .execute_statements("ro-guard", vec![sql.into()], 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            result.results[0].error,
+            Some(AppError::ReadOnlyBlocked),
+            "{sql}"
+        );
+    }
+    run(&s, "START TRANSACTION READ ONLY").await;
+    run(&s, "/* a read */ SELECT 1").await;
+    run(&s, "ROLLBACK").await;
     let r = s
         .execute_statements("ro", vec!["INSERT INTO dt_parent VALUES (2)".into()], 1)
         .await
@@ -564,6 +585,13 @@ async fn mysql_verified_tls_over_ssh_with_password_and_pinned_consent() {
     secrets.ssh_password = Some(env("SSH_PASSWORD"));
     let dir = tempfile::tempdir().unwrap();
     let hosts = dir.path().join("known_hosts");
+    for mode in [HostKeyPolicy::TrustOnce, HostKeyPolicy::TrustAndSave] {
+        assert!(matches!(
+            connect_profile(&profile, &secrets, &hosts, mode).await,
+            Err(AppError::Validation(_))
+        ));
+    }
+    assert!(!hosts.exists());
     let fingerprint = match connect_profile(&profile, &secrets, &hosts, HostKeyPolicy::Strict).await
     {
         Err(AppError::UnknownSshHostKey {
@@ -602,5 +630,235 @@ async fn mysql_verified_tls_over_ssh_with_password_and_pinned_consent() {
     let db = connect_profile(&profile, &secrets, &hosts, HostKeyPolicy::Strict)
         .await
         .unwrap();
+    db.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL fixture"]
+async fn postgres_inherited_rows_do_not_offer_parent_identity() {
+    let p = profile(Engine::Postgres, "PG_PORT");
+    let dir = tempfile::tempdir().unwrap();
+    let db = connect_profile(
+        &p,
+        &secrets(),
+        &dir.path().join("hosts"),
+        HostKeyPolicy::Strict,
+    )
+    .await
+    .unwrap();
+    let s = db.open_sql_session("inheritance".into()).await.unwrap();
+    for sql in [
+        "DROP TABLE IF EXISTS dt_inherit_child",
+        "DROP TABLE IF EXISTS dt_inherit_parent",
+        "CREATE TABLE dt_inherit_parent (id int PRIMARY KEY, label text)",
+        "CREATE TABLE dt_inherit_child () INHERITS (dt_inherit_parent)",
+        "INSERT INTO dt_inherit_child VALUES (10, 'child')",
+        "DROP TABLE IF EXISTS dt_partition_root CASCADE",
+        "CREATE TABLE dt_partition_root (id int PRIMARY KEY, label text) PARTITION BY RANGE(id)",
+        "CREATE TABLE dt_partition_child PARTITION OF dt_partition_root FOR VALUES FROM (0) TO (50)",
+        "INSERT INTO dt_partition_root VALUES (10, 'partition')",
+    ] { run(&s, sql).await; }
+    let mut req = TablePageRequest {
+        schema: Some("public".into()),
+        table: "dt_inherit_parent".into(),
+        filters: vec![],
+        raw_where: None,
+        sorts: vec![],
+        page: 1,
+        page_size: 10,
+    };
+    let page = db.fetch_table_page(&req).await.unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert!(page.row_keys.is_empty() && !page.editable);
+    let key = vec![("id".into(), CellValue::Int("10".into()))];
+    let mut fetch = TableCellFetchRequest {
+        schema: req.schema.clone(),
+        table: req.table.clone(),
+        column: "label".into(),
+        pk: key.clone(),
+    };
+    assert!(matches!(
+        db.fetch_table_cell_value(&fetch).await,
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        db.commit_staged_changes(
+            req.schema.as_deref(),
+            &req.table,
+            &[StagedOp::Delete { pk: key }]
+        )
+        .await,
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        db.preview_staged_changes(
+            req.schema.as_deref(),
+            &req.table,
+            &[StagedOp::Delete {
+                pk: fetch.pk.clone()
+            }]
+        )
+        .await,
+        Err(AppError::Validation(_))
+    ));
+    req.table = "dt_partition_root".into();
+    let page = db.fetch_table_page(&req).await.unwrap();
+    assert!(page.editable && page.row_keys.len() == 1);
+    fetch.table = req.table;
+    assert_eq!(
+        db.fetch_table_cell_value(&fetch).await.unwrap(),
+        CellValue::text_from_str("partition")
+    );
+    db.disconnect().await.unwrap();
+}
+
+async fn editor_close_and_budget(engine: Engine, port: &str) {
+    let p = profile(engine, port);
+    let dir = tempfile::tempdir().unwrap();
+    let db = connect_profile(
+        &p,
+        &secrets(),
+        &dir.path().join("hosts"),
+        HostKeyPolicy::Strict,
+    )
+    .await
+    .unwrap();
+    let s = db
+        .open_sql_session("budget-and-close".into())
+        .await
+        .unwrap();
+    let sql = "SELECT REPEAT('x', 1000000) AS payload";
+    let output = s
+        .execute_statements("budget", vec![sql.into(); 45], 1)
+        .await
+        .unwrap();
+    assert!(output
+        .results
+        .iter()
+        .any(|entry| entry.truncated && entry.rows.is_empty()));
+    let first = output.results[0].result_id.as_deref().unwrap();
+    assert!(matches!(
+        s.fetch_buffered_cell(first, 0, 0).await.unwrap(),
+        CellValue::Text {
+            byte_len: 1_000_000,
+            truncated: false,
+            ..
+        }
+    ));
+    let slow = if engine == Engine::Postgres {
+        "SELECT pg_sleep(20)"
+    } else {
+        "SELECT SLEEP(20)"
+    };
+    let running = s.clone();
+    let job = tokio::spawn(async move {
+        running
+            .execute_statements("slow", vec![slow.into()], 1)
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(4), s.close())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), job)
+        .await
+        .unwrap()
+        .unwrap()
+        .ok();
+    assert!(matches!(
+        s.execute_statements("closed", vec!["SELECT 1".into()], 1)
+            .await,
+        Err(AppError::Connection(_))
+    ));
+    db.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL fixture"]
+async fn postgres_editor_close_and_budget() {
+    editor_close_and_budget(Engine::Postgres, "PG_PORT").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL fixture"]
+async fn mysql_editor_close_and_budget() {
+    editor_close_and_budget(Engine::Mysql, "MYSQL_PORT").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL fixture"]
+async fn mysql_late_cancel_preserves_success_and_stops_remaining_statements() {
+    let p = profile(Engine::Mysql, "MYSQL_PORT");
+    let dir = tempfile::tempdir().unwrap();
+    let db = connect_profile(
+        &p,
+        &secrets(),
+        &dir.path().join("hosts"),
+        HostKeyPolicy::Strict,
+    )
+    .await
+    .unwrap();
+    let s = db.open_sql_session("late-cancel".into()).await.unwrap();
+    let running = s.clone();
+    let job = tokio::spawn(async move {
+        running
+            .execute_statements(
+                "sleep",
+                vec!["SELECT SLEEP(10)".into(), "SELECT 123".into()],
+                10,
+            )
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    s.cancel_execution("sleep").await.unwrap();
+    let batch = tokio::time::timeout(std::time::Duration::from_secs(4), job)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.results.len(), 1);
+    assert!(batch.results[0].error.is_none());
+    assert_eq!(batch.results[0].rows[0][0], CellValue::Int("1".into()));
+    db.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL fixture"]
+async fn mysql_refuses_to_cancel_a_thread_without_its_marker() {
+    let p = profile(Engine::Mysql, "MYSQL_PORT");
+    let dir = tempfile::tempdir().unwrap();
+    let db = connect_profile(
+        &p,
+        &secrets(),
+        &dir.path().join("hosts"),
+        HostKeyPolicy::Strict,
+    )
+    .await
+    .unwrap();
+    let s = db.open_sql_session("lost-marker".into()).await.unwrap();
+    run(&s, "SELECT RELEASE_ALL_LOCKS()").await;
+    let running = s.clone();
+    let job = tokio::spawn(async move {
+        running
+            .execute_statements(
+                "sleep",
+                vec!["SELECT SLEEP(1)".into(), "SELECT 123".into()],
+                10,
+            )
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(matches!(
+        s.cancel_execution("sleep").await,
+        Err(AppError::Connection(_))
+    ));
+    let batch = tokio::time::timeout(std::time::Duration::from_secs(4), job)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.results.len(), 1);
+    assert_eq!(batch.results[0].rows[0][0], CellValue::Int("0".into()));
     db.disconnect().await.unwrap();
 }

@@ -54,6 +54,7 @@ pub async fn connect_profile_with_fingerprint(
 
     let (host, port) = network::endpoint(profile)?;
     let tunnel = if let Some(config) = &profile.ssh {
+        crate::ssh::validate_trust_approval(trust_policy, expected_fingerprint)?;
         let secret =
             match config.auth_method {
                 SshAuthMethod::Password => {
@@ -98,6 +99,49 @@ pub const DEFAULT_SQL_ROW_LIMIT: usize = 1_000;
 
 /// Maximum rows retained per ad-hoc SQL statement result buffer.
 pub const MAX_SQL_ROW_LIMIT: usize = 10_000;
+
+/// Retained row budget per execution batch, across all statements.
+pub const MAX_SQL_BATCH_ROW_BYTES: usize = 32 * 1024 * 1024;
+
+pub(super) struct ResultRowBudget(usize);
+
+impl Default for ResultRowBudget {
+    fn default() -> Self {
+        Self(MAX_SQL_BATCH_ROW_BYTES)
+    }
+}
+
+impl ResultRowBudget {
+    fn retain(&mut self, row: &[CellValue]) -> bool {
+        let mut bytes = std::mem::size_of::<Vec<CellValue>>() * 2;
+        for cell in row {
+            let (full, preview) = match cell {
+                CellValue::Text { value, .. } | CellValue::Json { value, .. } => (
+                    value.capacity(),
+                    value.len().min(crate::types::TEXT_TRUNCATE_BYTES),
+                ),
+                CellValue::Binary { preview_hex, .. } => (
+                    preview_hex.capacity(),
+                    preview_hex.len().min(MAX_BINARY_PREVIEW_HEX_CHARS),
+                ),
+                CellValue::Int(value) | CellValue::Decimal(value) | CellValue::Temporal(value) => {
+                    (value.capacity(), value.len())
+                }
+                _ => (0, 0),
+            };
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<CellValue>() * 2)
+                .saturating_add(full)
+                .saturating_add(preview);
+        }
+        if let Some(remaining) = self.0.checked_sub(bytes) {
+            self.0 = remaining;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 const MAX_BINARY_PREVIEW_HEX_CHARS: usize = 64;
 
@@ -155,6 +199,14 @@ pub trait DatabaseDriver: Send + Sync {
         req: &TableCellFetchRequest,
     ) -> Result<CellValue, AppError>;
     async fn peek_foreign_key(&self, req: &FkPeekRequest) -> Result<Option<RowRecord>, AppError>;
+    async fn preview_staged_changes(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        ops: &[StagedOp],
+    ) -> Result<Vec<String>, AppError> {
+        crate::sql::dml::render_staged_preview(self.engine(), schema, table, ops)
+    }
     async fn commit_staged_changes(
         &self,
         schema: Option<&str>,
@@ -568,9 +620,9 @@ impl ConnectionRegistry {
             (connections.remove(connection_id).map(|c| c.driver), removed)
         };
 
-        for session in sessions_to_close {
-            let _ = session.close().await;
-        }
+        let _ =
+            futures_util::future::join_all(sessions_to_close.iter().map(|session| session.close()))
+                .await;
 
         if let Some(drv) = driver {
             drv.disconnect().await?;
@@ -600,9 +652,8 @@ impl ConnectionRegistry {
             (drivers, sessions)
         };
 
-        for session in sessions {
-            let _ = session.close().await;
-        }
+        let _ =
+            futures_util::future::join_all(sessions.iter().map(|session| session.close())).await;
 
         let mut first_err: Option<AppError> = None;
         for drv in drivers {
