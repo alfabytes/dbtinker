@@ -1,0 +1,541 @@
+import { useEffect, useRef, useState } from "react";
+import { useVirtualizer, type Rect } from "@tanstack/react-virtual";
+import { save } from "@tauri-apps/plugin-dialog";
+import {
+  ipc,
+  type AppError,
+  type CellValue,
+  type ExecutionBatchResult,
+  type ExportFormat,
+  type StatementResult,
+} from "../../lib/ipc";
+import { Modal } from "../ConnectionModal/Modal";
+import {
+  CellInspectorPopover,
+  type CellInspectorPopoverProps,
+} from "../DataGrid/CellInspectorPopover";
+import { CellRenderer } from "../DataGrid/CellRenderer";
+import { cellText, errorText } from "../DataGrid/cells";
+import "../DataGrid/data-grid.css";
+
+function formatSqlError(error: AppError | string): string {
+  if (typeof error === "string") return error;
+  if (error.kind === "readOnlyBlocked") return "Connection is read-only.";
+  if (error.kind === "queryCancelled") return "Query cancelled.";
+  return errorText(error);
+}
+
+const ROW_HEIGHT = 32;
+const COLUMN_WIDTH = 180;
+const FALLBACK_RECT: Rect = { width: 1200, height: 360 };
+
+function observeViewportRect<T extends Element>(
+  instance: { scrollElement: T | null; targetWindow: (Window & typeof globalThis) | null },
+  cb: (rect: Rect) => void,
+) {
+  const element = instance.scrollElement as HTMLElement | null;
+  const win = instance.targetWindow;
+  if (!element || !win) return;
+  const report = () => {
+    const width = element.clientWidth;
+    const height = element.clientHeight;
+    cb(
+      width === 0 && height === 0
+        ? FALLBACK_RECT
+        : { width: Math.round(width), height: Math.round(height) },
+    );
+  };
+  report();
+  if (!win.ResizeObserver) return () => {};
+  const observer = new win.ResizeObserver(report);
+  observer.observe(element);
+  return () => observer.disconnect();
+}
+
+function ResultExportModal({
+  sessionId,
+  resultId,
+  onClose,
+}: {
+  sessionId: string;
+  resultId: string;
+  onClose: () => void;
+}) {
+  const [format, setFormat] = useState<ExportFormat>("csv");
+  const [tableName, setTableName] = useState("query_result");
+  const [busy, setBusy] = useState(false);
+  const [rows, setRows] = useState<number | null>(null);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const alive = useRef(true);
+  const choosing = useRef(false);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  async function start() {
+    if (choosing.current || busy) return;
+    const targetTable = tableName.trim() || "query_result";
+    choosing.current = true;
+    setBusy(true);
+    setError("");
+    setStatus("");
+    setRows(null);
+    try {
+      const extension = format === "sql_insert" ? "sql" : format;
+      const destPath = await save({
+        title: "Export result",
+        defaultPath: `${targetTable}.${extension}`,
+        filters: [
+          {
+            name: format === "sql_insert" ? "SQL" : format.toUpperCase(),
+            extensions: [extension],
+          },
+        ],
+      });
+      if (!destPath || !alive.current) return;
+      const summary = await ipc.exportSqlResult(
+        sessionId,
+        resultId,
+        format,
+        targetTable,
+        destPath,
+      );
+      if (alive.current) {
+        setRows(summary.rowsExported);
+        setStatus(`Saved to ${summary.destPath}`);
+      }
+    } catch (reason) {
+      if (alive.current) {
+        setError(errorText(reason));
+      }
+    } finally {
+      choosing.current = false;
+      if (alive.current) {
+        setBusy(false);
+      }
+    }
+  }
+
+  return (
+    <Modal
+      title="Export result"
+      onCancel={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <fieldset className="form-grid" disabled={busy}>
+        <label>
+          Format
+          <select
+            value={format}
+            onChange={(event) => setFormat(event.target.value as ExportFormat)}
+          >
+            <option value="csv">CSV</option>
+            <option value="json">JSON</option>
+            <option value="sql_insert">SQL INSERT</option>
+          </select>
+        </label>
+        <label>
+          Table name
+          <input
+            value={tableName}
+            onChange={(event) => setTableName(event.target.value)}
+          />
+        </label>
+      </fieldset>
+      {rows !== null && <p role="status">{rows} rows exported</p>}
+      {status && <p role="status">{status}</p>}
+      {error && <p role="alert">{error}</p>}
+      <div className="modal-actions">
+        <button type="button" disabled={busy} onClick={onClose}>
+          Close
+        </button>
+        <button
+          type="button"
+          className="primary"
+          disabled={busy}
+          onClick={() => void start()}
+        >
+          Choose destination &amp; export
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function ResultGrid({
+  result,
+  label,
+  onInspectCell,
+}: {
+  result: StatementResult;
+  label: string;
+  onInspectCell: (value: CellValue, rowIdx: number, colIdx: number) => void;
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const rowVirtualizer = useVirtualizer({
+    count: result.rows.length,
+    getScrollElement: () => viewport.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 8,
+    observeElementRect: observeViewportRect,
+  });
+  const columnVirtualizer = useVirtualizer({
+    horizontal: true,
+    count: result.columns.length,
+    getScrollElement: () => viewport.current,
+    estimateSize: () => COLUMN_WIDTH,
+    overscan: 4,
+    observeElementRect: observeViewportRect,
+  });
+
+  return (
+    <div
+      className="grid-viewport sql-result-grid"
+      ref={viewport}
+      role="grid"
+      aria-label={label}
+      aria-rowcount={result.rows.length + 1}
+      aria-colcount={result.columns.length}
+    >
+      <div
+        style={{
+          height: rowVirtualizer.getTotalSize() + ROW_HEIGHT,
+          width: columnVirtualizer.getTotalSize(),
+          position: "relative",
+        }}
+      >
+        <div
+          className="grid-header"
+          role="row"
+          aria-rowindex={1}
+          style={{
+            height: ROW_HEIGHT,
+            width: columnVirtualizer.getTotalSize(),
+          }}
+        >
+          {columnVirtualizer.getVirtualItems().map((virtualColumn) => {
+            const name = result.columns[virtualColumn.index] ?? "";
+            return (
+              <div
+                key={virtualColumn.index}
+                role="columnheader"
+                aria-colindex={virtualColumn.index + 1}
+                className="grid-header-cell sql-result-header-cell"
+                style={{
+                  position: "absolute",
+                  left: virtualColumn.start,
+                  width: virtualColumn.size,
+                  height: ROW_HEIGHT,
+                }}
+              >
+                <span>{name}</span>
+              </div>
+            );
+          })}
+        </div>
+        {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+          const rowIndex = virtualRow.index;
+          const row = result.rows[rowIndex] ?? [];
+          return (
+            <div
+              key={rowIndex}
+              role="row"
+              aria-rowindex={rowIndex + 2}
+              className="grid-row"
+              style={{
+                position: "absolute",
+                top: virtualRow.start + ROW_HEIGHT,
+                height: ROW_HEIGHT,
+                width: columnVirtualizer.getTotalSize(),
+              }}
+            >
+              {columnVirtualizer.getVirtualItems().map((virtualColumn) => {
+                const colIndex = virtualColumn.index;
+                const cell = row[colIndex] ?? ({ kind: "null" } as CellValue);
+                const colName = result.columns[colIndex] ?? `col_${colIndex + 1}`;
+                const canInspect = !!result.resultId;
+                return (
+                  <div
+                    key={colIndex}
+                    role="gridcell"
+                    tabIndex={0}
+                    aria-colindex={colIndex + 1}
+                    aria-label={`${colName}: ${cellText(cell)}`}
+                    className="grid-cell"
+                    style={{
+                      position: "absolute",
+                      left: virtualColumn.start,
+                      width: virtualColumn.size,
+                      height: ROW_HEIGHT,
+                    }}
+                    onDoubleClick={() => {
+                      if (canInspect) onInspectCell(cell, rowIndex, colIndex);
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        canInspect &&
+                        !(event.target as HTMLElement).closest("button")
+                      ) {
+                        event.preventDefault();
+                        onInspectCell(cell, rowIndex, colIndex);
+                      }
+                    }}
+                  >
+                    <CellRenderer
+                      value={cell}
+                      onInspect={
+                        canInspect
+                          ? () => onInspectCell(cell, rowIndex, colIndex)
+                          : undefined
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+      {result.rows.length === 0 && <p className="grid-empty">No rows.</p>}
+    </div>
+  );
+}
+
+export interface ResultPaneProps {
+  sessionId: string;
+  batch?: ExecutionBatchResult;
+  topError?: AppError | string | null;
+  statusNote?: string;
+  running: boolean;
+  onFetchMore?: () => void;
+}
+
+type ActiveSubTab =
+  | { kind: "result"; index: number }
+  | { kind: "messages" };
+
+export function ResultPane({
+  sessionId,
+  batch,
+  topError,
+  statusNote,
+  running,
+  onFetchMore,
+}: ResultPaneProps) {
+  const rowResults = (batch?.results ?? []).filter(
+    (item) => !item.error && (item.columns.length > 0 || item.rows.length > 0),
+  );
+  const failedStatement = batch?.results.find((item) => item.error);
+  const [subTab, setSubTab] = useState<ActiveSubTab>({
+    kind: "result",
+    index: 0,
+  });
+  const [inspector, setInspector] =
+    useState<Omit<CellInspectorPopoverProps, "onClose">>();
+  const [exportResultId, setExportResultId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setInspector(undefined);
+    setExportResultId(null);
+    if (!batch) {
+      setSubTab({ kind: "messages" });
+      return;
+    }
+    const nextRowResults = batch.results.filter(
+      (item) => !item.error && (item.columns.length > 0 || item.rows.length > 0),
+    );
+    if (nextRowResults.length > 0) {
+      setSubTab({ kind: "result", index: 0 });
+    } else {
+      setSubTab({ kind: "messages" });
+    }
+  }, [batch]);
+
+  if (!batch && !topError && !statusNote) {
+    return (
+      <div className="sql-result-pane sql-result-empty">
+        <p className="muted">
+          Press <kbd>⌘↵</kbd> to run statement at cursor or <kbd>⇧⌘↵</kbd> to
+          run full script.
+        </p>
+      </div>
+    );
+  }
+
+  const activeResult =
+    subTab.kind === "result" ? rowResults[subTab.index] : undefined;
+  const alertMessage = topError
+    ? formatSqlError(topError)
+    : subTab.kind !== "messages" && failedStatement?.error
+      ? formatSqlError(failedStatement.error)
+      : "";
+
+  function openInspector(
+    resultId: string | null | undefined,
+    value: CellValue,
+    rowIdx: number,
+    colIdx: number,
+  ) {
+    if (!resultId) return;
+    setInspector({
+      value,
+      loadFull: () => ipc.fetchBufferedCell(sessionId, resultId, rowIdx, colIdx),
+    });
+  }
+
+  return (
+    <div className="sql-result-pane">
+      {alertMessage && (
+        <div className="grid-error" role="alert">
+          {alertMessage}
+        </div>
+      )}
+      {statusNote && !alertMessage && (
+        <div className="sql-status-note" role="status">
+          {statusNote}
+        </div>
+      )}
+      {batch && (
+        <>
+          <div className="grid-toolbar sql-result-toolbar">
+            <div role="tablist" aria-label="Query results">
+              {rowResults.map((_, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  role="tab"
+                  aria-selected={
+                    subTab.kind === "result" && subTab.index === idx
+                  }
+                  onClick={() => setSubTab({ kind: "result", index: idx })}
+                >
+                  {`Result ${idx + 1}`}
+                </button>
+              ))}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subTab.kind === "messages"}
+                onClick={() => setSubTab({ kind: "messages" })}
+              >
+                Messages
+              </button>
+            </div>
+            <span className="bar-spacer" />
+            {activeResult ? (
+              <>
+                <span className="muted">
+                  {activeResult.rows.length.toLocaleString()} rows ·{" "}
+                  {activeResult.elapsedMs}ms
+                </span>
+                <button
+                  type="button"
+                  disabled={running || !activeResult.resultId}
+                  onClick={() =>
+                    activeResult.resultId &&
+                    setExportResultId(activeResult.resultId)
+                  }
+                >
+                  Export
+                </button>
+              </>
+            ) : (
+              <span className="muted">
+                {batch.results.length}{" "}
+                {batch.results.length === 1 ? "statement" : "statements"} ·{" "}
+                {batch.totalElapsedMs}ms
+              </span>
+            )}
+          </div>
+
+          {activeResult ? (
+            <>
+              {activeResult.truncated && (
+                <div className="sql-truncation-banner" role="status">
+                  <span>
+                    Showing first {activeResult.rows.length.toLocaleString()}{" "}
+                    rows (capped at {activeResult.rowLimit.toLocaleString()}{" "}
+                    rows).
+                  </span>
+                  {onFetchMore && activeResult.rowLimit < 10_000 && (
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={onFetchMore}
+                    >
+                      Fetch up to 10,000
+                    </button>
+                  )}
+                </div>
+              )}
+              <ResultGrid
+                key={
+                  activeResult.resultId ??
+                  `result-${subTab.kind === "result" ? subTab.index : 0}`
+                }
+                result={activeResult}
+                label={`Result ${(subTab.kind === "result" ? subTab.index : 0) + 1}`}
+                onInspectCell={(value, rowIdx, colIdx) =>
+                  openInspector(activeResult.resultId, value, rowIdx, colIdx)
+                }
+              />
+            </>
+          ) : (
+            <div className="sql-messages-view">
+              {batch.results.length === 0 ? (
+                <p className="muted">No statements executed.</p>
+              ) : (
+                <ol className="sql-messages-list">
+                  {batch.results.map((stmt, idx) => {
+                    const summary = stmt.error
+                      ? `Error: ${formatSqlError(stmt.error)}`
+                      : stmt.columns.length > 0
+                        ? `${stmt.rows.length.toLocaleString()} row${stmt.rows.length === 1 ? "" : "s"}${stmt.truncated ? ` (truncated at ${stmt.rowLimit.toLocaleString()})` : ""}`
+                        : stmt.rowsAffected != null
+                          ? `${stmt.rowsAffected.toLocaleString()} row${stmt.rowsAffected === 1 ? "" : "s"} affected`
+                          : "OK";
+                    return (
+                      <li
+                        key={idx}
+                        role={stmt.error ? "alert" : undefined}
+                        className={`sql-message-item ${stmt.error ? "has-error" : ""}`}
+                      >
+                        <div className="sql-message-meta">
+                          <strong>{summary}</strong>
+                          <span>{stmt.elapsedMs}ms</span>
+                        </div>
+                        <pre className="sql-message-sql">{stmt.statement}</pre>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {inspector && (
+        <CellInspectorPopover
+          value={inspector.value}
+          loadFull={inspector.loadFull}
+          onClose={() => setInspector(undefined)}
+        />
+      )}
+      {exportResultId && (
+        <ResultExportModal
+          sessionId={sessionId}
+          resultId={exportResultId}
+          onClose={() => setExportResultId(null)}
+        />
+      )}
+    </div>
+  );
+}

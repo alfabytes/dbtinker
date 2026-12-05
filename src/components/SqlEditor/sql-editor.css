@@ -1,0 +1,237 @@
+.sql-editor-tab {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sql-editor-toolbar {
+  flex-wrap: wrap;
+}
+
+.sql-tx-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+
+:root[data-theme="dark"] .sql-tx-badge {
+  background: #452b09;
+  color: #fcd34d;
+  border-color: #b45309;
+}
+
+.sql-running-pill {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.sql-dialect-badge {
+  font-size: 10px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.sql-editor-surface {
+  flex: 1 1 48%;
+  min-height: 120px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+
+.sql-editor-mount {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sql-editor-mount .cm-editor {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.sql-editor-mount .cm-editor.cm-focused {
+  outline: none;
+}
+
+.sql-editor-mount .cm-scroller {
+  overflow: auto;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.sql-editor-mount .cm-gutters {
+  background: var(--surface);
+  color: var(--muted);
+  border-right: 1px solid var(--border);
+}
+
+.sql-editor-mount .cm-activeLine {
+  background: color-mix(in srgb, var(--hover) 45%, transparent);
+}
+
+.sql-editor-mount .cm-activeLineGutter {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.sql-editor-mount .cm-error-line {
+  background: color-mix(in srgb, #dc2626 16%, transparent);
+  box-shadow: inset 3px 0 0 #dc2626;
+}
+
+.sql-editor-mount .cm-sql-keyword {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.sql-editor-mount .cm-sql-type,
+.sql-editor-mount .cm-sql-builtin {
+  color: #0f766e;
+}
+
+.sql-editor-mount .cm-sql-string {
+  color: #b45309;
+}
+
+.sql-editor-mount .cm-sql-number,
+.sql-editor-mount .cm-sql-bool {
+  color: #7c3aed;
+}
+
+.sql-editor-mount .cm-sql-null,
+.sql-editor-mount .cm-sql-comment {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.sql-editor-mount .cm-sql-quoted,
+.sql-editor-mount .cm-sql-param {
+  color: var(--accent);
+}
+
+.sql-editor-mount .cm-sql-bracket-match {
+  background: var(--accent-soft);
+  outline: 1px solid var(--accent);
+}
+
+:root[data-theme="dark"] .sql-editor-mount .cm-sql-keyword {
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] .sql-editor-mount .cm-sql-type,
+:root[data-theme="dark"] .sql-editor-mount .cm-sql-builtin {
+  color: #5eead4;
+}
+
+:root[data-theme="dark"] .sql-editor-mount .cm-sql-string {
+  color: #fcd34d;
+}
+
+:root[data-theme="dark"] .sql-editor-mount .cm-sql-number,
+:root[data-theme="dark"] .sql-editor-mount .cm-sql-bool {
+  color: #c4b5fd;
+}
+
+.sql-result-pane {
+  flex: 1 1 52%;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sql-result-empty {
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+}
+
+.sql-result-header-cell {
+  padding: 0 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sql-result-header-cell > span {
+  margin: 0;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-truncation-banner,
+.sql-status-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 10px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.sql-messages-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px;
+}
+
+.sql-messages-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sql-message-item {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 10px;
+  background: var(--surface);
+}
+
+.sql-message-item.has-error {
+  border-color: #dc2626;
+}
+
+.sql-message-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  margin-bottom: 5px;
+}
+
+.sql-message-meta > span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sql-message-sql {
+  margin: 0;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}

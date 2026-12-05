@@ -12,6 +12,7 @@ import { useConnectionsStore } from "../../state/connections";
 import { PaneTabBar } from "./PaneTabBar";
 import { DataGridTab } from "../DataGrid/DataGridTab";
 import { DefinitionView } from "../DefinitionView/DefinitionView";
+import { SqlEditorTab } from "../SqlEditor/SqlEditorTab";
 
 export interface WorkspaceSlots {
   table?: (tab: TableTab) => ReactNode;
@@ -133,7 +134,11 @@ function WorkspaceNode({
           <DataGridTab key={tab.id} tab={tab} />
         )
       ) : tab.type === "sql" ? (
-        props.slots?.sql?.(tab)
+        props.slots?.sql ? (
+          props.slots.sql(tab)
+        ) : (
+          <SqlEditorTab key={tab.id} tab={tab} />
+        )
       ) : props.slots?.definition ? (
         props.slots.definition(tab)
       ) : (
