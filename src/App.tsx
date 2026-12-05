@@ -293,9 +293,17 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     async (paneId: string, tabId: string) => {
       if (lifecycleBusy.current) return;
       lifecycleBusy.current = true;
+      let release: (() => void) | undefined;
       try {
         const tab = useWorkspaceStore.getState().tabs[tabId];
         if (!tab) return;
+        release = useStagedEditsStore.getState().lockTabsForClose([tabId]);
+        if (!release) {
+          setNotice(
+            "A table commit is in progress. Wait for it to finish, then retry.",
+          );
+          return;
+        }
         const activity = await ipc.getSqlActivity();
         const work = useWorkspaceStore
           .getState()
@@ -315,6 +323,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       } catch (error) {
         report(error);
       } finally {
+        release?.();
         lifecycleBusy.current = false;
       }
     },
@@ -324,7 +333,22 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     async (activity: AppCloseRequest) => {
       if (lifecycleBusy.current) return;
       lifecycleBusy.current = true;
+      let release: (() => void) | undefined;
       try {
+        release = useStagedEditsStore
+          .getState()
+          .lockTabsForClose([
+            ...new Set([
+              ...Object.keys(useWorkspaceStore.getState().tabs),
+              ...Object.keys(useStagedEditsStore.getState().commits),
+            ]),
+          ]);
+        if (!release) {
+          setNotice(
+            "A table commit is in progress. Wait for it to finish, then retry.",
+          );
+          return;
+        }
         const ids = sessionIds(activity);
         const work = useWorkspaceStore
           .getState()
@@ -348,6 +372,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       } catch (error) {
         report(error);
       } finally {
+        release?.();
         lifecycleBusy.current = false;
       }
     },
@@ -403,10 +428,20 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   async function disconnect(connectionId: string) {
     if (lifecycleBusy.current) return false;
     lifecycleBusy.current = true;
+    let release: (() => void) | undefined;
     try {
       const tabs = Object.values(useWorkspaceStore.getState().tabs).filter(
         (tab) => tab.connectionId === connectionId,
       );
+      release = useStagedEditsStore
+        .getState()
+        .lockTabsForClose(tabs.map((tab) => tab.id));
+      if (!release) {
+        setNotice(
+          "A table commit is in progress. Wait for it to finish, then retry.",
+        );
+        return false;
+      }
       const work = useWorkspaceStore
         .getState()
         .hasUnsavedWork(
@@ -449,6 +484,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       report(error);
       return false;
     } finally {
+      release?.();
       lifecycleBusy.current = false;
     }
   }

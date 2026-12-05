@@ -49,7 +49,7 @@ beforeEach(() => {
   useWorkspaceStore
     .getState()
     .restoreWorkspace({ tabs: [], sidebarOpen: true });
-  useStagedEditsStore.setState({ tabs: {} });
+  useStagedEditsStore.setState({ tabs: {}, commits: {}, closingTabs: {} });
   vi.spyOn(ipc, "listProfiles").mockResolvedValue([profile]);
   vi.spyOn(ipc, "keychainStatus").mockResolvedValue({ available: false });
   vi.spyOn(ipc, "listSavedQueries").mockResolvedValue([]);
@@ -141,7 +141,10 @@ it("reconnects with the edited profile when Connect is chosen for an open databa
 });
 
 it("binds an unscoped saved query to the connection chosen from its Reconnect action", async () => {
-  vi.mocked(ipc.loadWorkspace).mockResolvedValue({ tabs: [], sidebarOpen: true });
+  vi.mocked(ipc.loadWorkspace).mockResolvedValue({
+    tabs: [],
+    sidebarOpen: true,
+  });
   vi.mocked(ipc.listSavedQueries).mockResolvedValue([
     { id: "global", title: "Global query", sql: "SELECT 5", updatedAt: "" },
   ]);
@@ -232,12 +235,12 @@ it("guards native tab close with backend running SQL and staged edits, then clos
   act(() => {
     useStagedEditsStore.getState().stageInsertRow("sql", []);
   });
-  onCloseTab();
+  act(() => onCloseTab());
   await waitFor(() => expect(window.confirm).toHaveBeenCalled());
   expect(useWorkspaceStore.getState().tabs.sql).toBeTruthy();
   expect(ipc.closeSqlSession).not.toHaveBeenCalled();
   vi.mocked(window.confirm).mockReturnValue(true);
-  onCloseTab();
+  act(() => onCloseTab());
   await waitFor(() =>
     expect(useWorkspaceStore.getState().tabs.sql).toBeUndefined(),
   );
@@ -253,17 +256,21 @@ it("cancels app exit when work exists and, on consent, flushes the final snapsho
   vi.spyOn(window, "confirm").mockReturnValue(false);
   render(<App />);
   await screen.findByRole("button", { name: "Reconnect" });
-  onAppClose({
-    openTransactionSessionIds: ["sql"],
-    runningSqlSessionIds: ["backend-only"],
-  });
+  act(() =>
+    onAppClose({
+      openTransactionSessionIds: ["sql"],
+      runningSqlSessionIds: ["backend-only"],
+    }),
+  );
   await waitFor(() => expect(window.confirm).toHaveBeenCalled());
   expect(ipc.confirmAppClose).not.toHaveBeenCalled();
   vi.mocked(window.confirm).mockReturnValue(true);
-  onAppClose({
-    openTransactionSessionIds: ["sql"],
-    runningSqlSessionIds: ["backend-only"],
-  });
+  act(() =>
+    onAppClose({
+      openTransactionSessionIds: ["sql"],
+      runningSqlSessionIds: ["backend-only"],
+    }),
+  );
   await waitFor(() =>
     expect(ipc.confirmAppClose).toHaveBeenCalledWith(
       ["sql", "backend-only"],
@@ -334,7 +341,9 @@ it("confirms staged edits on quit even without any backend SQL sessions", async 
   act(() => {
     useStagedEditsStore.getState().stageInsertRow("sql", []);
   });
-  onAppClose({ openTransactionSessionIds: [], runningSqlSessionIds: [] });
+  act(() =>
+    onAppClose({ openTransactionSessionIds: [], runningSqlSessionIds: [] }),
+  );
   await waitFor(() => expect(window.confirm).toHaveBeenCalledOnce());
   expect(ipc.confirmAppClose).not.toHaveBeenCalled();
 });
@@ -457,3 +466,58 @@ it("falls back to memory-only connection if the keychain disappears during save"
   );
   expect(useConnectionsStore.getState().keychainAvailable).toBe(false);
 });
+
+it.each(["close", "disconnect", "quit"])(
+  "retains an in-flight table commit on %s intent",
+  async (intent) => {
+    const disconnect = vi.spyOn(ipc, "disconnectProfile").mockResolvedValue();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<App slots={{ table: () => <p>Table fixture</p> }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+    await waitFor(() =>
+      expect(useWorkspaceStore.getState().tabs.sql.connectionId).toBe("live"),
+    );
+    let resolve!: () => void;
+    let pending!: Promise<boolean>;
+    act(() => {
+      useWorkspaceStore
+        .getState()
+        .openTab({
+          id: "grid",
+          title: "users",
+          type: "table",
+          table: "users",
+          profileId: "local",
+          connectionId: "live",
+        });
+      useStagedEditsStore.getState().stageInsertRow("grid");
+      pending = useStagedEditsStore.getState().commitTab(
+        "grid",
+        () =>
+          new Promise<void>((yes) => {
+            resolve = yes;
+          }),
+      );
+    });
+    if (intent === "close") act(() => onCloseTab());
+    else if (intent === "quit")
+      act(() =>
+        onAppClose({ openTransactionSessionIds: [], runningSqlSessionIds: [] }),
+      );
+    else {
+      fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    }
+    expect(
+      await screen.findByText(/table commit is in progress/i),
+    ).toBeTruthy();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(useWorkspaceStore.getState().tabs.grid.connectionId).toBe("live");
+    expect(useStagedEditsStore.getState().pendingCount("grid")).toBe(1);
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(ipc.confirmAppClose).not.toHaveBeenCalled();
+    await act(async () => {
+      resolve();
+      await pending;
+    });
+  },
+);

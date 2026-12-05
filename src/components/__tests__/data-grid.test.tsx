@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -55,7 +56,7 @@ beforeEach(() => {
   vi.mocked(save).mockResolvedValue("/tmp/users.csv");
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1400);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
-  useStagedEditsStore.setState({ tabs: {} });
+  useStagedEditsStore.setState({ tabs: {}, commits: {}, closingTabs: {} });
   useWorkspaceStore
     .getState()
     .restoreWorkspace({ tabs: [], sidebarOpen: true });
@@ -779,5 +780,134 @@ it("peeks the staged FK value shown in the cell", async () => {
       "live",
       expect.objectContaining({ values: [text("Bob")] }),
     ),
+  );
+});
+it.each(["success", "failure"])(
+  "locks commits across remount and refreshes the remounted grid after %s",
+  async (outcome) => {
+    let resolve!: (value: {
+      deleted: number;
+      updated: number;
+      inserted: number;
+      elapsedMs: number;
+    }) => void;
+    let reject!: (error: unknown) => void;
+    vi.mocked(ipc.commitStagedChanges).mockImplementationOnce(
+      () =>
+        new Promise((yes, no) => {
+          resolve = yes;
+          reject = no;
+        }),
+    );
+    const first = render(<DataGridTab tab={tab} />);
+    await editName();
+    fireEvent.click(screen.getByRole("button", { name: "Commit ⌘S" }));
+    first.unmount();
+    render(<DataGridTab tab={tab} />);
+    await screen.findByRole("gridcell", { name: "name: Bob" });
+    fireEvent.doubleClick(screen.getByRole("gridcell", { name: "name: Bob" }));
+    expect(screen.queryByLabelText("Edit name")).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "+ Add Row" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    fireEvent.keyDown(document, { key: "s", metaKey: true });
+    expect(ipc.commitStagedChanges).toHaveBeenCalledTimes(1);
+    const calls = vi.mocked(ipc.fetchTablePage).mock.calls.length;
+    if (outcome === "success") {
+      page.rows[0][1] = text("Bob");
+      await act(async () =>
+        resolve({ deleted: 0, updated: 1, inserted: 0, elapsedMs: 1 }),
+      );
+      await waitFor(() =>
+        expect(ipc.fetchTablePage).toHaveBeenCalledTimes(calls + 1),
+      );
+      expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(0);
+    } else {
+      await act(async () =>
+        reject({ kind: "sql", data: { message: "deferred failure" } }),
+      );
+      expect(await screen.findByText("deferred failure")).toBeTruthy();
+      expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(1);
+    }
+  },
+);
+it("ignores a late full-cell response after editing another cell", async () => {
+  page.rows[0][1] = text("preview", true);
+  let resolve!: (value: CellValue) => void;
+  vi.mocked(ipc.fetchTableCellValue).mockImplementationOnce(
+    () =>
+      new Promise((yes) => {
+        resolve = yes;
+      }),
+  );
+  render(<DataGridTab tab={tab} />);
+  fireEvent.doubleClick(
+    await screen.findByRole("gridcell", { name: "name: preview" }),
+  );
+  fireEvent.doubleClick(screen.getByRole("gridcell", { name: "empty:" }));
+  fireEvent.change(screen.getByLabelText("Edit empty"), {
+    target: { value: "new draft" },
+  });
+  await act(async () => resolve(text("late full name")));
+  expect((screen.getByLabelText("Edit empty") as HTMLInputElement).value).toBe(
+    "new draft",
+  );
+  expect(screen.queryByLabelText("Edit name")).toBeNull();
+});
+it.each(["Escape", "delete", "navigate", "Set NULL"])(
+  "invalidates a pending full-cell edit on %s",
+  async (action) => {
+    page.rows[0][1] = text("preview", true);
+    let resolve!: (value: CellValue) => void;
+    vi.mocked(ipc.fetchTableCellValue).mockImplementationOnce(
+      () =>
+        new Promise((yes) => {
+          resolve = yes;
+        }),
+    );
+    render(<DataGridTab tab={tab} />);
+    const cell = await screen.findByRole("gridcell", { name: "name: preview" });
+    fireEvent.doubleClick(cell);
+    if (action === "Escape") fireEvent.keyDown(cell, { key: "Escape" });
+    else if (action === "delete")
+      fireEvent.click(screen.getByRole("button", { name: "Delete row 1" }));
+    else if (action === "navigate")
+      fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    else fireEvent.keyDown(cell, { key: "Delete", altKey: true });
+    await act(async () => resolve(text("late full name")));
+    expect(screen.queryByLabelText("Edit name")).toBeNull();
+  },
+);
+it("restores accepted raw WHERE after the table remounts", async () => {
+  const first = render(<DataGridTab tab={tab} />);
+  await screen.findByRole("gridcell", { name: "name: Alice" });
+  fireEvent.click(screen.getByLabelText("Raw WHERE"));
+  fireEvent.change(screen.getByLabelText("WHERE clause"), {
+    target: { value: "id > 100" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+  await waitFor(() =>
+    expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+      "live",
+      expect.objectContaining({ rawWhere: "id > 100" }),
+    ),
+  );
+  first.unmount();
+  const snapshot = useWorkspaceStore.getState().snapshotWorkspace();
+  useWorkspaceStore.getState().restoreWorkspace(snapshot);
+  useWorkspaceStore
+    .getState()
+    .updateTab(tab.id, { connectionId: "live", disconnected: false });
+  const calls = vi.mocked(ipc.fetchTablePage).mock.calls.length;
+  render(
+    <DataGridTab tab={useWorkspaceStore.getState().tabs[tab.id] as TableTab} />,
+  );
+  await waitFor(() =>
+    expect(ipc.fetchTablePage).toHaveBeenCalledTimes(calls + 1),
+  );
+  expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+    "live",
+    expect.objectContaining({ rawWhere: "id > 100" }),
   );
 });

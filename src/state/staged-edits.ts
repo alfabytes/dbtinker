@@ -14,7 +14,17 @@ export interface TabEdits {
   deletes: Record<string, RowKey>;
 }
 
+export interface CommitState {
+  pending: boolean;
+  revision: number;
+  error?: unknown;
+}
+
 export interface StagedEditsState {
+  commits: Record<string, CommitState>;
+  closingTabs: Record<string, boolean>;
+  commitTab: (tabId: string, execute: (ops: StagedOp[]) => Promise<unknown>) => Promise<boolean>;
+  lockTabsForClose: (tabIds: string[]) => (() => void) | undefined;
   tabs: Record<string, TabEdits>;
   stageCellEdit: (tabId: string, pk: RowKey, column: string, original: CellValue, value: CellValue) => void;
   stageInsertRow: (tabId: string, values?: ColumnValue[]) => string;
@@ -55,7 +65,8 @@ function countPending(tab: TabEdits) {
 
 export const useStagedEditsStore = create<StagedEditsState>()((set, get) => {
   function updateTab(tabId: string, update: (current: TabEdits) => TabEdits) {
-    set(({ tabs }) => {
+    set(({ tabs, commits, closingTabs }) => {
+      if (commits[tabId]?.pending || closingTabs['*']) return {};
       const current = tabs[tabId] ?? emptyTab;
       const next = update(current);
       if (current === next) return { tabs };
@@ -68,6 +79,61 @@ export const useStagedEditsStore = create<StagedEditsState>()((set, get) => {
 
   return {
     tabs: {},
+    commits: {},
+    closingTabs: {},
+    commitTab: async (tabId, execute) => {
+      if (get().commits[tabId]?.pending || get().closingTabs['*']) return false;
+      const snapshot = get().tabs[tabId];
+      const ops = get().toStagedOps(tabId);
+      if (!ops.length) return true;
+      const revision = get().commits[tabId]?.revision ?? 0;
+      set(({ commits }) => ({
+        commits: { ...commits, [tabId]: { pending: true, revision } },
+      }));
+      try {
+        await execute(ops);
+        set(({ tabs, commits }) => {
+          const next = { ...tabs };
+          // Only acknowledge the submitted snapshot, never a replacement written later.
+          if (tabs[tabId] === snapshot) delete next[tabId];
+          return {
+            tabs: next,
+            commits: {
+              ...commits,
+              [tabId]: { pending: false, revision: revision + 1 },
+            },
+          };
+        });
+        return true;
+      } catch (error) {
+        set(({ commits }) => ({
+          commits: { ...commits, [tabId]: { pending: false, revision, error } },
+        }));
+        return false;
+      }
+    },
+    // Hold a global write barrier during asynchronous lifecycle checks so a newly
+    // opened tab cannot submit a commit after the close/disconnect decision.
+    lockTabsForClose: (tabIds) => {
+      if (
+        get().closingTabs['*'] ||
+        tabIds.some((id) => get().commits[id]?.pending)
+      )
+        return undefined;
+      set(({ closingTabs }) => ({
+        closingTabs: {
+          ...closingTabs,
+          '*': true,
+          ...Object.fromEntries(tabIds.map((id) => [id, true])),
+        },
+      }));
+      return () =>
+        set(({ closingTabs }) => {
+          const next = { ...closingTabs };
+          for (const id of [...tabIds, '*']) delete next[id];
+          return { closingTabs: next };
+        });
+    },
     stageCellEdit: (tabId, pk, column, original, value) => {
       if (pk.length === 0) return;
       updateTab(tabId, (tab) => {
@@ -125,12 +191,19 @@ export const useStagedEditsStore = create<StagedEditsState>()((set, get) => {
       for (const { values } of inserts) ops.push({ op: 'insert', values });
       return ops;
     },
-    clearTab: (tabId) => set(({ tabs }) => {
-      if (!Object.hasOwn(tabs, tabId)) return { tabs };
-      const remaining = { ...tabs };
-      delete remaining[tabId];
-      return { tabs: remaining };
-    }),
+    clearTab: (tabId) =>
+      set(({ tabs, commits }) => {
+        if (get().commits[tabId]?.pending || !Object.hasOwn(tabs, tabId))
+          return { tabs };
+        const remaining = { ...tabs };
+        delete remaining[tabId];
+        return {
+          tabs: remaining,
+          commits: commits[tabId]
+            ? { ...commits, [tabId]: { ...commits[tabId], error: undefined } }
+            : commits,
+        };
+      }),
     pendingCount: (tabId) => countPending(get().tabs[tabId] ?? emptyTab),
   };
 });

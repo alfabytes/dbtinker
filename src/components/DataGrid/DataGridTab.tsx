@@ -52,15 +52,15 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     schema: tab.schema,
     table: tab.table,
     filters: tab.filters ?? [],
+    rawWhere: tab.rawWhere,
     sorts: [],
     page: 1,
     pageSize: 100,
   });
   const [page, setPage] = useState<TablePage>();
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [revision, setRevision] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [localError, setError] = useState("");
+  const [previewBusy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [editing, setEditing] = useState<Editing>();
   const [inspector, setInspector] =
@@ -72,7 +72,21 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   const viewport = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
   const loadVersion = useRef(0);
+  const editRequest = useRef(0);
   const edits = useStagedEditsStore((state) => state.tabs[tab.id]);
+  const commitState = useStagedEditsStore((state) => state.commits[tab.id]);
+  const closing = useStagedEditsStore((state) => !!state.closingTabs["*"]);
+  const busy = previewBusy || !!commitState?.pending || closing;
+  const revision = commitState?.revision ?? 0;
+  const error =
+    localError || (commitState?.error ? errorText(commitState.error) : "");
+  const locked = () =>
+    !!useStagedEditsStore.getState().commits[tab.id]?.pending ||
+    !!useStagedEditsStore.getState().closingTabs["*"];
+  function cancelEdit() {
+    editRequest.current++;
+    setEditing(undefined);
+  }
   const count = useStagedEditsStore((state) => state.pendingCount(tab.id));
   const connection = useConnectionsStore((state) =>
     tab.connectionId ? state.openConnections[tab.connectionId] : undefined,
@@ -84,13 +98,14 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      editRequest.current++;
     };
   }, []);
   useEffect(() => {
     const version = ++loadVersion.current;
     setLoading(true);
     setError("");
-    setEditing(undefined);
+    cancelEdit();
     if (!tab.connectionId) {
       setLoading(false);
       return;
@@ -115,6 +130,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       });
     return () => {
       loadVersion.current++;
+      editRequest.current++;
     };
   }, [tab.connectionId, request, revision]);
   const columns = page?.columns ?? [];
@@ -133,30 +149,15 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     overscan: 2,
   });
   async function commit(): Promise<boolean> {
-    if (busyRef.current || !editable || !tab.connectionId) return false;
-    const ops = useStagedEditsStore.getState().toStagedOps(tab.id);
-    if (!ops.length) return true;
-    busyRef.current = true;
-    setBusy(true);
-    setError("");
-    setEditing(undefined);
-    try {
-      await ipc.commitStagedChanges(
-        tab.connectionId,
-        tab.schema,
-        tab.table,
-        ops,
-      );
-      useStagedEditsStore.getState().clearTab(tab.id);
-      if (mounted.current) setRevision((value) => value + 1);
-      return true;
-    } catch (reason) {
-      if (mounted.current) setError(errorText(reason));
+    if (busyRef.current || locked() || !editable || !tab.connectionId)
       return false;
-    } finally {
-      busyRef.current = false;
-      if (mounted.current) setBusy(false);
-    }
+    setError("");
+    cancelEdit();
+    return useStagedEditsStore
+      .getState()
+      .commitTab(tab.id, (ops) =>
+        ipc.commitStagedChanges(tab.connectionId!, tab.schema, tab.table, ops),
+      );
   }
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -174,7 +175,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     return () => document.removeEventListener("keydown", shortcut);
   });
   function guard(action: () => void) {
-    if (busyRef.current || loading) return;
+    if (busyRef.current || locked() || loading) return;
     if (useStagedEditsStore.getState().pendingCount(tab.id)) {
       setTransition(() => action);
       return;
@@ -182,14 +183,17 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     action();
   }
   function changeRequest(next: TablePageRequest) {
+    cancelEdit();
     guard(() => {
-      setEditing(undefined);
+      cancelEdit();
       setRequest(next);
-      useWorkspaceStore.getState().updateTab(tab.id, { filters: next.filters });
+      useWorkspaceStore
+        .getState()
+        .updateTab(tab.id, { filters: next.filters, rawWhere: next.rawWhere });
     });
   }
   async function previewSql() {
-    if (!tab.connectionId || busyRef.current) return;
+    if (!tab.connectionId || busyRef.current || locked()) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -224,10 +228,12 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     pk: RowKey,
     insertId?: string,
   ) {
+    const requestId = ++editRequest.current;
     const column = columns[col];
     if (
       disabled ||
       !editable ||
+      locked() ||
       (!insertId && !pk.length) ||
       column.isGenerated ||
       value.kind === "binary" ||
@@ -242,6 +248,8 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       if (
         mounted.current &&
         version === loadVersion.current &&
+        requestId === editRequest.current &&
+        !locked() &&
         !busyRef.current
       )
         setEditing({
@@ -253,11 +261,12 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
           insertId,
         });
     } catch (reason) {
-      if (mounted.current) setError(errorText(reason));
+      if (mounted.current && requestId === editRequest.current)
+        setError(errorText(reason));
     }
   }
   function saveCell(value: CellValue) {
-    if (!editing || !editable || busyRef.current) return;
+    if (!editing || !editable || busyRef.current || locked()) return;
     const store = useStagedEditsStore.getState();
     if (editing.insertId)
       store.updateInsertedCell(
@@ -274,7 +283,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
         editing.original,
         value,
       );
-    setEditing(undefined);
+    cancelEdit();
   }
   function sort(column: ColumnInfo, additive: boolean) {
     const previous = request.sorts?.find((sort) => sort.column === column.name);
@@ -316,14 +325,20 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
           <button
             role="tab"
             aria-selected={view === "data"}
-            onClick={() => setView("data")}
+            onClick={() => {
+              cancelEdit();
+              setView("data");
+            }}
           >
             Data
           </button>
           <button
             role="tab"
             aria-selected={view === "structure"}
-            onClick={() => setView("structure")}
+            onClick={() => {
+              cancelEdit();
+              setView("structure");
+            }}
           >
             Structure
           </button>
@@ -518,11 +533,15 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                   !editable ||
                                   (!inserted && !pk.length)
                                 }
-                                onClick={() =>
+                                onClick={() => {
+                                  cancelEdit();
                                   useStagedEditsStore
                                     .getState()
-                                    .toggleDeleteRow(tab.id, inserted?.id ?? pk)
-                                }
+                                    .toggleDeleteRow(
+                                      tab.id,
+                                      inserted?.id ?? pk,
+                                    );
+                                }}
                               >
                                 {deleted ? "↶" : "−"}
                               </button>
@@ -582,6 +601,10 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                               )
                             }
                             onKeyDown={(event) => {
+                              if (event.key === "Escape") {
+                                cancelEdit();
+                                return;
+                              }
                               if (
                                 active ||
                                 (event.target as HTMLElement).closest(
@@ -632,7 +655,8 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                 !deleted &&
                                 !column.isGenerated &&
                                 !disabled
-                              )
+                              ) {
+                                cancelEdit();
                                 useStagedEditsStore
                                   .getState()
                                   .stageCellEdit(
@@ -642,6 +666,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                     value,
                                     { kind: "null" },
                                   );
+                              }
                             }}
                           >
                             {active ? (
@@ -649,7 +674,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                 value={editing.value}
                                 column={column}
                                 onSave={saveCell}
-                                onCancel={() => setEditing(undefined)}
+                                onCancel={cancelEdit}
                               />
                             ) : (
                               <>
@@ -770,7 +795,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
         readOnly={!editable}
         onPreview={() => void previewSql()}
         onDiscard={() => {
-          setEditing(undefined);
+          cancelEdit();
           useStagedEditsStore.getState().clearTab(tab.id);
         }}
         onCommit={() => void commit()}
@@ -803,6 +828,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
               className="primary"
               onClick={async () => {
                 if (await commit()) {
+                  if (!mounted.current) return;
                   setTransition(undefined);
                   transition();
                 }

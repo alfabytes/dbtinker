@@ -230,6 +230,7 @@ export interface TableTab extends BaseTab {
   schema?: string | null;
   objectKind?: 'table' | 'view';
   filters?: FilterCondition[];
+  rawWhere?: string | null;
 }
 
 export interface DefinitionTab extends BaseTab {
