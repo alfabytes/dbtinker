@@ -1,5 +1,6 @@
 pub mod error;
 pub mod keychain;
+pub mod sql;
 pub mod storage;
 pub mod types;
 
