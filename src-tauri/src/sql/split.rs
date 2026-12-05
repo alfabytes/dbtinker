@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::types::Engine;
 
 /// Trimmed SQL statement slice paired with its `[start_byte, end_byte)` range in the source buffer.
@@ -63,21 +65,77 @@ fn push_trimmed_statement(stmts: &mut Vec<SqlStatementSpan>, sql: &str, start: u
     }
 }
 
+fn mysql_delimiter_directive(sql: &str, start: usize) -> Option<(Cow<'_, str>, usize)> {
+    let tail = &sql[start..];
+    let keyword_len = if tail.as_bytes().get(..9)?.eq_ignore_ascii_case(b"delimiter") {
+        9
+    } else {
+        return None;
+    };
+    let line_end = tail.find('\n').unwrap_or(tail.len());
+    let arguments = tail.get(keyword_len..line_end)?;
+    if !arguments.starts_with(char::is_whitespace)
+        || !sql[..start]
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    {
+        return None;
+    }
+    let argument = arguments.trim_start();
+    let Some(quote @ ('\'' | '"' | '`')) = argument.chars().next() else {
+        return Some((
+            Cow::Borrowed(argument.split_whitespace().next()?),
+            start + line_end,
+        ));
+    };
+
+    let mut chars = argument[quote.len_utf8()..].chars();
+    let mut delimiter = String::new();
+    while let Some(ch) = chars.next() {
+        if ch == quote {
+            return (!delimiter.is_empty()).then_some((Cow::Owned(delimiter), start + line_end));
+        }
+        delimiter.push(if ch == '\\' { chars.next()? } else { ch });
+    }
+    None
+}
+
 /// Splits a SQL script into individual statements using a dialect-aware single-pass lexer.
 ///
 /// Tracks single-quoted strings (`''` and MySQL `\'` / Postgres `E'...'`), double-quoted
 /// identifiers, MySQL/SQLite backtick identifiers, SQLite bracket identifiers, `--` (and MySQL `#`)
 /// line comments, `/* ... */` block comments (nested on Postgres), and Postgres `$tag$...$tag$`
-/// dollar-quoted bodies.
+/// dollar-quoted bodies. MySQL `DELIMITER` directives change the statement separator without
+/// becoming SQL statements themselves.
 pub fn split_statements(engine: Engine, sql: &str) -> Vec<SqlStatementSpan> {
     let bytes = sql.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
     let mut stmt_start: Option<usize> = None;
     let mut stmts = Vec::new();
+    let mut delimiter = Cow::Borrowed(";");
 
     while i < len {
         let b = bytes[i];
+
+        if engine == Engine::Mysql && stmt_start.is_none() && matches!(b, b'd' | b'D') {
+            if let Some((next_delimiter, line_end)) = mysql_delimiter_directive(sql, i) {
+                delimiter = next_delimiter;
+                i = line_end;
+                continue;
+            }
+        }
+
+        if sql[i..].starts_with(delimiter.as_ref()) {
+            if let Some(start) = stmt_start.take() {
+                push_trimmed_statement(&mut stmts, sql, start, i);
+            }
+            i += delimiter.len();
+            continue;
+        }
 
         // Skip whitespace outside/between statements; advance inside statements.
         if b.is_ascii_whitespace() {
@@ -146,15 +204,6 @@ pub fn split_statements(engine: Engine, sql: &str) -> Vec<SqlStatementSpan> {
                     i = next_char_end(sql, i);
                 }
             }
-            continue;
-        }
-
-        // Top-level statement terminator
-        if b == b';' {
-            if let Some(start) = stmt_start.take() {
-                push_trimmed_statement(&mut stmts, sql, start, i);
-            }
-            i += 1;
             continue;
         }
 
@@ -352,6 +401,30 @@ mod tests {
         assert_eq!(stmts.len(), 2);
         assert_eq!(stmts[0].sql, "SELECT 'it\\'s;ok', 'slash\\\\'");
         assert_eq!(stmts[1].sql, "SELECT `col;name` FROM `my``tbl`");
+    }
+
+    #[test]
+    fn keeps_mysql_routines_together_with_delimiter_directives() {
+        let sql = concat!(
+            "  DeLiMiTeR //\r\n",
+            "CREATE PROCEDURE message() BEGIN\n",
+            "  SELECT 'DELIMITER ; //'; # keep // inside this comment\n",
+            "  SELECT 2;\n",
+            "END//\n",
+            "DELIMITER ;\n",
+            "CALL message();\n",
+        );
+        let statements = split_statements(Engine::Mysql, sql);
+        assert_eq!(statements.len(), 2);
+        assert_eq!(
+            statements[0].sql,
+            "CREATE PROCEDURE message() BEGIN\n  SELECT 'DELIMITER ; //'; # keep // inside this comment\n  SELECT 2;\nEND"
+        );
+        assert_eq!(statements[1].sql, "CALL message()");
+        assert_eq!(
+            statement_at_offset(Engine::Mysql, sql, sql.find("SELECT 2").unwrap()),
+            Some(statements[0].clone())
+        );
     }
 
     #[test]
