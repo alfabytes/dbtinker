@@ -241,7 +241,22 @@ export function ConnectionForm({
                 const engine = event.target.value as Engine;
                 patch({
                   engine,
-                  port: engine === "postgres" ? 5432 : 3306,
+                  host:
+                    engine === "sqlite"
+                      ? profile.host
+                      : profile.host || "localhost",
+                  port:
+                    engine === "sqlite"
+                      ? undefined
+                      : engine === "postgres"
+                        ? 5432
+                        : 3306,
+                  sslMode:
+                    engine === "sqlite"
+                      ? "disable"
+                      : profile.engine === "sqlite"
+                        ? "prefer"
+                        : profile.sslMode,
                   ssh: null,
                 });
                 setSecrets({});

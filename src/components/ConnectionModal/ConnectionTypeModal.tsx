@@ -98,7 +98,21 @@ export function ConnectionTypeModal({
       onCancel={onCancel}
       className="type-picker-modal"
     >
-      <div className="type-picker-body">
+      <div
+        className="type-picker-body"
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            move(1);
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            move(-1);
+          } else if (event.key === "Enter") {
+            event.preventDefault();
+            confirm();
+          }
+        }}
+      >
         <input
           ref={inputRef}
           type="search"
@@ -108,18 +122,6 @@ export function ConnectionTypeModal({
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              move(1);
-            } else if (event.key === "ArrowUp") {
-              event.preventDefault();
-              move(-1);
-            } else if (event.key === "Enter") {
-              event.preventDefault();
-              confirm();
-            }
           }}
         />
         <div

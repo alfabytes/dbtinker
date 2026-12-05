@@ -131,3 +131,52 @@ it("renders an unsaved draft with New connection heading, no Delete button, and 
     "connect",
   );
 });
+
+it("supports ArrowUp/ArrowDown and Enter after clicking an option button in ConnectionTypeModal", () => {
+  const onSelect = vi.fn();
+  render(<ConnectionTypeModal onSelect={onSelect} onCancel={vi.fn()} />);
+
+  const mysqlOption = screen.getByRole("option", { name: /MySQL/i });
+  fireEvent.click(mysqlOption);
+  mysqlOption.focus();
+
+  // ArrowDown from MySQL -> MariaDB, then Enter confirms
+  fireEvent.keyDown(mysqlOption, { key: "ArrowDown" });
+  fireEvent.keyDown(mysqlOption, { key: "Enter" });
+  expect(onSelect).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "mariadb", engine: "mysql", defaultPort: 3306 }),
+  );
+});
+
+it("restores default host and sslMode prefer when switching Engine away from a SQLite draft", () => {
+  const onSubmit = vi.fn();
+  render(
+    <ConnectionForm
+      profile={{
+        id: "sqlite-draft",
+        name: "",
+        engine: "sqlite",
+        host: undefined,
+        port: undefined,
+        sslMode: "disable",
+        readOnly: false,
+        saveSecret: true,
+      }}
+      isNew={true}
+      variant="inline"
+      keychainAvailable={true}
+      onSubmit={onSubmit}
+      onCancel={vi.fn()}
+    />,
+  );
+
+  fireEvent.change(screen.getByLabelText("Engine"), {
+    target: { value: "postgres" },
+  });
+  expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe(
+    "localhost",
+  );
+  expect((screen.getByLabelText("SSL mode") as HTMLSelectElement).value).toBe(
+    "prefer",
+  );
+});
