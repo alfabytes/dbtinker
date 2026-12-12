@@ -1,5 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   ipc,
   type CellValue,
@@ -49,6 +58,7 @@ export function reasonLabel(reason?: string | null) {
   return `Read-only (${reason.replaceAll("_", " ")})`;
 }
 export function DataGridTab({ tab }: { tab: TableTab }) {
+  const pageSizeId = useId();
   const [view, setView] = useState<"data" | "structure">("data");
   const [request, setRequest] = useState<TablePageRequest>({
     schema: tab.schema,
@@ -737,7 +747,10 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             )}
           </div>
           <div className="grid-pagination">
-            <button
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               aria-label="Previous page"
               disabled={disabled || request.page <= 1}
               onClick={() =>
@@ -745,9 +758,12 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
               }
             >
               Previous
-            </button>
+            </Button>
             <span>Page {request.page}</span>
-            <button
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               aria-label="Next page"
               disabled={
                 disabled ||
@@ -761,7 +777,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
               }
             >
               Next
-            </button>
+            </Button>
             <span className="bar-spacer" />
             <span className="muted">
               {page?.totalRows != null
@@ -770,24 +786,36 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                   ? `${page.rows.length} rows on page`
                   : ""}
             </span>
-            <label>
-              Rows per page
-              <select
-                value={request.pageSize}
+            <div className="flex items-center gap-1.5">
+              <Label
+                htmlFor={pageSizeId}
+                className="font-normal text-muted-foreground"
+              >
+                Rows per page
+              </Label>
+              <Select
+                value={String(request.pageSize)}
                 disabled={disabled}
-                onChange={(event) =>
+                onValueChange={(value) =>
                   changeRequest({
                     ...request,
                     page: 1,
-                    pageSize: Number(event.target.value),
+                    pageSize: Number(value),
                   })
                 }
               >
-                {[50, 100, 500, 1000].map((size) => (
-                  <option key={size}>{size}</option>
-                ))}
-              </select>
-            </label>
+                <SelectTrigger id={pageSizeId} size="sm" className="w-[74px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {[50, 100, 500, 1000].map((size) => (
+                    <SelectItem key={size} value={String(size)}>
+                      {size}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
         </>
       )}
@@ -808,14 +836,30 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
           onCancel={() => {
             if (!busy) setTransition(undefined);
           }}
+          flushBody
         >
-          <p>Commit or discard pending changes before continuing.</p>
-          {error && <p role="alert">{error}</p>}
-          <div className="modal-actions">
-            <button disabled={busy} onClick={() => setTransition(undefined)}>
+          <div className="space-y-2 px-5 py-4">
+            <p className="text-xs text-muted-foreground">
+              Commit or discard pending changes before continuing.
+            </p>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
+          </div>
+          <div className="modal-actions flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setTransition(undefined)}
+            >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
               disabled={busy}
               onClick={() => {
                 useStagedEditsStore.getState().clearTab(tab.id);
@@ -824,10 +868,10 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
               }}
             >
               Discard
-            </button>
-            <button
+            </Button>
+            <Button
+              type="button"
               disabled={busy || !editable}
-              className="primary"
               onClick={async () => {
                 if (await commit()) {
                   if (!mounted.current) return;
@@ -837,15 +881,27 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
               }}
             >
               Commit
-            </button>
+            </Button>
           </div>
         </Modal>
       )}
       {preview && (
-        <Modal title="SQL Preview" onCancel={() => setPreview(undefined)}>
-          <pre className="ddl-preview">{preview.join("\n\n")}</pre>
-          <div className="modal-actions">
-            <button onClick={() => setPreview(undefined)}>Close</button>
+        <Modal
+          title="SQL Preview"
+          onCancel={() => setPreview(undefined)}
+          flushBody
+        >
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            <pre className="ddl-preview">{preview.join("\n\n")}</pre>
+          </div>
+          <div className="modal-actions flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPreview(undefined)}
+            >
+              Close
+            </Button>
           </div>
         </Modal>
       )}

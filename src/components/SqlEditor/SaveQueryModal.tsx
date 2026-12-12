@@ -1,5 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ipc, type SavedQuery } from "../../lib/ipc";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Modal } from "../ConnectionModal/Modal";
 import { errorText } from "../DataGrid/cells";
 
@@ -20,6 +30,7 @@ export function SaveQueryModal({
   onSaved,
   onClose,
 }: SaveQueryModalProps) {
+  const idPrefix = useId();
   const defaultTitle =
     initialTitle && initialTitle !== "Untitled query" ? initialTitle : "";
   const [title, setTitle] = useState(defaultTitle);
@@ -104,45 +115,58 @@ export function SaveQueryModal({
       onCancel={() => {
         if (!busy) onClose();
       }}
+      className="w-[min(420px,92vw)]"
+      flushBody
     >
-      <form onSubmit={(event) => void handleSubmit(event)}>
-        <label>
-          Title
-          <input
-            value={title}
-            disabled={busy}
-            placeholder="Monthly revenue"
-            onChange={(event) => setTitle(event.target.value)}
-          />
-        </label>
-        <label>
-          Scope
-          <select
-            value={scope}
-            disabled={busy || !profileId}
-            onChange={(event) => {
-              userChangedScope.current = true;
-              setScope(event.target.value as "current" | "all");
-            }}
-          >
-            {profileId && (
-              <option value="current">Current connection</option>
-            )}
-            <option value="all">All connections</option>
-          </select>
-        </label>
-        {error && <p role="alert">{error}</p>}
-        <div className="modal-actions">
-          <button type="button" disabled={busy} onClick={onClose}>
+      <form
+        onSubmit={(event) => void handleSubmit(event)}
+        className="flex flex-col"
+      >
+        <div className="space-y-3 px-5 py-4">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${idPrefix}-title`}>Title</Label>
+            <Input
+              id={`${idPrefix}-title`}
+              value={title}
+              disabled={busy}
+              placeholder="Monthly revenue"
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${idPrefix}-scope`}>Scope</Label>
+            <Select
+              value={scope}
+              disabled={busy || !profileId}
+              onValueChange={(value) => {
+                userChangedScope.current = true;
+                setScope(value as "current" | "all");
+              }}
+            >
+              <SelectTrigger id={`${idPrefix}-scope`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {profileId && (
+                  <SelectItem value="current">Current connection</SelectItem>
+                )}
+                <SelectItem value="all">All connections</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
+        </div>
+        <div className="modal-actions flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
+          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            className="primary"
-            disabled={busy || !title.trim()}
-          >
+          </Button>
+          <Button type="submit" disabled={busy || !title.trim()}>
             Save
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>

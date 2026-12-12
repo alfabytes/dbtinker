@@ -1058,9 +1058,9 @@ it("preserves global saved query scope on re-save and reuses savedQueryId after 
   fireEvent.click(await screen.findByRole("button", { name: "Save Query" }));
   const globalModal = await screen.findByRole("dialog", { name: "Save query" });
   await waitFor(() =>
-    expect(
-      (within(globalModal).getByLabelText("Scope") as HTMLSelectElement).value,
-    ).toBe("all"),
+    expect(within(globalModal).getByLabelText("Scope").textContent).toContain(
+      "All connections",
+    ),
   );
   fireEvent.click(within(globalModal).getByRole("button", { name: "Save" }));
   await waitFor(() =>

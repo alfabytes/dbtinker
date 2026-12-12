@@ -11,6 +11,7 @@ import {
 } from "../../lib/ipc";
 import { useWorkspaceStore } from "../../state/workspace";
 import { useStagedEditsStore } from "../../state/staged-edits";
+import { Button } from "@/components/ui/button";
 import { Modal } from "../ConnectionModal/Modal";
 import { CellRenderer } from "./CellRenderer";
 import { cellText, errorText, needsFullValue } from "./cells";
@@ -104,39 +105,48 @@ export function FkQuickPeekPopover({
     onClose();
   }
   return (
-    <Modal title={foreignKey.referencedTable} onCancel={onClose}>
-      <p>
-        <code>
-          {foreignKey.columns.join(", ")} →{" "}
-          {foreignKey.referencedColumns.join(", ")}
-        </code>
-      </p>
-      {error ? (
-        <p role="alert">{error}</p>
-      ) : record === undefined ? (
-        <p role="status">Loading row…</p>
-      ) : record === null ? (
-        <p>No matching row.</p>
-      ) : (
-        <dl className="fk-record">
-          {record.columns.map((column, index) => (
-            <div key={column}>
-              <dt>{column}</dt>
-              <dd>
-                <CellRenderer value={record.values[index]} />
-              </dd>
-            </div>
-          ))}
-        </dl>
-      )}
-      <div className="modal-actions">
-        <button
+    <Modal title={foreignKey.referencedTable} onCancel={onClose} flushBody>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+        <p className="text-xs text-muted-foreground">
+          <code>
+            {foreignKey.columns.join(", ")} →{" "}
+            {foreignKey.referencedColumns.join(", ")}
+          </code>
+        </p>
+        {error ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : record === undefined ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            Loading row…
+          </p>
+        ) : record === null ? (
+          <p className="text-xs text-muted-foreground">No matching row.</p>
+        ) : (
+          <dl className="fk-record">
+            {record.columns.map((column, index) => (
+              <div key={column}>
+                <dt>{column}</dt>
+                <dd>
+                  <CellRenderer value={record.values[index]} />
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
+      <div className="modal-actions flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
+        <Button
+          type="button"
           disabled={!values || values.some(needsFullValue)}
           onClick={open}
         >
           Open table filtered
-        </button>
-        <button onClick={onClose}>Close</button>
+        </Button>
+        <Button type="button" variant="outline" onClick={onClose}>
+          Close
+        </Button>
       </div>
     </Modal>
   );

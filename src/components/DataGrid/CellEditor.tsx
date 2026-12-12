@@ -1,6 +1,10 @@
 import { useState } from "react";
 import type { CellValue, ColumnInfo } from "../../lib/ipc";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { cellText, errorText, parseCellInput } from "./cells";
+
 export function CellEditor({
   value,
   column,
@@ -18,6 +22,7 @@ export function CellEditor({
   const [error, setError] = useState("");
   const multiline =
     value.kind === "json" || input.includes("\n") || input.length > 200;
+
   function save() {
     try {
       onSave(parseCellInput(input, value, column));
@@ -27,6 +32,7 @@ export function CellEditor({
       return false;
     }
   }
+
   const props = {
     autoFocus: true,
     "aria-label": `Edit ${column.name}`,
@@ -57,20 +63,36 @@ export function CellEditor({
       }
     },
   };
+
   return (
     <div className="cell-editor" onClick={(event) => event.stopPropagation()}>
-      {multiline ? <textarea {...props} /> : <input {...props} />}
-      <div>
-        <button onClick={save}>Save</button>
-        <button
+      {multiline ? (
+        <Textarea {...props} className="min-h-16 text-xs" />
+      ) : (
+        <Input {...props} className="h-7 min-h-7 text-xs" />
+      )}
+      <div className="flex items-center gap-1">
+        <Button type="button" size="xs" onClick={save}>
+          Save
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
           disabled={!column.nullable}
           onClick={() => onSave({ kind: "null" })}
         >
           Set NULL
-        </button>
-        <button onClick={onCancel}>Cancel</button>
+        </Button>
+        <Button type="button" size="xs" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
       </div>
-      {error && <span role="alert">{error}</span>}
+      {error && (
+        <span role="alert" className="text-xs text-destructive">
+          {error}
+        </span>
+      )}
     </div>
   );
 }

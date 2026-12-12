@@ -1,6 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useVirtualizer, type Rect } from "@tanstack/react-virtual";
 import { save } from "@tauri-apps/plugin-dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   ipc,
   type AppError,
@@ -61,6 +71,7 @@ function ResultExportModal({
   resultId: string;
   onClose: () => void;
 }) {
+  const idPrefix = useId();
   const [format, setFormat] = useState<ExportFormat>("csv");
   const [tableName, setTableName] = useState("query_result");
   const [busy, setBusy] = useState(false);
@@ -127,42 +138,59 @@ function ResultExportModal({
       onCancel={() => {
         if (!busy) onClose();
       }}
+      flushBody
     >
-      <fieldset className="form-grid" disabled={busy}>
-        <label>
-          Format
-          <select
-            value={format}
-            onChange={(event) => setFormat(event.target.value as ExportFormat)}
-          >
-            <option value="csv">CSV</option>
-            <option value="json">JSON</option>
-            <option value="sql_insert">SQL INSERT</option>
-          </select>
-        </label>
-        <label>
-          Table name
-          <input
-            value={tableName}
-            onChange={(event) => setTableName(event.target.value)}
-          />
-        </label>
-      </fieldset>
-      {rows !== null && <p role="status">{rows} rows exported</p>}
-      {status && <p role="status">{status}</p>}
-      {error && <p role="alert">{error}</p>}
-      <div className="modal-actions">
-        <button type="button" disabled={busy} onClick={onClose}>
+      <div className="space-y-3 px-5 py-4">
+        <fieldset className="grid grid-cols-2 gap-3" disabled={busy}>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${idPrefix}-format`}>Format</Label>
+            <Select
+              value={format}
+              disabled={busy}
+              onValueChange={(value) => setFormat(value as ExportFormat)}
+            >
+              <SelectTrigger id={`${idPrefix}-format`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="csv">CSV</SelectItem>
+                <SelectItem value="json">JSON</SelectItem>
+                <SelectItem value="sql_insert">SQL INSERT</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${idPrefix}-table`}>Table name</Label>
+            <Input
+              id={`${idPrefix}-table`}
+              value={tableName}
+              onChange={(event) => setTableName(event.target.value)}
+            />
+          </div>
+        </fieldset>
+        {rows !== null && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {rows} rows exported
+          </p>
+        )}
+        {status && (
+          <p role="status" className="text-xs text-foreground">
+            {status}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+      <div className="modal-actions flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
+        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           Close
-        </button>
-        <button
-          type="button"
-          className="primary"
-          disabled={busy}
-          onClick={() => void start()}
-        >
+        </Button>
+        <Button type="button" disabled={busy} onClick={() => void start()}>
           Choose destination &amp; export
-        </button>
+        </Button>
       </div>
     </Modal>
   );

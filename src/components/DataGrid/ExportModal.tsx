@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   ipc,
@@ -6,6 +6,15 @@ import {
   type ExportScope,
   type TablePageRequest,
 } from "../../lib/ipc";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Modal } from "../ConnectionModal/Modal";
 import { errorText } from "./cells";
 
@@ -18,6 +27,7 @@ export function ExportModal({
   request: TablePageRequest;
   onClose: () => void;
 }) {
+  const idPrefix = useId();
   const [format, setFormat] = useState<ExportFormat>("csv");
   const [scope, setScope] = useState<ExportScope>("current_page");
   const [busy, setBusy] = useState(false);
@@ -112,43 +122,76 @@ export function ExportModal({
         if (busy) void cancel();
         else onClose();
       }}
+      flushBody
     >
-      <fieldset className="form-grid" disabled={busy}>
-        <label>
-          Format
-          <select
-            value={format}
-            onChange={(event) => setFormat(event.target.value as ExportFormat)}
-          >
-            <option value="csv">CSV</option>
-            <option value="json">JSON</option>
-            <option value="sql_insert">SQL INSERT</option>
-          </select>
-        </label>
-        <label>
-          Scope
-          <select
-            value={scope}
-            onChange={(event) => setScope(event.target.value as ExportScope)}
-          >
-            <option value="current_page">Current page</option>
-            <option value="filtered">Current filtered result</option>
-            <option value="full_table">Full table</option>
-          </select>
-        </label>
-      </fieldset>
-      {(busy || status) && <p role="status">{rows} rows exported</p>}
-      {status && <p role="status">{status}</p>}
-      {error && <p role="alert">{error}</p>}
-      <div className="modal-actions">
+      <div className="space-y-3 px-5 py-4">
+        <fieldset className="grid grid-cols-2 gap-3" disabled={busy}>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${idPrefix}-format`}>Format</Label>
+            <Select
+              value={format}
+              disabled={busy}
+              onValueChange={(value) => setFormat(value as ExportFormat)}
+            >
+              <SelectTrigger id={`${idPrefix}-format`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="csv">CSV</SelectItem>
+                <SelectItem value="json">JSON</SelectItem>
+                <SelectItem value="sql_insert">SQL INSERT</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${idPrefix}-scope`}>Scope</Label>
+            <Select
+              value={scope}
+              disabled={busy}
+              onValueChange={(value) => setScope(value as ExportScope)}
+            >
+              <SelectTrigger id={`${idPrefix}-scope`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="current_page">Current page</SelectItem>
+                <SelectItem value="filtered">
+                  Current filtered result
+                </SelectItem>
+                <SelectItem value="full_table">Full table</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </fieldset>
+        {(busy || status) && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {rows} rows exported
+          </p>
+        )}
+        {status && (
+          <p role="status" className="text-xs text-foreground">
+            {status}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+      <div className="modal-actions flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
         {busy ? (
-          <button onClick={() => void cancel()}>Cancel export</button>
+          <Button type="button" variant="outline" onClick={() => void cancel()}>
+            Cancel export
+          </Button>
         ) : (
           <>
-            <button onClick={onClose}>Close</button>
-            <button className="primary" onClick={() => void start()}>
+            <Button type="button" variant="outline" onClick={onClose}>
+              Close
+            </Button>
+            <Button type="button" onClick={() => void start()}>
               Choose destination &amp; export
-            </button>
+            </Button>
           </>
         )}
       </div>

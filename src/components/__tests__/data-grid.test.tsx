@@ -551,9 +551,8 @@ it("applies structured filters, raw WHERE, page size and additive sorting on the
   render(<DataGridTab tab={tab} />);
   await screen.findByRole("gridcell", { name: "name: Alice" });
   fireEvent.click(screen.getByRole("button", { name: "+ Filter" }));
-  fireEvent.change(screen.getByLabelText("Filter column 1"), {
-    target: { value: "name" },
-  });
+  fireEvent.click(screen.getByLabelText("Filter column 1"));
+  fireEvent.click(screen.getByRole("option", { name: "name" }));
   fireEvent.change(screen.getByLabelText("Filter value 1"), {
     target: { value: "Alice" },
   });
@@ -596,7 +595,7 @@ it("applies structured filters, raw WHERE, page size and additive sorting on the
   );
   await waitFor(() =>
     expect(
-      (screen.getByLabelText("Rows per page") as HTMLSelectElement).disabled,
+      (screen.getByLabelText("Rows per page") as HTMLButtonElement).disabled,
     ).toBe(false),
   );
   fireEvent.click(screen.getByRole("button", { name: "Sort id" }), {
@@ -615,12 +614,11 @@ it("applies structured filters, raw WHERE, page size and additive sorting on the
   );
   await waitFor(() =>
     expect(
-      (screen.getByLabelText("Rows per page") as HTMLSelectElement).disabled,
+      (screen.getByLabelText("Rows per page") as HTMLButtonElement).disabled,
     ).toBe(false),
   );
-  fireEvent.change(screen.getByLabelText("Rows per page"), {
-    target: { value: "500" },
-  });
+  fireEvent.click(screen.getByLabelText("Rows per page"));
+  fireEvent.click(screen.getByRole("option", { name: "500" }));
   await waitFor(() =>
     expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
       "live",
