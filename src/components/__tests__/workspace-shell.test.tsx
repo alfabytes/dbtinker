@@ -492,3 +492,94 @@ it("exposes Create database, Create table, and table row actions only when not r
     screen.queryByRole("button", { name: "Table actions for users" }),
   ).toBeNull();
 });
+
+it("animates the sidebar refresh button for at least one rotation across Postgres and SQLite", () => {
+  vi.useFakeTimers();
+  try {
+    const { rerender } = render(
+      <SchemaSidebar
+        connection={{ ...connection, database: "postgres" }}
+        schema={schema}
+        databases={["postgres"]}
+        refreshing={false}
+        savedQueries={[]}
+      />,
+    );
+
+    const pgRefreshBtn = screen.getByRole("button", {
+      name: "Refresh schema",
+    }) as HTMLButtonElement;
+    const pgIcon = pgRefreshBtn.querySelector("svg")!;
+    expect(pgRefreshBtn.disabled).toBe(false);
+    expect(pgIcon.getAttribute("class") ?? "").not.toContain("animate-refresh-spin");
+
+    // Fast refresh: turns true then immediately false; icon keeps spinning for min duration
+    rerender(
+      <SchemaSidebar
+        connection={{ ...connection, database: "postgres" }}
+        schema={schema}
+        databases={["postgres"]}
+        refreshing={true}
+        savedQueries={[]}
+      />,
+    );
+    expect(pgRefreshBtn.disabled).toBe(true);
+    expect(pgIcon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
+
+    rerender(
+      <SchemaSidebar
+        connection={{ ...connection, database: "postgres" }}
+        schema={schema}
+        databases={["postgres"]}
+        refreshing={false}
+        savedQueries={[]}
+      />,
+    );
+    expect(pgRefreshBtn.disabled).toBe(false);
+    expect(pgIcon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
+
+    act(() => {
+      vi.advanceTimersByTime(599);
+    });
+    expect(pgIcon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(pgIcon.getAttribute("class") ?? "").not.toContain("animate-refresh-spin");
+
+    // Slow refresh: stays spinning past 600ms until refreshing turns false
+    rerender(
+      <SchemaSidebar
+        connection={{ ...connection, engine: "sqlite", database: undefined }}
+        schema={schema}
+        refreshing={true}
+        savedQueries={[]}
+      />,
+    );
+    const sqliteBtn = screen.getByRole("button", {
+      name: "Refresh schema",
+    }) as HTMLButtonElement;
+    const sqliteIcon = sqliteBtn.querySelector("svg")!;
+    expect(sqliteBtn.disabled).toBe(true);
+    expect(sqliteIcon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(sqliteIcon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
+
+    rerender(
+      <SchemaSidebar
+        connection={{ ...connection, engine: "sqlite", database: undefined }}
+        schema={schema}
+        refreshing={false}
+        savedQueries={[]}
+      />,
+    );
+    expect(sqliteBtn.disabled).toBe(false);
+    expect(sqliteIcon.getAttribute("class") ?? "").not.toContain("animate-refresh-spin");
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -23,6 +23,7 @@ import type {
   WorkspaceTab,
 } from "../../lib/ipc";
 import { useWorkspaceStore } from "../../state/workspace";
+import { REFRESH_SPIN_CLASS, useMinSpin } from "../../lib/useMinSpin";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -115,6 +116,7 @@ export interface SchemaSidebarProps {
   schema?: SchemaTree;
   databases?: string[];
   switchingDatabase?: boolean;
+  refreshing?: boolean;
   savedQueries: SavedQuery[];
   onRefresh?: () => void;
   onSwitchDatabase?: (database: string) => void;
@@ -132,6 +134,7 @@ export function SchemaSidebar({
   schema,
   databases,
   switchingDatabase = false,
+  refreshing = false,
   savedQueries,
   onRefresh,
   onSwitchDatabase,
@@ -150,6 +153,9 @@ export function SchemaSidebar({
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const activeTab = useWorkspaceStore((state) =>
     state.activeTabId ? state.tabs[state.activeTabId] : undefined,
+  );
+  const { spinning: refreshSpinning } = useMinSpin(
+    switchingDatabase || refreshing,
   );
 
   useEffect(() => {
@@ -269,7 +275,7 @@ export function SchemaSidebar({
               type="button"
               variant="outline"
               size="icon"
-              disabled={!connection || switchingDatabase}
+              disabled={!connection || switchingDatabase || refreshing}
               aria-label="Refresh schema"
               title="Refresh databases and schema"
               onClick={onRefresh}
@@ -277,7 +283,7 @@ export function SchemaSidebar({
               <RefreshCw
                 size={13}
                 aria-hidden="true"
-                className={switchingDatabase ? "animate-spin" : undefined}
+                className={refreshSpinning ? REFRESH_SPIN_CLASS : undefined}
               />
             </Button>
             {onCreateDatabase && (
@@ -331,12 +337,16 @@ export function SchemaSidebar({
               type="button"
               variant="outline"
               size="icon"
-              disabled={!connection}
+              disabled={!connection || refreshing}
               aria-label="Refresh schema"
               title="Refresh schema"
               onClick={onRefresh}
             >
-              <RefreshCw size={13} aria-hidden="true" />
+              <RefreshCw
+                size={13}
+                aria-hidden="true"
+                className={refreshSpinning ? REFRESH_SPIN_CLASS : undefined}
+              />
             </Button>
           )}
         </div>

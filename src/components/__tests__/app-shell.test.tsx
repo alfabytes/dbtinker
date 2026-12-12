@@ -13,6 +13,7 @@ import {
   ipc,
   type AppCloseRequest,
   type ConnectionProfile,
+  type SchemaTree,
 } from "../../lib/ipc";
 import { useWorkspaceStore } from "../../state/workspace";
 import { useConnectionsStore } from "../../state/connections";
@@ -1321,4 +1322,43 @@ it("creates a database, creates a table, and drops a table closing its open tab 
       ),
     ).toBe(false),
   );
+});
+
+it("animates the sidebar refresh button while refreshing and ignores overlapping clicks", async () => {
+  let resolveSchema!: (value: SchemaTree) => void;
+  const introspectSpy = vi
+    .spyOn(ipc, "introspectSchema")
+    .mockResolvedValueOnce({ engine: "postgres", schemas: [] })
+    .mockImplementationOnce(
+      () =>
+        new Promise<SchemaTree>((resolve) => {
+          resolveSchema = resolve;
+        }),
+    );
+
+  render(<App />);
+  fireEvent.click(await screen.findByText("Local"));
+  const sidebar = await screen.findByRole("complementary", {
+    name: "Schema browser",
+  });
+  const refreshBtn = within(sidebar).getByRole("button", {
+    name: "Refresh schema",
+  }) as HTMLButtonElement;
+  const icon = refreshBtn.querySelector("svg")!;
+
+  expect(refreshBtn.disabled).toBe(false);
+  expect(icon.getAttribute("class") ?? "").not.toContain("animate-refresh-spin");
+
+  fireEvent.click(refreshBtn);
+  fireEvent.click(refreshBtn);
+  expect(refreshBtn.disabled).toBe(true);
+  expect(icon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
+  expect(introspectSpy).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    resolveSchema({ engine: "postgres", schemas: [] });
+  });
+  await waitFor(() => expect(refreshBtn.disabled).toBe(false));
+  // Still spinning briefly after fast completion thanks to minimum 1-turn spin
+  expect(icon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
 });

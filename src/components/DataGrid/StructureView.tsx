@@ -34,6 +34,7 @@ import { useConnectionsStore } from "../../state/connections";
 import { useStagedEditsStore } from "../../state/staged-edits";
 import { Modal } from "../ConnectionModal/Modal";
 import { errorText } from "./cells";
+import { REFRESH_SPIN_CLASS, useMinSpin } from "../../lib/useMinSpin";
 
 type StructureSection = "columns" | "indexes" | "relations" | "constraints" | "ddl";
 
@@ -120,6 +121,8 @@ export function StructureView({
   const [section, setSection] = useState<StructureSection>("columns");
   const [columnFilter, setColumnFilter] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
+  const { spinning: minSpinning, trigger: triggerRefreshSpin } =
+    useMinSpin(false);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const busyRef = useRef(false);
@@ -347,6 +350,7 @@ export function StructureView({
     ) {
       return;
     }
+    triggerRefreshSpin();
     clearDrafts();
     setRefreshTick((tick) => tick + 1);
   }
@@ -628,7 +632,9 @@ export function StructureView({
                     <RefreshCw
                       size={13}
                       aria-hidden="true"
-                      className={loading ? "animate-spin" : undefined}
+                      className={
+                        loading || minSpinning ? REFRESH_SPIN_CLASS : undefined
+                      }
                     />
                   </Button>
                   {(section === "columns" || section === "ddl") && (

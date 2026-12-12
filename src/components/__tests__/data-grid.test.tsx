@@ -1168,3 +1168,36 @@ it("does not double-wrap Read-only prefixes on SQLite read-only grid badges", as
   expect(await screen.findByText("Read-only (no primary key)")).toBeTruthy();
   expect(screen.queryByText(/Read-only \(Read-only/)).toBeNull();
 });
+
+it("spins the StructureView refresh icon for at least one full turn on manual refresh", async () => {
+  render(<DataGridTab tab={tab} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Structure" }));
+  const refreshBtn = await screen.findByRole("button", {
+    name: "Refresh structure",
+  });
+  const icon = refreshBtn.querySelector("svg")!;
+
+  // Initial load settles without leftover spin
+  expect(icon.getAttribute("class") ?? "").not.toContain("animate-refresh-spin");
+
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(refreshBtn);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(icon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
+
+    act(() => {
+      vi.advanceTimersByTime(599);
+    });
+    expect(icon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(icon.getAttribute("class") ?? "").not.toContain("animate-refresh-spin");
+  } finally {
+    vi.useRealTimers();
+  }
+});

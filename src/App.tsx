@@ -127,11 +127,13 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [ddlModal, setDdlModal] = useState<DdlModalState | null>(null);
   const [busy, setBusy] = useState(false);
   const [switchingDatabase, setSwitchingDatabase] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [modalMessage, setModalMessage] = useState("");
   const [prompt, setPrompt] = useState<Prompt>();
   const attempt = useRef<Attempt | null>(null);
   const unboundQueryTab = useRef<string | undefined>(undefined);
   const lifecycleBusy = useRef(false);
+  const refreshingRef = useRef(false);
   const active = connections.activeConnectionId
     ? connections.openConnections[connections.activeConnectionId]
     : undefined;
@@ -799,6 +801,9 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     }
   }
   async function refresh() {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
     try {
       if (active) {
         await connections.refreshSchema(active.connectionId);
@@ -809,6 +814,9 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       await useConnectionsStore.getState().loadSavedQueries();
     } catch (error) {
       report(error);
+    } finally {
+      refreshingRef.current = false;
+      setRefreshing(false);
     }
   }
   useEffect(() => {
@@ -962,6 +970,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                     : undefined
                 }
                 switchingDatabase={switchingDatabase}
+                refreshing={refreshing}
                 savedQueries={connections.savedQueries}
                 onRefresh={() => void refresh()}
                 onSwitchDatabase={(database) => {
