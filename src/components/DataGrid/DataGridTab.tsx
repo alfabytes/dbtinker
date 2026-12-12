@@ -1,6 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Link2, RotateCcw, Trash2, X } from "lucide-react";
+import {
+  Binary,
+  Braces,
+  Calendar,
+  Hash,
+  KeyRound,
+  Link2,
+  RotateCcw,
+  ToggleLeft,
+  Trash2,
+  Type,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -67,6 +78,39 @@ export function reasonLabel(reason?: string | null) {
   if (reason === "no_primary_key") return "Read-only (no primary key)";
   if (reason === "view") return "Read-only (view)";
   return `Read-only (${reason.replaceAll("_", " ")})`;
+}
+
+function ColumnTypeIcon({ dataType }: { dataType: string }) {
+  const normalized = dataType.toLowerCase();
+  const props = {
+    size: 11,
+    "aria-hidden": true as const,
+    className: "shrink-0 text-muted-foreground",
+  };
+  if (
+    /\b(tinyint|smallint|mediumint|bigint|integer|int[248]?|serial|bigserial|decimal|numeric|money|float[48]?|real|double)\b/.test(
+      normalized,
+    )
+  ) {
+    return <Hash {...props} />;
+  }
+  if (/\b(bool|boolean)\b/.test(normalized)) {
+    return <ToggleLeft {...props} />;
+  }
+  if (
+    /\b(date|time|timestamp|timestamptz|datetime|year|interval)\b/.test(
+      normalized,
+    )
+  ) {
+    return <Calendar {...props} />;
+  }
+  if (/\b(json|jsonb)\b/.test(normalized)) {
+    return <Braces {...props} />;
+  }
+  if (/\b(bytea|blob|binary|varbinary|bit)\b/.test(normalized)) {
+    return <Binary {...props} />;
+  }
+  return <Type {...props} />;
 }
 export function DataGridTab({ tab }: { tab: TableTab }) {
   const pageSizeId = useId();
@@ -501,64 +545,42 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
         {view === "data" && (
           <>
             {selectedRows.length > 0 && (
-              <div
-                className="flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs"
-                aria-label="Selected rows actions"
-              >
-                <span className="text-[11px] font-medium tabular-nums text-muted-foreground">
-                  {selectedRows.length} selected
-                </span>
-                <Button
-                  type="button"
-                  variant={allSelectedDeleted ? "outline" : "ghost"}
-                  size="xs"
-                  className={
-                    allSelectedDeleted
-                      ? undefined
-                      : "text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  }
-                  disabled={disabled || deletableSelectedRows.length === 0}
-                  aria-label={
-                    allSelectedDeleted
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={
+                  allSelectedDeleted
+                    ? undefined
+                    : "border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                }
+                disabled={disabled || deletableSelectedRows.length === 0}
+                aria-label={
+                  allSelectedDeleted
+                    ? "Restore selected rows"
+                    : "Delete selected rows"
+                }
+                title={
+                  deletableSelectedRows.length === 0
+                    ? "Read-only or primary key required"
+                    : allSelectedDeleted
                       ? "Restore selected rows"
-                      : "Delete selected rows"
-                  }
-                  title={
-                    deletableSelectedRows.length === 0
-                      ? "Read-only or primary key required"
-                      : allSelectedDeleted
-                        ? "Restore selected rows"
-                        : "Stage deletion for selected rows"
-                  }
-                  onClick={applySelectedRowsDeleteOrRestore}
-                >
-                  {allSelectedDeleted ? (
-                    <>
-                      <RotateCcw size={12} aria-hidden="true" />
-                      Restore
-                    </>
-                  ) : (
-                    <>
-                      <Trash2 size={12} aria-hidden="true" />
-                      Delete
-                    </>
-                  )}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-5 min-h-5 text-muted-foreground hover:text-foreground"
-                  aria-label="Clear row selection"
-                  title="Clear selection"
-                  onClick={() => {
-                    setSelectedRowIds([]);
-                    lastSelectedRowRef.current = null;
-                  }}
-                >
-                  <X size={12} aria-hidden="true" />
-                </Button>
-              </div>
+                      : "Stage deletion for selected rows"
+                }
+                onClick={applySelectedRowsDeleteOrRestore}
+              >
+                {allSelectedDeleted ? (
+                  <>
+                    <RotateCcw size={13} aria-hidden="true" />
+                    Restore ({selectedRows.length})
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={13} aria-hidden="true" />
+                    Delete ({selectedRows.length})
+                  </>
+                )}
+              </Button>
             )}
             <Button
               type="button"
@@ -661,21 +683,47 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                       }}
                     >
                       {column ? (
-                        <button
-                          disabled={disabled}
-                          title="Click to sort; Shift+Click adds a sort column"
-                          aria-label={`Sort ${column.name}`}
-                          onClick={(event) => sort(column, event.shiftKey)}
-                        >
-                          {column.name}
-                          {column.isPrimaryKey && <small>PK</small>}
-                          {spec && (
-                            <span>
-                              {spec.desc ? "↓" : "↑"}
-                              {priority}
-                            </span>
-                          )}
-                        </button>
+                        (() => {
+                          const isFk =
+                            column.isForeignKey ||
+                            !!page?.foreignKeys.some((fk) =>
+                              fk.columns.includes(column.name),
+                            );
+                          const headerTooltip = `${column.name} · ${column.dataType}${column.nullable ? "" : " NOT NULL"}${column.isPrimaryKey ? " · PK" : ""}${isFk ? " · FK" : ""} — Click to sort; Shift+Click adds a sort column`;
+                          return (
+                            <button
+                              disabled={disabled}
+                              title={headerTooltip}
+                              aria-label={`Sort ${column.name}`}
+                              onClick={(event) => sort(column, event.shiftKey)}
+                            >
+                              {column.isPrimaryKey && (
+                                <KeyRound
+                                  size={11}
+                                  aria-hidden="true"
+                                  className="shrink-0 text-amber-400"
+                                />
+                              )}
+                              {isFk && (
+                                <Link2
+                                  size={11}
+                                  aria-hidden="true"
+                                  className="shrink-0 text-teal-400"
+                                />
+                              )}
+                              <ColumnTypeIcon dataType={column.dataType} />
+                              <span className="truncate font-medium text-foreground">
+                                {column.name}
+                              </span>
+                              {spec && (
+                                <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                                  {spec.desc ? "↓" : "↑"}
+                                  {priority}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })()
                       ) : (
                         <div className="row-select-cell">
                           <Checkbox

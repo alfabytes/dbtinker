@@ -1380,28 +1380,42 @@ it("supports row selection checkboxes, select-all indeterminate state, Shift+Cli
   const row2 = screen.getByRole("checkbox", { name: "Select row 2" });
   const row3 = screen.getByRole("checkbox", { name: "Select row 3" });
 
-  // Single row check -> indeterminate header + selection count
+  // Column headers show PK/type icons and exact SQL type in tooltip
+  const idHeaderBtn = screen.getByRole("button", { name: "Sort id" });
+  expect(idHeaderBtn.getAttribute("title")).toContain("bigint");
+  expect(idHeaderBtn.getAttribute("title")).toContain("PK");
+  expect(idHeaderBtn.querySelectorAll("svg").length).toBe(2);
+
+  // Single row check -> indeterminate header + Delete (1) button
   fireEvent.click(row1);
   expect(row1.getAttribute("data-state")).toBe("checked");
   expect(selectAll.getAttribute("data-state")).toBe("indeterminate");
-  expect(screen.getByText("1 selected")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Delete selected rows" }).textContent,
+  ).toContain("Delete (1)");
 
-  // Shift+Click row 3 selects rows 1..3 -> header checked
+  // Shift+Click row 3 selects rows 1..3 -> header checked + Delete (3)
   fireEvent.click(row3, { shiftKey: true });
   expect(row2.getAttribute("data-state")).toBe("checked");
   expect(row3.getAttribute("data-state")).toBe("checked");
   expect(selectAll.getAttribute("data-state")).toBe("checked");
-  expect(screen.getByText("3 selected")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Delete selected rows" }).textContent,
+  ).toContain("Delete (3)");
 
   // Bulk delete stages all 3 deletes and clears selection
   fireEvent.click(screen.getByRole("button", { name: "Delete selected rows" }));
   expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toHaveLength(3);
-  expect(screen.queryByText("3 selected")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Delete selected rows" }),
+  ).toBeNull();
 
-  // Select all deleted rows -> toolbar offers Restore and un-stages all deletes
+  // Select all deleted rows -> toolbar offers Restore (3) and un-stages all deletes
   fireEvent.click(selectAll);
-  fireEvent.click(
-    screen.getByRole("button", { name: "Restore selected rows" }),
-  );
+  const restoreBtn = screen.getByRole("button", {
+    name: "Restore selected rows",
+  });
+  expect(restoreBtn.textContent).toContain("Restore (3)");
+  fireEvent.click(restoreBtn);
   expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toHaveLength(0);
 });
