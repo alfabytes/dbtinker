@@ -749,7 +749,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       await useConnectionsStore
         .getState()
         .switchDatabase(connectionId, database);
-      for (const tab of tabs) {
+      const currentTabs = Object.values(
+        useWorkspaceStore.getState().tabs,
+      ).filter((tab) => tab.connectionId === connectionId);
+      for (const tab of currentTabs) {
         if (tab.type === "sql") {
           useWorkspaceStore.getState().updateTab(tab.id, {
             sessionId: undefined,

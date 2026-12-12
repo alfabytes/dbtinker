@@ -19,8 +19,10 @@ export function StructureView({ tab }: { tab: TableTab }) {
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
+    setStructure(undefined);
     setColumnFilter("");
     setCopied(false);
+    clearTimeout(copyTimer.current);
   }, [tab.connectionId, tab.schema, tab.table]);
 
   useEffect(() => {
@@ -189,24 +191,26 @@ export function StructureView({ tab }: { tab: TableTab }) {
                       className={loading ? "animate-spin" : undefined}
                     />
                   </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={copyDdl}
-                  >
-                    {copied ? (
-                      <>
-                        <Check size={13} aria-hidden="true" />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={13} aria-hidden="true" />
-                        Copy SQL
-                      </>
-                    )}
-                  </Button>
+                  {(section === "columns" || section === "ddl") && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={copyDdl}
+                    >
+                      {copied ? (
+                        <>
+                          <Check size={13} aria-hidden="true" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={13} aria-hidden="true" />
+                          Copy SQL
+                        </>
+                      )}
+                    </Button>
+                  )}
                 </div>
               </div>
 

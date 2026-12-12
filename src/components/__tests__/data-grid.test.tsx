@@ -952,6 +952,17 @@ it("restores accepted structured filters after the table remounts and omits Raw 
   );
 });
 
+it("ignores legacy persisted rawWhere when loading a restored table tab", async () => {
+  const legacyTab: TableTab = { ...tab, rawWhere: "id > 999" };
+  render(<DataGridTab tab={legacyTab} />);
+  await screen.findByRole("gridcell", { name: "name: Alice" });
+  expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+    "live",
+    expect.objectContaining({ rawWhere: null }),
+  );
+  expect(screen.queryByLabelText("Raw WHERE")).toBeNull();
+});
+
 it("does not double-wrap Read-only prefixes on SQLite read-only grid badges", async () => {
   expect(reasonLabel("Read-only (no primary key)")).toBe(
     "Read-only (no primary key)",

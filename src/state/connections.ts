@@ -153,6 +153,7 @@ export const useConnectionsStore = create<ConnectionsState>()((set, get) => {
     },
     switchDatabase: async (connectionId, database) => {
       const updated = await ipc.switchDatabase(connectionId, database);
+      schemaRequests.delete(connectionId);
       if (Object.hasOwn(get().openConnections, connectionId)) {
         set(({ openConnections, schemaCache }) => {
           const nextSchemas = { ...schemaCache };

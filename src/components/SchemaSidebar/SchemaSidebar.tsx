@@ -134,14 +134,16 @@ export function SchemaSidebar({
                 aria-label="Database"
                 className="min-w-0 flex-1"
               >
-                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                <div className="flex min-w-0 items-center gap-1.5">
                   <Database
                     size={12}
                     aria-hidden="true"
                     className="shrink-0 text-muted-foreground"
                   />
-                  <SelectValue placeholder="Select database…" />
-                </span>
+                  <span className="truncate">
+                    <SelectValue placeholder="Select database…" />
+                  </span>
+                </div>
               </SelectTrigger>
               <SelectContent>
                 {databaseOptions.map((name) => (
@@ -275,8 +277,7 @@ export function SchemaSidebar({
         {connection &&
           schema &&
           !filter &&
-          totalUnfilteredObjects === 0 &&
-          queries.length === 0 && (
+          totalUnfilteredObjects === 0 && (
             <p className="sidebar-empty">
               {connection.engine === "mysql" && !connection.database
                 ? "Select a database above to browse objects."

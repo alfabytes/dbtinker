@@ -430,32 +430,36 @@ impl DatabaseDriver for MysqlDriver {
             }
         };
 
-        let old_pool = {
-            if self.sessions.check_open().is_err() {
-                let _ = tokio::time::timeout(CLOSE_TIMEOUT, next_pool.disconnect()).await;
-                return Err(AppError::Connection("MySQL connection is closed".into()));
-            }
+        let swap = {
             let mut state = self
                 .state
                 .write()
                 .map_err(|_| AppError::Connection("MySQL state lock poisoned".into()))?;
-            let prev = std::mem::replace(
-                &mut *state,
-                MysqlPoolState {
-                    builder: next_builder,
-                    opts: next_opts,
-                    pool: next_pool,
-                },
-            );
-            prev.pool
+            match self.sessions.drain() {
+                Ok(old_sessions) => {
+                    let prev = std::mem::replace(
+                        &mut *state,
+                        MysqlPoolState {
+                            builder: next_builder,
+                            opts: next_opts,
+                            pool: next_pool,
+                        },
+                    );
+                    Ok((prev.pool, old_sessions))
+                }
+                Err(err) => Err((next_pool, err)),
+            }
+        };
+        let (old_pool, old_sessions) = match swap {
+            Ok(swapped) => swapped,
+            Err((unused_pool, err)) => {
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, unused_pool.disconnect()).await;
+                return Err(err);
+            }
         };
 
-        if let Ok(old_sessions) = self.sessions.drain() {
-            let _ = futures_util::future::join_all(
-                old_sessions.iter().map(|session| session.close()),
-            )
+        let _ = futures_util::future::join_all(old_sessions.iter().map(|session| session.close()))
             .await;
-        }
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, old_pool.disconnect()).await;
         Ok(resolved)
     }
@@ -474,14 +478,22 @@ impl DatabaseDriver for MysqlDriver {
                 schemas: Vec::new(),
             });
         };
+        let canonical_db = conn
+            .exec_first::<String, _, _>(
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?",
+                (&active_db,),
+            )
+            .await
+            .map_err(map_error)?
+            .unwrap_or(active_db);
         let mut schemas = BTreeMap::new();
-        schemas.insert(active_db.clone(), new_schema(active_db.clone()));
+        schemas.insert(canonical_db.clone(), new_schema(canonical_db.clone()));
         let mut columns: HashMap<(String, String), Vec<String>> = HashMap::new();
         for (schema, table, column) in conn
             .exec::<(String, String, String), _, _>(
                 "SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS \
                  WHERE TABLE_SCHEMA=? ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION",
-                (&active_db,),
+                (&canonical_db,),
             )
             .await
             .map_err(map_error)?
@@ -494,7 +506,7 @@ impl DatabaseDriver for MysqlDriver {
                 "SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
                  WHERE TABLE_SCHEMA=? AND CONSTRAINT_NAME='PRIMARY' \
                  ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION",
-                (&active_db,),
+                (&canonical_db,),
             )
             .await
             .map_err(map_error)?
@@ -506,14 +518,14 @@ impl DatabaseDriver for MysqlDriver {
                 "SELECT TABLE_SCHEMA,TABLE_NAME,TABLE_TYPE,TABLE_ROWS FROM information_schema.TABLES \
                  WHERE TABLE_SCHEMA=? AND TABLE_TYPE IN ('BASE TABLE','VIEW','SYSTEM VIEW') \
                  ORDER BY TABLE_SCHEMA,TABLE_NAME",
-                (&active_db,),
+                (&canonical_db,),
             )
             .await
             .map_err(map_error)?
         {
-            let Some(node) = schemas.get_mut(&schema) else {
-                continue;
-            };
+            let node = schemas
+                .entry(schema.clone())
+                .or_insert_with(|| new_schema(schema.clone()));
             let kind = if is_view(&kind) {
                 ObjectKind::View
             } else {
@@ -538,14 +550,16 @@ impl DatabaseDriver for MysqlDriver {
             .exec::<(String, String), _, _>(
                 "SELECT ROUTINE_SCHEMA,ROUTINE_NAME FROM information_schema.ROUTINES \
                  WHERE ROUTINE_SCHEMA=? ORDER BY ROUTINE_SCHEMA,ROUTINE_NAME",
-                (&active_db,),
+                (&canonical_db,),
             )
             .await
             .map_err(map_error)?
         {
-            if let Some(node) = schemas.get_mut(&schema) {
-                node.functions.push(name);
-            }
+            schemas
+                .entry(schema.clone())
+                .or_insert_with(|| new_schema(schema))
+                .functions
+                .push(name);
         }
         Ok(SchemaTree {
             engine: ENGINE,

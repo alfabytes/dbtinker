@@ -266,7 +266,9 @@ it("renders database selector for Postgres/MySQL, omits it for SQLite, and shows
       connection={{ ...connection, engine: "mysql", database: null }}
       schema={{ engine: "mysql", schemas: [] }}
       databases={["dbtinker_demo"]}
-      savedQueries={[]}
+      savedQueries={[
+        { id: "q1", title: "Saved report", sql: "SELECT 1;", updatedAt: "" },
+      ]}
       onSwitchDatabase={onSwitch}
     />,
   );
@@ -276,6 +278,7 @@ it("renders database selector for Postgres/MySQL, omits it for SQLite, and shows
   expect(
     screen.getByText("Select a database above to browse objects."),
   ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Saved report" })).toBeTruthy();
 
   rerender(
     <SchemaSidebar

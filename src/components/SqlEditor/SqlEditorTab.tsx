@@ -260,6 +260,33 @@ useWorkspaceStore.subscribe((state, prevState) => {
   }
 });
 
+useConnectionsStore.subscribe((state, prevState) => {
+  if (state.openConnections === prevState.openConnections) return;
+  for (const [id, runtime] of tabRuntimeMap.entries()) {
+    const connId = runtime.connectionId;
+    if (!connId) continue;
+    const prevConn = prevState.openConnections[connId];
+    const nextConn = state.openConnections[connId];
+    if (prevConn && nextConn && prevConn.database !== nextConn.database) {
+      runtime.inTransaction = false;
+      runtime.generation++;
+      runtime.activeExecId = null;
+      runtime.cancelledExecId = null;
+      runtime.startedAt = null;
+      runtime.batch = undefined;
+      runtime.topError = null;
+      runtime.statusNote = "";
+      runtime.errorLine = null;
+      runtime.lastRun = null;
+      const storeEntry = useWorkspaceStore.getState().tabs[id];
+      if (storeEntry?.type === "sql") {
+        runtime.sessionId = storeEntry.sessionId ?? storeEntry.id;
+      }
+      notifyRuntime(runtime);
+    }
+  }
+});
+
 export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   const storeTab = useWorkspaceStore((state) => state.tabs[tab.id]);
   const currentTab = storeTab?.type === "sql" ? storeTab : tab;

@@ -519,14 +519,22 @@ impl DatabaseDriver for PostgresDriver {
             }
         };
 
-        let old_transport = {
+        let (old_transport, old_sessions) = {
             let mut browse = self.browse.lock().await;
-            if browse.is_none() || self.sessions.check_open().is_err() {
-                new_transport.abort();
-                return Err(AppError::Connection(
+            let drained = if browse.is_none() {
+                Err(AppError::Connection(
                     "PostgreSQL connection is closed".into(),
-                ));
-            }
+                ))
+            } else {
+                self.sessions.drain()
+            };
+            let old_sessions = match drained {
+                Ok(sessions) => sessions,
+                Err(err) => {
+                    new_transport.abort();
+                    return Err(err);
+                }
+            };
             {
                 let mut config = self
                     .settings
@@ -542,16 +550,12 @@ impl DatabaseDriver for PostgresDriver {
                 std::mem::replace(&mut *transport, new_transport)
             };
             *browse = Some(new_client);
-            prev
+            (prev, old_sessions)
         };
         old_transport.abort();
 
-        if let Ok(old_sessions) = self.sessions.drain() {
-            let _ = futures_util::future::join_all(
-                old_sessions.iter().map(|session| session.close()),
-            )
+        let _ = futures_util::future::join_all(old_sessions.iter().map(|session| session.close()))
             .await;
-        }
         Ok(resolved)
     }
 

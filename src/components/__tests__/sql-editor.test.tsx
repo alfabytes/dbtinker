@@ -1214,3 +1214,55 @@ it("skips redundant workspace updateTab writes when transaction state is unchang
   expect(updateTabSpy).not.toHaveBeenCalled();
 });
 
+it("resets SqlEditorTab runtime batch and transaction state when the connection switches databases in place", async () => {
+  vi.spyOn(ipc, "executeSqlScript").mockResolvedValue({
+    results: [
+      {
+        resultId: "res-db-switch",
+        statement: "BEGIN; SELECT 1 AS n;",
+        columns: ["n"],
+        rows: [[{ kind: "int", value: "1" }]],
+        truncated: false,
+        rowLimit: 1000,
+        elapsedMs: 3,
+      },
+    ],
+    totalElapsedMs: 3,
+    stoppedOnError: false,
+    inTransaction: true,
+  });
+
+  const switchTab: SqlTab = {
+    id: "sql-db-switch",
+    title: "Switch query",
+    type: "sql",
+    profileId: "local",
+    connectionId: "live",
+    sessionId: "sql-db-switch",
+    inTransaction: false,
+    disconnected: false,
+    sql: "BEGIN; SELECT 1 AS n;",
+  };
+  useWorkspaceStore.getState().openTab(switchTab);
+  render(<SqlEditorTab tab={switchTab} />);
+
+  fireEvent.click(screen.getByRole("button", { name: /^Run Script/i }));
+  expect(await screen.findByRole("gridcell", { name: "n: 1" })).toBeTruthy();
+  expect(screen.getByText("IN TRANSACTION")).toBeTruthy();
+
+  act(() => {
+    const prev = useConnectionsStore.getState().openConnections.live;
+    useConnectionsStore.setState({
+      openConnections: {
+        ...useConnectionsStore.getState().openConnections,
+        live: { ...prev, database: "dbtinker_demo" },
+      },
+    });
+  });
+
+  await waitFor(() => {
+    expect(screen.queryByRole("gridcell", { name: "n: 1" })).toBeNull();
+    expect(screen.queryByText("IN TRANSACTION")).toBeNull();
+  });
+});
+

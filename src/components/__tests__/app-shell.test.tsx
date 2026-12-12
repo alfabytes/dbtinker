@@ -1089,6 +1089,12 @@ it("switches databases from the sidebar, closes table tabs, preserves SQL tabs, 
     totalRowsEstimated: false,
     editable: true,
   });
+  vi.spyOn(ipc, "getObjectDefinition").mockResolvedValue({
+    kind: "function",
+    schema: "public",
+    name: "old_fn()",
+    definitionSql: "CREATE FUNCTION old_fn() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;",
+  });
   vi.spyOn(ipc, "introspectSchema")
     .mockResolvedValueOnce({
       engine: "postgres",
@@ -1099,7 +1105,7 @@ it("switches databases from the sidebar, closes table tabs, preserves SQL tabs, 
             { name: "old_tbl", kind: "table", columns: [], primaryKey: [] },
           ],
           views: [],
-          functions: [],
+          functions: ["old_fn()"],
         },
       ],
     })
@@ -1119,12 +1125,17 @@ it("switches databases from the sidebar, closes table tabs, preserves SQL tabs, 
   render(<App />);
   await connectLocalFromStartScreen();
 
-  // Open a table tab alongside the restored SQL tab and mark SQL tab with a live session
+  // Open both a table tab and a function definition tab alongside the restored SQL tab
   const oldTblBtn = await screen.findByRole("button", { name: "old_tbl" });
   fireEvent.click(oldTblBtn);
   await waitFor(() => expect(ipc.fetchTablePage).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole("button", { name: "old_fn()" }));
+  await waitFor(() => expect(ipc.getObjectDefinition).toHaveBeenCalled());
   const tableTab = Object.values(useWorkspaceStore.getState().tabs).find(
     (t) => t.type === "table",
+  )!;
+  const defTab = Object.values(useWorkspaceStore.getState().tabs).find(
+    (t) => t.type === "definition",
   )!;
   act(() => {
     useWorkspaceStore.getState().updateTab("sql", {
@@ -1135,6 +1146,20 @@ it("switches databases from the sidebar, closes table tabs, preserves SQL tabs, 
   });
 
   const sidebar = screen.getByRole("complementary");
+
+  // Commit-in-progress guard aborts switch without prompting
+  act(() => {
+    useStagedEditsStore.setState({
+      commits: { [tableTab.id]: { pending: true, revision: 0 } },
+    });
+  });
+  fireEvent.click(within(sidebar).getByRole("combobox", { name: "Database" }));
+  fireEvent.click(screen.getByRole("option", { name: "dbtinker_demo" }));
+  expect(await screen.findByText(/commit is in progress/i)).toBeTruthy();
+  expect(ipc.switchDatabase).not.toHaveBeenCalled();
+  act(() => {
+    useStagedEditsStore.setState({ commits: {} });
+  });
 
   // Dirty guard: cancelling confirm aborts switch
   const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
@@ -1150,6 +1175,7 @@ it("switches databases from the sidebar, closes table tabs, preserves SQL tabs, 
   );
   expect(ipc.switchDatabase).not.toHaveBeenCalled();
   expect(useWorkspaceStore.getState().tabs[tableTab.id]).toBeTruthy();
+  expect(useWorkspaceStore.getState().tabs[defTab.id]).toBeTruthy();
 
   // Failed switch leaves tabs intact and reports notice
   confirmSpy.mockReturnValueOnce(true);
@@ -1160,8 +1186,9 @@ it("switches databases from the sidebar, closes table tabs, preserves SQL tabs, 
   fireEvent.click(screen.getByRole("option", { name: "dbtinker_demo" }));
   expect(await screen.findByText("database does not exist")).toBeTruthy();
   expect(useWorkspaceStore.getState().tabs[tableTab.id]).toBeTruthy();
+  expect(useWorkspaceStore.getState().tabs[defTab.id]).toBeTruthy();
 
-  // Successful switch closes table tab, preserves SQL tab with reset session, and reloads schema
+  // Successful switch closes table & definition tabs, preserves SQL tab with reset session, and reloads schema
   confirmSpy.mockReturnValueOnce(true);
   fireEvent.click(within(sidebar).getByRole("combobox", { name: "Database" }));
   fireEvent.click(screen.getByRole("option", { name: "dbtinker_demo" }));
@@ -1177,6 +1204,7 @@ it("switches databases from the sidebar, closes table tabs, preserves SQL tabs, 
     "dbtinker_demo",
   );
   expect(useWorkspaceStore.getState().tabs[tableTab.id]).toBeUndefined();
+  expect(useWorkspaceStore.getState().tabs[defTab.id]).toBeUndefined();
   expect(useWorkspaceStore.getState().tabs.sql).toEqual(
     expect.objectContaining({
       type: "sql",
