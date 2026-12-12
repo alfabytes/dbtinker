@@ -8,6 +8,7 @@ interface ConnectionsState {
   savedQueries: SavedQuery[];
   openConnections: Record<string, ActiveConnection>;
   schemaCache: Record<string, SchemaTree>;
+  databasesCache: Record<string, string[]>;
   activeConnectionId: string | null;
   keychainAvailable: boolean | null;
   loadProfiles: () => Promise<ConnectionProfile[]>;
@@ -21,17 +22,21 @@ interface ConnectionsState {
   ) => Promise<ActiveConnection>;
   disconnect: (connectionId: string) => Promise<void>;
   refreshSchema: (connectionId: string) => Promise<SchemaTree>;
+  refreshDatabases: (connectionId: string) => Promise<string[]>;
+  switchDatabase: (connectionId: string, database: string) => Promise<ActiveConnection>;
   setActiveConnection: (connectionId: string | null) => void;
 }
 
 export const useConnectionsStore = create<ConnectionsState>()((set, get) => {
   const connecting = new Map<string, Promise<ActiveConnection>>();
   const schemaRequests = new Map<string, object>();
+  const databaseRequests = new Map<string, object>();
   return {
     profiles: [],
     savedQueries: [],
     openConnections: {},
     schemaCache: {},
+    databasesCache: {},
     activeConnectionId: null,
     keychainAvailable: null,
     loadProfiles: async () => {
@@ -101,14 +106,18 @@ export const useConnectionsStore = create<ConnectionsState>()((set, get) => {
         await ipc.disconnectProfile(connectionId);
       } finally {
         schemaRequests.delete(connectionId);
-        set(({ openConnections, schemaCache, activeConnectionId }) => {
+        databaseRequests.delete(connectionId);
+        set(({ openConnections, schemaCache, databasesCache, activeConnectionId }) => {
           const remainingConnections = { ...openConnections };
           const remainingSchemas = { ...schemaCache };
+          const remainingDatabases = { ...databasesCache };
           delete remainingConnections[connectionId];
           delete remainingSchemas[connectionId];
+          delete remainingDatabases[connectionId];
           return {
             openConnections: remainingConnections,
             schemaCache: remainingSchemas,
+            databasesCache: remainingDatabases,
             activeConnectionId: activeConnectionId === connectionId
               ? Object.keys(remainingConnections)[0] ?? null
               : activeConnectionId,
@@ -128,6 +137,33 @@ export const useConnectionsStore = create<ConnectionsState>()((set, get) => {
       } finally {
         if (schemaRequests.get(connectionId) === request) schemaRequests.delete(connectionId);
       }
+    },
+    refreshDatabases: async (connectionId) => {
+      const request = {};
+      databaseRequests.set(connectionId, request);
+      try {
+        const databases = await ipc.listDatabases(connectionId);
+        if (databaseRequests.get(connectionId) === request && Object.hasOwn(get().openConnections, connectionId)) {
+          set(({ databasesCache }) => ({ databasesCache: { ...databasesCache, [connectionId]: databases } }));
+        }
+        return databases;
+      } finally {
+        if (databaseRequests.get(connectionId) === request) databaseRequests.delete(connectionId);
+      }
+    },
+    switchDatabase: async (connectionId, database) => {
+      const updated = await ipc.switchDatabase(connectionId, database);
+      if (Object.hasOwn(get().openConnections, connectionId)) {
+        set(({ openConnections, schemaCache }) => {
+          const nextSchemas = { ...schemaCache };
+          delete nextSchemas[connectionId];
+          return {
+            openConnections: { ...openConnections, [connectionId]: updated },
+            schemaCache: nextSchemas,
+          };
+        });
+      }
+      return updated;
     },
     setActiveConnection: (connectionId) => {
       if (connectionId === null || Object.hasOwn(get().openConnections, connectionId)) {

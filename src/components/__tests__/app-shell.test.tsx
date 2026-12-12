@@ -44,6 +44,7 @@ beforeEach(() => {
     savedQueries: [],
     openConnections: {},
     schemaCache: {},
+    databasesCache: {},
     activeConnectionId: null,
     keychainAvailable: false,
   });
@@ -85,7 +86,20 @@ beforeEach(() => {
     name: "Local",
     engine: "postgres",
     readOnly: false,
+    database: "postgres",
   });
+  vi.spyOn(ipc, "listDatabases").mockResolvedValue([
+    "dbtinker_demo",
+    "postgres",
+  ]);
+  vi.spyOn(ipc, "switchDatabase").mockImplementation(async (id, database) => ({
+    connectionId: id,
+    profileId: "local",
+    name: "Local",
+    engine: "postgres",
+    readOnly: false,
+    database,
+  }));
   vi.spyOn(ipc, "introspectSchema").mockResolvedValue({
     engine: "postgres",
     schemas: [],
@@ -1037,12 +1051,16 @@ it("omits Back when editing a saved profile, cancels in-flight attempts on Escap
   ).toBeNull();
 });
 
-it("opens Select Connection Type modal first when clicking New connection from the connected workspace", async () => {
+it("omits + Connect from the connected bar and opens Select Connection Type via Connection actions", async () => {
   render(<App />);
   await connectLocalFromStartScreen();
 
+  const banner = screen.getByRole("banner");
+  expect(within(banner).queryByRole("button", { name: "Connect" })).toBeNull();
+
+  fireEvent.click(within(banner).getByLabelText("Connection actions"));
   fireEvent.click(
-    within(screen.getByRole("banner")).getByRole("button", { name: "Connect" }),
+    within(banner).getByRole("button", { name: "Manage connections…" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "New connection" }));
 
@@ -1055,5 +1073,116 @@ it("opens Select Connection Type modal first when clicking New connection from t
   const modal = await screen.findByRole("dialog", { name: "New connection" });
   expect(within(modal).getByLabelText("Engine").textContent).toContain(
     "SQLite",
+  );
+});
+
+it("switches databases from the sidebar, closes table tabs, preserves SQL tabs, and guards dirty/failed switches", async () => {
+  vi.spyOn(ipc, "fetchTablePage").mockResolvedValue({
+    rowKeys: [],
+    columns: [],
+    rows: [],
+    primaryKey: [],
+    foreignKeys: [],
+    page: 1,
+    pageSize: 100,
+    totalRows: 0,
+    totalRowsEstimated: false,
+    editable: true,
+  });
+  vi.spyOn(ipc, "introspectSchema")
+    .mockResolvedValueOnce({
+      engine: "postgres",
+      schemas: [
+        {
+          name: "public",
+          tables: [
+            { name: "old_tbl", kind: "table", columns: [], primaryKey: [] },
+          ],
+          views: [],
+          functions: [],
+        },
+      ],
+    })
+    .mockResolvedValue({
+      engine: "postgres",
+      schemas: [
+        {
+          name: "public",
+          tables: [
+            { name: "orders", kind: "table", columns: [], primaryKey: [] },
+          ],
+          views: [],
+          functions: [],
+        },
+      ],
+    });
+  render(<App />);
+  await connectLocalFromStartScreen();
+
+  // Open a table tab alongside the restored SQL tab and mark SQL tab with a live session
+  const oldTblBtn = await screen.findByRole("button", { name: "old_tbl" });
+  fireEvent.click(oldTblBtn);
+  await waitFor(() => expect(ipc.fetchTablePage).toHaveBeenCalled());
+  const tableTab = Object.values(useWorkspaceStore.getState().tabs).find(
+    (t) => t.type === "table",
+  )!;
+  act(() => {
+    useWorkspaceStore.getState().updateTab("sql", {
+      sessionId: "sess-1",
+      inTransaction: true,
+    });
+    useStagedEditsStore.getState().stageInsertRow(tableTab.id);
+  });
+
+  const sidebar = screen.getByRole("complementary");
+
+  // Dirty guard: cancelling confirm aborts switch
+  const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+  fireEvent.click(within(sidebar).getByRole("combobox", { name: "Database" }));
+  fireEvent.click(screen.getByRole("option", { name: "dbtinker_demo" }));
+  await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(
+      within(sidebar)
+        .getByRole("combobox", { name: "Database" })
+        .hasAttribute("disabled"),
+    ).toBe(false),
+  );
+  expect(ipc.switchDatabase).not.toHaveBeenCalled();
+  expect(useWorkspaceStore.getState().tabs[tableTab.id]).toBeTruthy();
+
+  // Failed switch leaves tabs intact and reports notice
+  confirmSpy.mockReturnValueOnce(true);
+  vi.mocked(ipc.switchDatabase).mockRejectedValueOnce(
+    new Error("database does not exist"),
+  );
+  fireEvent.click(within(sidebar).getByRole("combobox", { name: "Database" }));
+  fireEvent.click(screen.getByRole("option", { name: "dbtinker_demo" }));
+  expect(await screen.findByText("database does not exist")).toBeTruthy();
+  expect(useWorkspaceStore.getState().tabs[tableTab.id]).toBeTruthy();
+
+  // Successful switch closes table tab, preserves SQL tab with reset session, and reloads schema
+  confirmSpy.mockReturnValueOnce(true);
+  fireEvent.click(within(sidebar).getByRole("combobox", { name: "Database" }));
+  fireEvent.click(screen.getByRole("option", { name: "dbtinker_demo" }));
+  expect(await screen.findByRole("button", { name: "orders" })).toBeTruthy();
+  await waitFor(() =>
+    expect(
+      within(sidebar)
+        .getByRole("combobox", { name: "Database" })
+        .hasAttribute("disabled"),
+    ).toBe(false),
+  );
+  expect(useConnectionsStore.getState().openConnections.live.database).toBe(
+    "dbtinker_demo",
+  );
+  expect(useWorkspaceStore.getState().tabs[tableTab.id]).toBeUndefined();
+  expect(useWorkspaceStore.getState().tabs.sql).toEqual(
+    expect.objectContaining({
+      type: "sql",
+      connectionId: "live",
+      sessionId: undefined,
+      inTransaction: false,
+    }),
   );
 });

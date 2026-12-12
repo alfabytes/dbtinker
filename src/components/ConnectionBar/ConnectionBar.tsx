@@ -1,4 +1,4 @@
-import { LockKeyhole, PanelLeft, Plus, Search, SunMoon } from "lucide-react";
+import { LockKeyhole, PanelLeft, Search, SunMoon } from "lucide-react";
 import type { ActiveConnection } from "../../lib/ipc";
 import { Button } from "@/components/ui/button";
 export function ConnectionBar({
@@ -64,20 +64,11 @@ export function ConnectionBar({
           </button>
         ))}
       </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="connect-button"
-        onClick={onConnect}
-      >
-        <Plus size={14} />
-        Connect
-      </Button>
       {active && (
         <details className="connection-menu">
           <summary aria-label="Connection actions">•••</summary>
           <div>
+            <button onClick={onConnect}>Manage connections…</button>
             <button onClick={onEdit}>Edit connection</button>
             <button onClick={onDisconnect}>Disconnect</button>
           </div>

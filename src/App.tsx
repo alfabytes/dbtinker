@@ -90,6 +90,12 @@ function findPaneTabIds(node: SplitNode, paneId: string): string[] | null {
     findPaneTabIds(node.first, paneId) ?? findPaneTabIds(node.second, paneId)
   );
 }
+function findPaneIdForTab(node: SplitNode, tabId: string): string | null {
+  if (node.type === "pane") return node.tabIds.includes(tabId) ? node.id : null;
+  return (
+    findPaneIdForTab(node.first, tabId) ?? findPaneIdForTab(node.second, tabId)
+  );
+}
 
 export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const connections = useConnectionsStore();
@@ -101,6 +107,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [editor, setEditor] = useState<ConnectionEditorState>();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [switchingDatabase, setSwitchingDatabase] = useState(false);
   const [modalMessage, setModalMessage] = useState("");
   const [prompt, setPrompt] = useState<Prompt>();
   const attempt = useRef<Attempt | null>(null);
@@ -292,6 +299,12 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             .getState()
             .refreshSchema(connection.connectionId)
             .catch(report);
+          if (connection.engine !== "sqlite") {
+            void useConnectionsStore
+              .getState()
+              .refreshDatabases(connection.connectionId)
+              .catch(report);
+          }
         }
         setEditor(undefined);
         closeManager();
@@ -697,9 +710,80 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         paneId,
       );
   }
+  async function switchDatabase(connectionId: string, database: string) {
+    if (lifecycleBusy.current) return;
+    const current = useConnectionsStore.getState().openConnections[connectionId];
+    if (!current || current.database === database) return;
+    lifecycleBusy.current = true;
+    setSwitchingDatabase(true);
+    let release: (() => void) | undefined;
+    try {
+      const tabs = Object.values(useWorkspaceStore.getState().tabs).filter(
+        (tab) => tab.connectionId === connectionId,
+      );
+      release = useStagedEditsStore
+        .getState()
+        .lockTabsForClose(tabs.map((tab) => tab.id));
+      if (!release) {
+        setNotice(
+          "A table commit is in progress. Wait for it to finish, then retry.",
+        );
+        return;
+      }
+      const work = useWorkspaceStore
+        .getState()
+        .hasUnsavedWork(
+          useStagedEditsStore.getState(),
+          sessionIds(await ipc.getSqlActivity()),
+        );
+      if (
+        tabs.some(
+          (tab) =>
+            work.dirtyTabs.includes(tab.id) || work.openTxTabs.includes(tab.id),
+        ) &&
+        !window.confirm(
+          "Switch database? Staged edits will be discarded, open table tabs will be closed, and active SQL transactions will be rolled back.",
+        )
+      )
+        return;
+      await useConnectionsStore
+        .getState()
+        .switchDatabase(connectionId, database);
+      for (const tab of tabs) {
+        if (tab.type === "sql") {
+          useWorkspaceStore.getState().updateTab(tab.id, {
+            sessionId: undefined,
+            inTransaction: false,
+          });
+        } else {
+          useStagedEditsStore.getState().clearTab(tab.id);
+          const paneId = findPaneIdForTab(
+            useWorkspaceStore.getState().layout,
+            tab.id,
+          );
+          if (paneId) {
+            useWorkspaceStore.getState().closeTab(paneId, tab.id);
+          }
+        }
+      }
+      await useWorkspaceStore.getState().flushWorkspace();
+      await useConnectionsStore.getState().refreshSchema(connectionId);
+    } catch (error) {
+      report(error);
+    } finally {
+      release?.();
+      setSwitchingDatabase(false);
+      lifecycleBusy.current = false;
+    }
+  }
   async function refresh() {
     try {
-      if (active) await connections.refreshSchema(active.connectionId);
+      if (active) {
+        await connections.refreshSchema(active.connectionId);
+        if (active.engine !== "sqlite") {
+          await connections.refreshDatabases(active.connectionId);
+        }
+      }
       await useConnectionsStore.getState().loadSavedQueries();
     } catch (error) {
       report(error);
@@ -842,8 +926,17 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                     ? connections.schemaCache[active.connectionId]
                     : undefined
                 }
+                databases={
+                  active
+                    ? connections.databasesCache[active.connectionId]
+                    : undefined
+                }
+                switchingDatabase={switchingDatabase}
                 savedQueries={connections.savedQueries}
                 onRefresh={() => void refresh()}
+                onSwitchDatabase={(database) => {
+                  if (active) void switchDatabase(active.connectionId, database);
+                }}
                 onNewConnection={() => setManagerOpen(true)}
               />
             )}

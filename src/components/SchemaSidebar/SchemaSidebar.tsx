@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  Database,
   FileCode2,
   FunctionSquare,
   RefreshCw,
@@ -15,6 +16,13 @@ import type {
 import { useWorkspaceStore } from "../../state/workspace";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 export function openSchemaObject(
   connection: ActiveConnection,
@@ -58,15 +66,21 @@ export function openSavedQuery(
 export interface SchemaSidebarProps {
   connection?: ActiveConnection;
   schema?: SchemaTree;
+  databases?: string[];
+  switchingDatabase?: boolean;
   savedQueries: SavedQuery[];
   onRefresh?: () => void;
+  onSwitchDatabase?: (database: string) => void;
   onNewConnection?: () => void;
 }
 export function SchemaSidebar({
   connection,
   schema,
+  databases,
+  switchingDatabase = false,
   savedQueries,
   onRefresh,
+  onSwitchDatabase,
   onNewConnection,
 }: SchemaSidebarProps) {
   const [filter, setFilter] = useState("");
@@ -79,18 +93,104 @@ export function SchemaSidebar({
         query.connectionId === connection?.connectionId) &&
       matches(query.title),
   );
+  const supportsDatabaseSwitch =
+    connection?.engine === "postgres" || connection?.engine === "mysql";
+  const databaseOptions = Array.from(
+    new Set([
+      ...(databases ?? []),
+      ...(connection?.database ? [connection.database] : []),
+    ]),
+  ).filter(Boolean);
   let objectCount = 0;
+  let totalUnfilteredObjects = 0;
+  for (const node of schema?.schemas ?? []) {
+    totalUnfilteredObjects +=
+      node.tables.length + node.views.length + node.functions.length;
+  }
+  const footerLabel = !connection
+    ? ""
+    : connection.engine === "sqlite"
+      ? "sqlite"
+      : connection.database
+        ? `${connection.engine} · ${connection.database}`
+        : `${connection.engine} · no database`;
+
   return (
     <aside className="schema-sidebar" aria-label="Schema browser">
-      <div className="sidebar-search">
-        <Input
-          type="search"
-          className="h-7 min-h-7 text-xs"
-          aria-label="Filter schema"
-          placeholder="Filter objects…"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-        />
+      <div className="sidebar-search flex flex-col gap-2 border-b border-border/70">
+        {supportsDatabaseSwitch && (
+          <div className="flex items-center gap-1.5">
+            <Select
+              value={connection.database ?? ""}
+              disabled={switchingDatabase || databaseOptions.length === 0}
+              onValueChange={(value) => {
+                if (value && value !== connection.database) {
+                  onSwitchDatabase?.(value);
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label="Database"
+                className="min-w-0 flex-1"
+              >
+                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                  <Database
+                    size={12}
+                    aria-hidden="true"
+                    className="shrink-0 text-muted-foreground"
+                  />
+                  <SelectValue placeholder="Select database…" />
+                </span>
+              </SelectTrigger>
+              <SelectContent>
+                {databaseOptions.map((name) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              disabled={!connection || switchingDatabase}
+              aria-label="Refresh schema"
+              title="Refresh databases and schema"
+              onClick={onRefresh}
+            >
+              <RefreshCw
+                size={13}
+                aria-hidden="true"
+                className={switchingDatabase ? "animate-spin" : undefined}
+              />
+            </Button>
+          </div>
+        )}
+        <div className="flex items-center gap-1.5">
+          <Input
+            type="search"
+            className="h-7 min-h-7 min-w-0 flex-1 text-xs"
+            aria-label="Filter schema"
+            placeholder="Filter objects…"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+          />
+          {!supportsDatabaseSwitch && (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              disabled={!connection}
+              aria-label="Refresh schema"
+              title="Refresh schema"
+              onClick={onRefresh}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+            </Button>
+          )}
+        </div>
       </div>
       <div className="schema-tree">
         {!connection && (
@@ -167,9 +267,22 @@ export function SchemaSidebar({
         })}
         {connection && !schema && (
           <p className="sidebar-empty">
-            Schema not loaded. Refresh to try again.
+            {switchingDatabase
+              ? "Loading schema…"
+              : "Schema not loaded. Refresh to try again."}
           </p>
         )}
+        {connection &&
+          schema &&
+          !filter &&
+          totalUnfilteredObjects === 0 &&
+          queries.length === 0 && (
+            <p className="sidebar-empty">
+              {connection.engine === "mysql" && !connection.database
+                ? "Select a database above to browse objects."
+                : "No tables, views, or functions in this database."}
+            </p>
+          )}
         {!!queries.length && (
           <details open className="schema-group">
             <summary>Saved queries</summary>
@@ -189,17 +302,7 @@ export function SchemaSidebar({
         )}
       </div>
       <div className="sidebar-footer">
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={!connection}
-          onClick={onRefresh}
-        >
-          <RefreshCw size={13} aria-hidden="true" />
-          Refresh
-        </Button>
-        <span>{connection?.database ?? connection?.engine ?? ""}</span>
+        <span className="truncate">{footerLabel}</span>
       </div>
     </aside>
   );

@@ -288,6 +288,9 @@ export const ipc = {
     profileId: string, runtimeSecrets?: ResolvedSecrets, trustPolicy?: HostKeyPolicy, expectedFingerprint?: string,
   ) => invoke<ActiveConnection>('connect_profile', { profileId, runtimeSecrets, trustPolicy, expectedFingerprint }),
   disconnectProfile: (connectionId: string) => invoke<void>('disconnect_profile', { connectionId }),
+  listDatabases: (connectionId: string) => invoke<string[]>('list_databases', { connectionId }),
+  switchDatabase: (connectionId: string, database: string) =>
+    invoke<ActiveConnection>('switch_database', { connectionId, database }),
 
   introspectSchema: (connectionId: string) => invoke<SchemaTree>('introspect_schema', { connectionId }),
   getTableStructure: (connectionId: string, schema: string | null | undefined, table: string) =>

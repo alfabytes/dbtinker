@@ -56,6 +56,7 @@ beforeEach(() => {
     openConnections: { live: connection },
     activeConnectionId: "live",
     schemaCache: { live: schema },
+    databasesCache: { live: ["postgres", "dbtinker_demo"] },
   });
 });
 afterEach(cleanup);
@@ -238,4 +239,51 @@ it("shows a Close pane button only when split and invokes onClosePane", () => {
   expect(closeButtons).toHaveLength(2);
   fireEvent.click(closeButtons[1]!);
   expect(onClosePane).toHaveBeenCalledWith(secondId);
+});
+
+it("renders database selector for Postgres/MySQL, omits it for SQLite, and shows helpful empty states", () => {
+  const onSwitch = vi.fn();
+  const { rerender } = render(
+    <SchemaSidebar
+      connection={{ ...connection, engine: "postgres", database: "postgres" }}
+      schema={{ engine: "postgres", schemas: [] }}
+      databases={["postgres", "dbtinker_demo"]}
+      savedQueries={[]}
+      onSwitchDatabase={onSwitch}
+    />,
+  );
+  expect(screen.getByLabelText("Database").textContent).toContain("postgres");
+  expect(
+    screen.getByText("No tables, views, or functions in this database."),
+  ).toBeTruthy();
+
+  fireEvent.click(screen.getByLabelText("Database"));
+  fireEvent.click(screen.getByRole("option", { name: "dbtinker_demo" }));
+  expect(onSwitch).toHaveBeenCalledWith("dbtinker_demo");
+
+  rerender(
+    <SchemaSidebar
+      connection={{ ...connection, engine: "mysql", database: null }}
+      schema={{ engine: "mysql", schemas: [] }}
+      databases={["dbtinker_demo"]}
+      savedQueries={[]}
+      onSwitchDatabase={onSwitch}
+    />,
+  );
+  expect(screen.getByLabelText("Database").textContent).toContain(
+    "Select database…",
+  );
+  expect(
+    screen.getByText("Select a database above to browse objects."),
+  ).toBeTruthy();
+
+  rerender(
+    <SchemaSidebar
+      connection={{ ...connection, engine: "sqlite", database: null }}
+      schema={{ engine: "sqlite", schemas: [] }}
+      savedQueries={[]}
+      onSwitchDatabase={onSwitch}
+    />,
+  );
+  expect(screen.queryByLabelText("Database")).toBeNull();
 });
