@@ -145,6 +145,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   };
 
   function handleSelectConnectionType(option: ConnectionTypeOption) {
+    cancelAttempt();
     setPickerModal(null);
     setModalMessage("");
     setEditor({
@@ -167,6 +168,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     });
   }
   function handleImportUrl(draft: ImportedUrlDraft) {
+    cancelAttempt();
     setPickerModal(null);
     setModalMessage("");
     const engine = draft.profile.engine ?? "postgres";
@@ -781,6 +783,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           onStartNew={() => setPickerModal("type")}
           onStartImportUrl={() => setPickerModal("url")}
           onEditProfile={(profile) => {
+            cancelAttempt();
             setModalMessage("");
             setEditor({ profile, initialMode: "form" });
           }}
@@ -916,36 +919,38 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           />
         </>
       )}
-      {editor && (
-        <div hidden={!!prompt || !!pickerModal}>
-          <ConnectionModal
-            key={editor.profile?.id ?? "new"}
-            profile={editor.profile}
-            initialSecrets={editor.initialSecrets}
-            isNew={editor.isNew}
-            keychainAvailable={connections.keychainAvailable}
-            busy={busy}
-            message={modalMessage}
-            initialMode={editor.initialMode}
-            onSubmit={submit}
-            onCancel={() => {
-              cancelAttempt();
-              setEditor(undefined);
-            }}
-            onBack={
-              editor.isNew && editor.source
-                ? () => {
-                    const backTo = editor.source!;
-                    cancelAttempt();
-                    setModalMessage("");
-                    setEditor(undefined);
-                    setPickerModal(backTo);
-                  }
-                : undefined
-            }
-          />
-        </div>
-      )}
+      {editor && (() => {
+        const backTo = editor.isNew ? editor.source : undefined;
+        return (
+          <div hidden={!!prompt || !!pickerModal || paletteOpen}>
+            <ConnectionModal
+              key={editor.profile?.id ?? "new"}
+              profile={editor.profile}
+              initialSecrets={editor.initialSecrets}
+              isNew={editor.isNew}
+              keychainAvailable={connections.keychainAvailable}
+              busy={busy}
+              message={modalMessage}
+              initialMode={editor.initialMode}
+              onSubmit={submit}
+              onCancel={() => {
+                cancelAttempt();
+                setEditor(undefined);
+              }}
+              onBack={
+                backTo
+                  ? () => {
+                      cancelAttempt();
+                      setModalMessage("");
+                      setEditor(undefined);
+                      setPickerModal(backTo);
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        );
+      })()}
       {pickerModal === "type" && (
         <ConnectionTypeModal
           onSelect={handleSelectConnectionType}

@@ -251,6 +251,7 @@ it("retains a supplied database password across missing SSH secrets and fingerpr
   const credentials = await screen.findByRole("dialog", {
     name: "Credentials required",
   });
+  expect(dialog.closest("[hidden]")).not.toBeNull();
   fireEvent.change(within(credentials).getByLabelText("SSH password"), {
     target: { value: "ssh-secret" },
   });
@@ -600,29 +601,29 @@ it("preserves edited fields on StartScreen when editing the sole active connecti
 it("normalizes blank optional fields and cleared secrets when submitting ConnectionForm", async () => {
   vi.spyOn(ipc, "testConnection").mockResolvedValue();
   render(<App />);
-  const main = await openNewConnectionForm(/PostgreSQL/i);
+  const dialog = await openNewConnectionForm(/PostgreSQL/i);
 
   // Leave database/username blank (or whitespace), enter then clear CA cert and password
-  fireEvent.change(within(main).getByLabelText("Database"), {
+  fireEvent.change(within(dialog).getByLabelText("Database"), {
     target: { value: "   " },
   });
-  fireEvent.change(within(main).getByLabelText("Username"), {
+  fireEvent.change(within(dialog).getByLabelText("Username"), {
     target: { value: "  " },
   });
-  fireEvent.change(within(main).getByLabelText("CA certificate"), {
+  fireEvent.change(within(dialog).getByLabelText("CA certificate"), {
     target: { value: "/tmp/ca.pem" },
   });
-  fireEvent.change(within(main).getByLabelText("CA certificate"), {
+  fireEvent.change(within(dialog).getByLabelText("CA certificate"), {
     target: { value: "" },
   });
-  fireEvent.change(within(main).getByLabelText("Password"), {
+  fireEvent.change(within(dialog).getByLabelText("Password"), {
     target: { value: "temp-pass" },
   });
-  fireEvent.change(within(main).getByLabelText("Password"), {
+  fireEvent.change(within(dialog).getByLabelText("Password"), {
     target: { value: "" },
   });
   fireEvent.click(
-    within(main).getByRole("button", { name: "Test Connection" }),
+    within(dialog).getByRole("button", { name: "Test Connection" }),
   );
 
   await screen.findByText("Connection successful.");
@@ -923,8 +924,14 @@ it("opens Import from URL modal, prefills New connection modal with Back to URL 
   );
 });
 
-it("omits Back when editing a saved profile, clears test status on Back, and hides ConnectionModal when CommandPalette opens the type picker", async () => {
-  vi.spyOn(ipc, "testConnection").mockResolvedValue();
+it("omits Back when editing a saved profile, cancels in-flight attempts on Escape/draft switch, and hides ConnectionModal under CommandPalette and type picker", async () => {
+  let resolvePendingTest!: () => void;
+  vi.spyOn(ipc, "testConnection").mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        resolvePendingTest = resolve;
+      }),
+  );
   render(<App />);
   await screen.findByText("Welcome to dbtinker");
 
@@ -937,26 +944,31 @@ it("omits Back when editing a saved profile, clears test status on Back, and hid
   expect(within(editDialog).queryByRole("button", { name: "Back" })).toBeNull();
   fireEvent.click(within(editDialog).getByRole("button", { name: "Cancel" }));
 
-  // Running Test Connection then clicking Back clears modalMessage for the next draft
+  // Starting an unresolved Test Connection disables Back; Escape cancels it so late resolution doesn't leak onto next draft
   const newDialog = await openNewConnectionForm(/PostgreSQL/i);
   fireEvent.click(
     within(newDialog).getByRole("button", { name: "Test Connection" }),
   );
-  expect(
-    await within(newDialog).findByText("Connection successful."),
-  ).toBeTruthy();
-  fireEvent.click(within(newDialog).getByRole("button", { name: "Back" }));
-  const picker = await screen.findByRole("dialog", {
-    name: "Select Connection Type",
+  await waitFor(() =>
+    expect(
+      (
+        within(newDialog).getByRole("button", {
+          name: "Back",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true),
+  );
+  fireEvent.keyDown(newDialog, { key: "Escape" });
+  await act(async () => {
+    resolvePendingTest();
+    await Promise.resolve();
   });
-  fireEvent.click(within(picker).getByRole("button", { name: "Next" }));
-  const nextDialog = await screen.findByRole("dialog", {
-    name: "New connection",
-  });
+
+  const nextDialog = await openNewConnectionForm(/PostgreSQL/i);
   expect(within(nextDialog).queryByText("Connection successful.")).toBeNull();
   fireEvent.click(within(nextDialog).getByRole("button", { name: "Cancel" }));
 
-  // In connected workspace, opening New Connection via Cmd+K while Edit connection is open hides Edit connection
+  // In connected workspace, Cmd+K hides Edit connection immediately, and choosing a new connection type cancels any pending attempt
   await connectLocalFromStartScreen();
   fireEvent.click(screen.getByLabelText("Connection actions"));
   fireEvent.click(screen.getByRole("button", { name: "Edit connection" }));
@@ -965,11 +977,50 @@ it("omits Back when editing a saved profile, clears test status on Back, and hid
   });
   expect(connectedEdit.closest("[hidden]")).toBeNull();
 
+  // Start an unresolved test attempt on Edit connection
+  fireEvent.click(
+    within(connectedEdit).getByRole("button", { name: "Test Connection" }),
+  );
+  await waitFor(() =>
+    expect(
+      (
+        within(connectedEdit).getByRole("button", {
+          name: "Test Connection",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true),
+  );
+
+  // Opening CommandPalette hides ConnectionModal so CommandPalette isn't occluded
   fireEvent.keyDown(document, { key: "k", metaKey: true });
   const palette = await screen.findByRole("dialog", { name: "Search" });
-  fireEvent.click(within(palette).getByRole("option", { name: /New Connection/i }));
-  await screen.findByRole("dialog", { name: "Select Connection Type" });
   expect(connectedEdit.closest("[hidden]")).not.toBeNull();
+
+  fireEvent.click(within(palette).getByRole("option", { name: /New Connection/i }));
+  const picker = await screen.findByRole("dialog", {
+    name: "Select Connection Type",
+  });
+  expect(connectedEdit.closest("[hidden]")).not.toBeNull();
+
+  // Advancing to a new draft cancels the old in-flight attempt so the new draft isn't stuck busy or polluted by late resolution
+  fireEvent.click(within(picker).getByRole("button", { name: "Next" }));
+  const switchedDraft = await screen.findByRole("dialog", {
+    name: "New connection",
+  });
+  expect(
+    (
+      within(switchedDraft).getByRole("button", {
+        name: "Back",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
+  await act(async () => {
+    resolvePendingTest();
+    await Promise.resolve();
+  });
+  expect(
+    within(switchedDraft).queryByText("Connection successful."),
+  ).toBeNull();
 });
 
 it("opens Select Connection Type modal first when clicking New connection from the connected workspace", async () => {
