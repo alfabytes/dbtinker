@@ -60,6 +60,7 @@ export function reasonLabel(reason?: string | null) {
 export function DataGridTab({ tab }: { tab: TableTab }) {
   const pageSizeId = useId();
   const [view, setView] = useState<"data" | "structure">("data");
+  const [structureDirty, setStructureDirty] = useState(false);
   const [request, setRequest] = useState<TablePageRequest>({
     schema: tab.schema,
     table: tab.table,
@@ -338,7 +339,17 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             role="tab"
             aria-selected={view === "data"}
             onClick={() => {
+              if (
+                view === "structure" &&
+                structureDirty &&
+                !window.confirm(
+                  "Discard unsaved schema changes and switch to Data?",
+                )
+              ) {
+                return;
+              }
               cancelEdit();
+              setStructureDirty(false);
               setView("data");
             }}
           >
@@ -396,7 +407,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
         </div>
       )}
       {view === "structure" ? (
-        <StructureView tab={tab} />
+        <StructureView tab={tab} onDirtyChange={setStructureDirty} />
       ) : (
         <>
           <FilterBar

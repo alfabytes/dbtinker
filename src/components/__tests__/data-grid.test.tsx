@@ -1082,11 +1082,71 @@ it("keeps StructureView read-only for read-only connections and views, and disab
       },
     },
   });
-  render(<DataGridTab tab={tab} />);
+  const second = render(<DataGridTab tab={tab} />);
   fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
   await screen.findByRole("rowheader", { name: "id" });
   expect(screen.queryByRole("button", { name: "Column" })).toBeNull();
   expect(screen.queryByLabelText("Column name name")).toBeNull();
+  second.unmount();
+
+  // Views stay read-only even on writable connections
+  useConnectionsStore.setState({
+    openConnections: {
+      live: {
+        connectionId: "live",
+        profileId: "local",
+        name: "Local",
+        engine: "postgres",
+        readOnly: false,
+      },
+    },
+  });
+  render(<DataGridTab tab={{ ...tab, objectKind: "view" }} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
+  await screen.findByRole("rowheader", { name: "id" });
+  expect(screen.getByText("Read-only view")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Column" })).toBeNull();
+});
+
+it("keeps staged bar visible for incomplete column edits, supports Discard, and shows apply errors inside Preview SQL modal", async () => {
+  vi.spyOn(ipc, "previewTableDdl").mockResolvedValue([
+    'ALTER TABLE "public"."users" RENAME COLUMN "name" TO "full_name"',
+  ]);
+  vi.spyOn(ipc, "applyTableDdl").mockRejectedValueOnce(
+    new Error("column already exists"),
+  );
+
+  render(<DataGridTab tab={tab} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
+  await screen.findByRole("rowheader", { name: "id" });
+
+  // Clearing an existing column name shows staged bar with incomplete warning
+  fireEvent.change(screen.getByLabelText("Column name name"), {
+    target: { value: "" },
+  });
+  expect(
+    screen.getByText("Complete required fields before applying."),
+  ).toBeTruthy();
+
+  // Discard resets the incomplete edit
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  expect(
+    screen.queryByRole("region", { name: "Staged schema changes" }),
+  ).toBeNull();
+  expect((screen.getByLabelText("Column name name") as HTMLInputElement).value).toBe(
+    "name",
+  );
+
+  // Failed Apply from Preview SQL modal renders error visibly inside the modal
+  fireEvent.change(screen.getByLabelText("Column name name"), {
+    target: { value: "full_name" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Preview SQL" }));
+  const modal = await screen.findByRole("dialog", {
+    name: "Staged schema SQL",
+  });
+  fireEvent.click(within(modal).getByRole("button", { name: "Apply Changes" }));
+  expect(await within(modal).findByText("column already exists")).toBeTruthy();
 });
 
 it("does not double-wrap Read-only prefixes on SQLite read-only grid badges", async () => {

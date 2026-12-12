@@ -978,14 +978,40 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                   }
                 }}
                 onTableAction={(action, schema, table) => {
-                  if (active && !active.readOnly) {
-                    setDdlModal({
-                      kind: "table-action",
-                      action,
-                      schema,
-                      table,
-                    });
+                  if (!active || active.readOnly) return;
+                  const matchingTabs = Object.values(
+                    useWorkspaceStore.getState().tabs,
+                  ).filter(
+                    (tab) =>
+                      tab.type === "table" &&
+                      tab.connectionId === active.connectionId &&
+                      tab.table === table &&
+                      (!schema || !tab.schema || tab.schema === schema),
+                  );
+                  const commits = useStagedEditsStore.getState().commits;
+                  if (matchingTabs.some((t) => commits[t.id]?.pending)) {
+                    setNotice(
+                      "A table commit is in progress. Wait for it to finish, then retry.",
+                    );
+                    return;
                   }
+                  const hasDirty = matchingTabs.some(
+                    (t) => useStagedEditsStore.getState().pendingCount(t.id) > 0,
+                  );
+                  if (
+                    hasDirty &&
+                    !window.confirm(
+                      `Continue? Staged row edits on “${table}” will be discarded.`,
+                    )
+                  ) {
+                    return;
+                  }
+                  setDdlModal({
+                    kind: "table-action",
+                    action,
+                    schema,
+                    table,
+                  });
                 }}
                 onNewConnection={() => setManagerOpen(true)}
               />
@@ -1205,18 +1231,18 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             const target = ddlModal;
             setDdlModal(null);
             try {
+              const matchingTabs = Object.values(
+                useWorkspaceStore.getState().tabs,
+              ).filter(
+                (tab) =>
+                  tab.type === "table" &&
+                  tab.connectionId === active.connectionId &&
+                  tab.table === target.table &&
+                  (!target.schema ||
+                    !tab.schema ||
+                    tab.schema === target.schema),
+              );
               if (target.action === "rename" || target.action === "drop") {
-                const matchingTabs = Object.values(
-                  useWorkspaceStore.getState().tabs,
-                ).filter(
-                  (tab) =>
-                    tab.type === "table" &&
-                    tab.connectionId === active.connectionId &&
-                    tab.table === target.table &&
-                    (!target.schema ||
-                      !tab.schema ||
-                      tab.schema === target.schema),
-                );
                 for (const tab of matchingTabs) {
                   useStagedEditsStore.getState().clearTab(tab.id);
                   const paneId = findPaneIdForTab(
@@ -1228,6 +1254,11 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                   }
                 }
                 await useWorkspaceStore.getState().flushWorkspace();
+              } else if (target.action === "truncate") {
+                for (const tab of matchingTabs) {
+                  useStagedEditsStore.getState().clearTab(tab.id);
+                  useStagedEditsStore.getState().bumpRevision(tab.id);
+                }
               }
               await useConnectionsStore
                 .getState()

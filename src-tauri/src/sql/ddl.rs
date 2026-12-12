@@ -43,6 +43,13 @@ fn validate_expr_fragment<'a>(
     if trimmed.is_empty() {
         return Err(AppError::Validation(format!("{label} must not be empty")));
     }
+    if engine == Engine::Mysql
+        && (trimmed.contains("/*!") || trimmed.contains("/*M!") || trimmed.contains("/*m!"))
+    {
+        return Err(AppError::Validation(format!(
+            "{label} must not contain MySQL executable comments"
+        )));
+    }
     let single = split_statements(engine, trimmed);
     if single.len() != 1 || single[0].sql != trimmed {
         return Err(AppError::Validation(format!(
@@ -80,6 +87,59 @@ fn normalize_fk_action(label: &str, raw: Option<&str>) -> Result<Option<&'static
     }
 }
 
+fn validate_comment(comment: &str) -> Result<&str, AppError> {
+    if comment.contains('\0') {
+        return Err(AppError::Validation(
+            "column comment must not contain NUL bytes".into(),
+        ));
+    }
+    Ok(comment)
+}
+
+/// Validates MySQL column `EXTRA` DDL clauses (e.g., `AUTO_INCREMENT`,
+/// `ON UPDATE CURRENT_TIMESTAMP`, `ON UPDATE CURRENT_TIMESTAMP(6)`).
+fn normalize_mysql_extra(raw: Option<&str>) -> Result<Option<String>, AppError> {
+    let Some(value) = trim_non_empty(raw) else {
+        return Ok(None);
+    };
+    let upper = value
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase();
+    let mut parts = Vec::new();
+    let mut rest = upper.as_str();
+    while !rest.is_empty() {
+        if let Some(tail) = rest.strip_prefix("AUTO_INCREMENT") {
+            parts.push("AUTO_INCREMENT".to_string());
+            rest = tail.trim_start();
+        } else if let Some(tail) = rest.strip_prefix("ON UPDATE CURRENT_TIMESTAMP") {
+            if let Some(after_paren) = tail.strip_prefix('(') {
+                let Some((digits, after_close)) = after_paren.split_once(')') else {
+                    return Err(AppError::Validation(format!(
+                        "unsupported MySQL column extra '{value}'"
+                    )));
+                };
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(AppError::Validation(format!(
+                        "unsupported MySQL column extra '{value}'"
+                    )));
+                }
+                parts.push(format!("ON UPDATE CURRENT_TIMESTAMP({digits})"));
+                rest = after_close.trim_start();
+            } else {
+                parts.push("ON UPDATE CURRENT_TIMESTAMP".to_string());
+                rest = tail.trim_start();
+            }
+        } else {
+            return Err(AppError::Validation(format!(
+                "unsupported MySQL column extra '{value}'"
+            )));
+        }
+    }
+    Ok((!parts.is_empty()).then(|| parts.join(" ")))
+}
+
 fn format_column_clause(engine: Engine, col: &ColumnDef) -> Result<String, AppError> {
     let name = col.name.trim();
     validate_ident("column name", name)?;
@@ -94,10 +154,17 @@ fn format_column_clause(engine: Engine, col: &ColumnDef) -> Result<String, AppEr
         sql.push_str(valid);
     }
     if engine == Engine::Mysql {
+        if let Some(extra) = normalize_mysql_extra(col.extra.as_deref())? {
+            sql.push(' ');
+            sql.push_str(&extra);
+        }
         if let Some(comment) = trim_non_empty(col.comment.as_deref()) {
+            let comment = validate_comment(comment)?;
             sql.push_str(" COMMENT ");
             sql.push_str(&quote_string_literal(engine, comment));
         }
+    } else if let Some(comment) = trim_non_empty(col.comment.as_deref()) {
+        validate_comment(comment)?;
     }
     Ok(sql)
 }
@@ -373,7 +440,9 @@ pub fn render_table_ddl(
                         }
                         if orig_comment != new_comment {
                             let val = match new_comment {
-                                Some(comment) => quote_string_literal(engine, comment),
+                                Some(comment) => {
+                                    quote_string_literal(engine, validate_comment(comment)?)
+                                }
                                 None => "NULL".to_string(),
                             };
                             statements.push(format!(
@@ -382,6 +451,19 @@ pub fn render_table_ddl(
                         }
                     }
                     Engine::Mysql => {
+                        let effective_extra = normalize_mysql_extra(
+                            column.extra.as_deref().or(original.extra.as_deref()),
+                        )?;
+                        let orig_extra = normalize_mysql_extra(original.extra.as_deref())?;
+                        if old_name == new_name
+                            && orig_type.eq_ignore_ascii_case(new_type)
+                            && original.nullable == column.nullable
+                            && orig_default == new_default
+                            && orig_comment == new_comment
+                            && orig_extra == effective_extra
+                        {
+                            continue;
+                        }
                         let mut def = format!(
                             "{} {}",
                             new_type,
@@ -392,7 +474,12 @@ pub fn render_table_ddl(
                             def.push_str(" DEFAULT ");
                             def.push_str(valid);
                         }
+                        if let Some(extra) = effective_extra {
+                            def.push(' ');
+                            def.push_str(&extra);
+                        }
                         if let Some(comment) = new_comment {
+                            let comment = validate_comment(comment)?;
                             def.push_str(" COMMENT ");
                             def.push_str(&quote_string_literal(engine, comment));
                         }
@@ -589,6 +676,7 @@ mod tests {
             default_expr: None,
             is_primary_key: false,
             comment: None,
+            extra: None,
         }
     }
 

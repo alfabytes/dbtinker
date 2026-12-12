@@ -32,6 +32,7 @@ export interface StagedEditsState {
   toggleDeleteRow: (tabId: string, row: RowKey | string) => void;
   toStagedOps: (tabId: string) => StagedOp[];
   clearTab: (tabId: string) => void;
+  bumpRevision: (tabId: string) => void;
   pendingCount: (tabId: string) => number;
 }
 
@@ -202,6 +203,20 @@ export const useStagedEditsStore = create<StagedEditsState>()((set, get) => {
           commits: commits[tabId]
             ? { ...commits, [tabId]: { ...commits[tabId], error: undefined } }
             : commits,
+        };
+      }),
+    bumpRevision: (tabId) =>
+      set(({ commits }) => {
+        const prev = commits[tabId];
+        return {
+          commits: {
+            ...commits,
+            [tabId]: {
+              pending: prev?.pending ?? false,
+              revision: (prev?.revision ?? 0) + 1,
+              error: prev?.error,
+            },
+          },
         };
       }),
     pendingCount: (tabId) => countPending(get().tabs[tabId] ?? emptyTab),

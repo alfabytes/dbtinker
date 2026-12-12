@@ -309,6 +309,8 @@ pub struct ColumnInfo {
     pub is_generated: bool,
     #[serde(default)]
     pub comment: Option<String>,
+    #[serde(default)]
+    pub extra: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,6 +578,8 @@ pub struct ColumnDef {
     pub is_primary_key: bool,
     #[serde(default)]
     pub comment: Option<String>,
+    #[serde(default)]
+    pub extra: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

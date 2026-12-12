@@ -31,6 +31,7 @@ import {
   type TableTab,
 } from "../../lib/ipc";
 import { useConnectionsStore } from "../../state/connections";
+import { useStagedEditsStore } from "../../state/staged-edits";
 import { Modal } from "../ConnectionModal/Modal";
 import { errorText } from "./cells";
 
@@ -74,6 +75,7 @@ function columnInfoToDef(col: ColumnInfo): ColumnDef {
     defaultExpr: col.defaultExpr ?? null,
     isPrimaryKey: col.isPrimaryKey,
     comment: col.comment ?? null,
+    extra: col.extra ?? null,
   };
 }
 
@@ -98,7 +100,13 @@ function parseColumnList(raw: string): string[] {
     .filter(Boolean);
 }
 
-export function StructureView({ tab }: { tab: TableTab }) {
+export function StructureView({
+  tab,
+  onDirtyChange,
+}: {
+  tab: TableTab;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const connection = useConnectionsStore((state) =>
     tab.connectionId ? state.openConnections[tab.connectionId] : undefined,
   );
@@ -114,6 +122,10 @@ export function StructureView({ tab }: { tab: TableTab }) {
   const [refreshTick, setRefreshTick] = useState(0);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const busyRef = useRef(false);
+  const previewingRef = useRef(false);
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
 
   // Staged schema edit state
   const [addedColumns, setAddedColumns] = useState<AddedColumnDraft[]>([]);
@@ -136,6 +148,7 @@ export function StructureView({ tab }: { tab: TableTab }) {
   const isSqlite = connection?.engine === "sqlite";
 
   function clearDrafts() {
+    generationRef.current++;
     setAddedColumns([]);
     setEditedColumns({});
     setDroppedColumns([]);
@@ -147,16 +160,21 @@ export function StructureView({ tab }: { tab: TableTab }) {
   }
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current++;
+      clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
     setStructure(undefined);
     setColumnFilter("");
     setCopied(false);
     clearTimeout(copyTimer.current);
     clearDrafts();
   }, [tab.connectionId, tab.schema, tab.table]);
-
-  useEffect(() => {
-    return () => clearTimeout(copyTimer.current);
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -207,7 +225,7 @@ export function StructureView({ tab }: { tab: TableTab }) {
       };
     }
     const ops: TableDdlOp[] = [];
-    let incomplete = false;
+    let incompleteCount = 0;
 
     for (const fkName of droppedForeignKeys) {
       ops.push({ op: "drop_foreign_key", name: fkName });
@@ -223,7 +241,7 @@ export function StructureView({ tab }: { tab: TableTab }) {
       const draft = editedColumns[orig.name];
       if (!draft || !isColumnModified(orig, draft)) continue;
       if (!draft.name.trim() || !draft.dataType.trim()) {
-        incomplete = true;
+        incompleteCount++;
         continue;
       }
       ops.push({
@@ -236,12 +254,13 @@ export function StructureView({ tab }: { tab: TableTab }) {
           dataType: draft.dataType.trim(),
           defaultExpr: draft.defaultExpr?.trim() || null,
           comment: draft.comment?.trim() || null,
+          extra: draft.extra ?? orig.extra ?? null,
         },
       });
     }
     for (const added of addedColumns) {
       if (!added.column.name.trim() || !added.column.dataType.trim()) {
-        incomplete = true;
+        incompleteCount++;
         continue;
       }
       ops.push({
@@ -258,7 +277,7 @@ export function StructureView({ tab }: { tab: TableTab }) {
     for (const idx of addedIndexes) {
       const cols = parseColumnList(idx.columns);
       if (!idx.name.trim() || cols.length === 0) {
-        incomplete = true;
+        incompleteCount++;
         continue;
       }
       ops.push({
@@ -278,7 +297,7 @@ export function StructureView({ tab }: { tab: TableTab }) {
         !refTable?.trim() ||
         refCols.length !== localCols.length
       ) {
-        incomplete = true;
+        incompleteCount++;
         continue;
       }
       ops.push({
@@ -293,26 +312,10 @@ export function StructureView({ tab }: { tab: TableTab }) {
       });
     }
 
-    const total =
-      ops.length +
-      (incomplete
-        ? addedColumns.filter((a) => !a.column.name.trim() || !a.column.dataType.trim())
-            .length +
-          addedIndexes.filter(
-            (i) => !i.name.trim() || parseColumnList(i.columns).length === 0,
-          ).length +
-          addedForeignKeys.filter((f) => {
-            const lc = parseColumnList(f.columns);
-            const rc = parseColumnList(f.referencedColumns);
-            const [, rt] = f.referencedTarget.split("\0");
-            return !f.name.trim() || lc.length === 0 || !rt?.trim() || rc.length !== lc.length;
-          }).length
-        : 0);
-
     return {
       pendingOps: ops,
-      hasIncompleteDrafts: incomplete,
-      totalPendingDrafts: total,
+      hasIncompleteDrafts: incompleteCount > 0,
+      totalPendingDrafts: ops.length + incompleteCount,
     };
   }, [
     structure,
@@ -414,8 +417,21 @@ export function StructureView({ tab }: { tab: TableTab }) {
     ]);
   }
 
+  useEffect(() => {
+    onDirtyChange?.(totalPendingDrafts > 0);
+  }, [totalPendingDrafts, onDirtyChange]);
+
   async function openSqlPreview() {
-    if (!tab.connectionId || pendingOps.length === 0 || hasIncompleteDrafts) return;
+    if (
+      !tab.connectionId ||
+      pendingOps.length === 0 ||
+      hasIncompleteDrafts ||
+      previewingRef.current ||
+      busyRef.current
+    )
+      return;
+    previewingRef.current = true;
+    const gen = generationRef.current;
     setError("");
     try {
       const statements = await ipc.previewTableDdl(
@@ -424,30 +440,52 @@ export function StructureView({ tab }: { tab: TableTab }) {
         tab.table,
         pendingOps,
       );
-      setPreviewSql(statements);
+      if (mountedRef.current && generationRef.current === gen) {
+        setPreviewSql(statements);
+      }
     } catch (reason) {
-      setError(errorText(reason));
+      if (mountedRef.current && generationRef.current === gen) {
+        setError(errorText(reason));
+      }
+    } finally {
+      previewingRef.current = false;
     }
   }
 
   async function applyChanges() {
-    if (!tab.connectionId || pendingOps.length === 0 || hasIncompleteDrafts || applying) {
+    if (
+      !tab.connectionId ||
+      pendingOps.length === 0 ||
+      hasIncompleteDrafts ||
+      busyRef.current
+    ) {
       return;
     }
+    busyRef.current = true;
+    const gen = generationRef.current;
+    const connectionId = tab.connectionId;
     setApplying(true);
     setError("");
     try {
-      await ipc.applyTableDdl(tab.connectionId, tab.schema, tab.table, pendingOps);
-      clearDrafts();
-      setRefreshTick((tick) => tick + 1);
+      await ipc.applyTableDdl(connectionId, tab.schema, tab.table, pendingOps);
+      if (mountedRef.current && generationRef.current === gen) {
+        clearDrafts();
+        setRefreshTick((tick) => tick + 1);
+      }
+      useStagedEditsStore.getState().bumpRevision(tab.id);
       void useConnectionsStore
         .getState()
-        .refreshSchema(tab.connectionId)
-        .catch((reason) => setError(errorText(reason)));
+        .refreshSchema(connectionId)
+        .catch((reason) => {
+          if (mountedRef.current) setError(errorText(reason));
+        });
     } catch (reason) {
-      setError(errorText(reason));
+      if (mountedRef.current && generationRef.current === gen) {
+        setError(errorText(reason));
+      }
     } finally {
-      setApplying(false);
+      busyRef.current = false;
+      if (mountedRef.current) setApplying(false);
     }
   }
 
@@ -714,7 +752,10 @@ export function StructureView({ tab }: { tab: TableTab }) {
                                           name: e.target.value,
                                         })
                                       }
-                                      className="h-7 min-h-7 text-xs font-medium"
+                                      className={cn(
+                                        "h-7 min-h-7 text-xs font-medium",
+                                        dropped && "line-through",
+                                      )}
                                     />
                                   ) : (
                                     column.name
@@ -881,6 +922,7 @@ export function StructureView({ tab }: { tab: TableTab }) {
                               <td className="px-3 py-2">
                                 <Input
                                   aria-label={`New column ${idx + 1} name`}
+                                  autoFocus={idx === addedColumns.length - 1}
                                   placeholder="column_name"
                                   disabled={applying}
                                   value={draft.column.name}
@@ -1619,10 +1661,20 @@ export function StructureView({ tab }: { tab: TableTab }) {
       {previewSql && (
         <Modal
           title="Staged schema SQL"
-          onCancel={() => setPreviewSql(null)}
+          onCancel={() => {
+            if (!applying) setPreviewSql(null);
+          }}
           flushBody
         >
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+            {error && (
+              <div
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {error}
+              </div>
+            )}
             <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground">
               {previewSql.map((stmt) => `${stmt};`).join("\n")}
             </pre>

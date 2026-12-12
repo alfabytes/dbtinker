@@ -60,12 +60,15 @@ export function CreateTableModal({
 }) {
   const idPrefix = useId();
   const defaultSchema =
-    schemas[0] ??
-    (connection.engine === "postgres"
-      ? "public"
+    connection.engine === "postgres"
+      ? schemas.includes("public")
+        ? "public"
+        : (schemas[0] ?? "public")
       : connection.engine === "mysql"
-        ? (connection.database ?? "")
-        : "main");
+        ? (connection.database ?? schemas[0] ?? "")
+        : schemas.includes("main")
+          ? "main"
+          : (schemas[0] ?? "main");
   const schemaOptions = useMemo(
     () => Array.from(new Set([...schemas, ...(defaultSchema ? [defaultSchema] : [])])).filter(Boolean),
     [schemas, defaultSchema],
@@ -170,7 +173,14 @@ export function CreateTableModal({
   }
 
   return (
-    <Modal title="Create table" onCancel={onCancel} className="max-w-3xl" flushBody>
+    <Modal
+      title="Create table"
+      onCancel={() => {
+        if (!submitting) onCancel();
+      }}
+      className="max-w-3xl"
+      flushBody
+    >
       <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {(error || previewError) && (

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,28 +25,48 @@ export function DropDatabaseModal({
   onCancel: () => void;
 }) {
   const idPrefix = useId();
-  const droppable = databases.filter((db) => db !== connection.database);
+  const droppable = useMemo(
+    () =>
+      databases.filter((db) =>
+        connection.engine === "mysql"
+          ? db.toLowerCase() !== (connection.database ?? "").toLowerCase()
+          : db !== connection.database,
+      ),
+    [databases, connection.database, connection.engine],
+  );
   const [selected, setSelected] = useState(droppable[0] ?? "");
   const [confirmText, setConfirmText] = useState("");
   const [previewSql, setPreviewSql] = useState<string[]>([]);
+  const [previewError, setPreviewError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (!droppable.includes(selected)) {
+      setSelected(droppable[0] ?? "");
+      setConfirmText("");
+    }
+  }, [droppable, selected]);
+
+  useEffect(() => {
     if (!selected) {
       setPreviewSql([]);
+      setPreviewError("");
       return;
     }
     let active = true;
     void ipc
       .previewDropDatabase(connection.connectionId, selected)
       .then((sql) => {
-        if (active) setPreviewSql(sql);
+        if (active) {
+          setPreviewSql(sql);
+          setPreviewError("");
+        }
       })
       .catch((reason) => {
         if (active) {
           setPreviewSql([]);
-          setError(errorText(reason));
+          setPreviewError(errorText(reason));
         }
       });
     return () => {
@@ -72,15 +92,21 @@ export function DropDatabaseModal({
   }
 
   return (
-    <Modal title="Drop database" onCancel={onCancel} flushBody>
+    <Modal
+      title="Drop database"
+      onCancel={() => {
+        if (!submitting) onCancel();
+      }}
+      flushBody
+    >
       <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {error && (
+          {(error || previewError) && (
             <div
               role="alert"
               className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
             >
-              {error}
+              {error || previewError}
             </div>
           )}
 

@@ -24,8 +24,8 @@ use crate::error::AppError;
 use crate::export::build_export_query;
 use crate::sql::dml::build_staged_statements;
 use crate::sql::{
-    build_table_count, build_table_select, quote_ident, quote_qualified, validate_ident,
-    validate_optional_schema,
+    build_table_count, build_table_select, is_safe_numeric_literal, quote_ident, quote_qualified,
+    quote_string_literal, validate_ident, validate_optional_schema,
 };
 use crate::ssh::SshTunnel;
 use crate::types::*;
@@ -241,6 +241,85 @@ async fn show_create(
         })
 }
 
+fn is_mysql_numeric_or_bit_type(data_type: &str) -> bool {
+    let base = data_type
+        .trim()
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "tinyint"
+            | "smallint"
+            | "mediumint"
+            | "int"
+            | "integer"
+            | "bigint"
+            | "decimal"
+            | "dec"
+            | "numeric"
+            | "fixed"
+            | "float"
+            | "double"
+            | "real"
+            | "bit"
+            | "bool"
+            | "boolean"
+            | "year"
+    )
+}
+
+fn format_mysql_default_expr(
+    data_type: &str,
+    default_expr: Option<String>,
+    extra: &str,
+) -> Option<String> {
+    let raw = default_expr?;
+    let extra_upper = extra.to_ascii_uppercase();
+    if extra_upper.contains("DEFAULT_GENERATED") {
+        return Some(raw);
+    }
+    let upper = raw.trim().to_ascii_uppercase();
+    if upper == "CURRENT_TIMESTAMP" || upper.starts_with("CURRENT_TIMESTAMP(") {
+        return Some(raw);
+    }
+    if is_mysql_numeric_or_bit_type(data_type) {
+        let trimmed = raw.trim();
+        if is_safe_numeric_literal(trimmed)
+            || (trimmed.starts_with("b'") && trimmed.ends_with('\''))
+        {
+            return Some(trimmed.to_owned());
+        }
+    }
+    Some(quote_string_literal(ENGINE, &raw))
+}
+
+fn extract_mysql_column_extra(extra: &str) -> Option<String> {
+    let upper = extra
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase();
+    let mut kept = Vec::new();
+    if upper.contains("AUTO_INCREMENT") {
+        kept.push("AUTO_INCREMENT".to_string());
+    }
+    if let Some(pos) = upper.find("ON UPDATE CURRENT_TIMESTAMP") {
+        let tail = &upper[pos + "ON UPDATE CURRENT_TIMESTAMP".len()..];
+        if let Some(after_open) = tail.strip_prefix('(') {
+            if let Some((digits, _)) = after_open.split_once(')') {
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    kept.push(format!("ON UPDATE CURRENT_TIMESTAMP({digits})"));
+                }
+            }
+        } else {
+            kept.push("ON UPDATE CURRENT_TIMESTAMP".to_string());
+        }
+    }
+    (!kept.is_empty()).then(|| kept.join(" "))
+}
+
 type ColumnMeta = (String, String, String, Option<String>, String, String);
 type IndexMeta = (String, u64, Option<String>, String);
 type ForeignMeta = (String, String, String, String, String, String, String);
@@ -328,17 +407,23 @@ async fn read_structure(
     let columns = column_rows
         .into_iter()
         .map(
-            |(name, data_type, nullable, default_expr, comment, extra)| ColumnInfo {
-                is_generated: extra.contains("VIRTUAL GENERATED")
-                    || extra.contains("STORED GENERATED")
-                    || extra.contains("PERSISTENT GENERATED"),
-                is_primary_key: pk.contains(&name),
-                is_foreign_key: foreign_keys.iter().any(|fk| fk.columns.contains(&name)),
-                name,
-                data_type,
-                nullable: nullable == "YES",
-                default_expr,
-                comment: (!comment.is_empty()).then_some(comment),
+            |(name, data_type, nullable, default_expr, comment, extra)| {
+                let formatted_default =
+                    format_mysql_default_expr(&data_type, default_expr, &extra);
+                let normalized_extra = extract_mysql_column_extra(&extra);
+                ColumnInfo {
+                    is_generated: extra.contains("VIRTUAL GENERATED")
+                        || extra.contains("STORED GENERATED")
+                        || extra.contains("PERSISTENT GENERATED"),
+                    is_primary_key: pk.contains(&name),
+                    is_foreign_key: foreign_keys.iter().any(|fk| fk.columns.contains(&name)),
+                    name,
+                    data_type,
+                    nullable: nullable == "YES",
+                    default_expr: formatted_default,
+                    comment: (!comment.is_empty()).then_some(comment),
+                    extra: normalized_extra,
+                }
             },
         )
         .collect();

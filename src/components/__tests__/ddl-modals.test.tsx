@@ -192,3 +192,44 @@ it("handles rename, truncate, and drop with typed confirmation and SQL preview i
   fireEvent.click(dropBtn);
   await waitFor(() => expect(dropSpy).toHaveBeenCalledWith("live", "public", "orders"));
 });
+
+it("handles truncate confirmation in TableActionModal and empty droppable list in DropDatabaseModal", async () => {
+  vi.spyOn(ipc, "previewTableAction").mockResolvedValue([
+    'TRUNCATE TABLE "public"."orders"',
+  ]);
+  const truncateSpy = vi.spyOn(ipc, "truncateTable").mockResolvedValue();
+  const onCompleted = vi.fn();
+
+  const first = render(
+    <TableActionModal
+      connection={pgConn}
+      action="truncate"
+      schema="public"
+      table="orders"
+      onCompleted={onCompleted}
+      onCancel={vi.fn()}
+    />,
+  );
+  expect(await screen.findByText('TRUNCATE TABLE "public"."orders";')).toBeTruthy();
+  fireEvent.change(screen.getByPlaceholderText("orders"), {
+    target: { value: "orders" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Truncate Table" }));
+  await waitFor(() =>
+    expect(truncateSpy).toHaveBeenCalledWith("live", "public", "orders"),
+  );
+  first.unmount();
+
+  render(
+    <DropDatabaseModal
+      connection={pgConn}
+      databases={["postgres"]}
+      onDropped={vi.fn()}
+      onCancel={vi.fn()}
+    />,
+  );
+  expect(
+    screen.getByText(/No other databases are available to drop/i),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Drop Database" })).toBeNull();
+});

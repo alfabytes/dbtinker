@@ -112,7 +112,13 @@ export function TableActionModal({
           : "Drop Table";
 
   return (
-    <Modal title={title} onCancel={onCancel} flushBody>
+    <Modal
+      title={title}
+      onCancel={() => {
+        if (!submitting) onCancel();
+      }}
+      flushBody
+    >
       <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {(error || previewError) && (

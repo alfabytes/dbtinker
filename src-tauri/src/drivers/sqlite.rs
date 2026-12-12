@@ -903,6 +903,7 @@ fn build_column_infos(raw_cols: &[RawColumnMeta], fks: &[ForeignKeyInfo]) -> Vec
             is_foreign_key: fk_col_set.contains(c.name.as_str()),
             is_generated: matches!(c.hidden, 2 | 3),
             comment: None,
+            extra: None,
         })
         .collect()
 }
@@ -1196,6 +1197,7 @@ impl DatabaseDriver for SqliteDriver {
                         is_foreign_key: false,
                         is_generated: false,
                         comment: None,
+                        extra: None,
                     });
                 }
                 select_query.sql = select_query.sql.replacen(
@@ -1635,15 +1637,13 @@ impl DatabaseDriver for SqliteDriver {
         let statements = crate::sql::ddl::render_create_table(Engine::Sqlite, req)?;
         self.worker
             .call(move |conn| {
-                conn.execute_batch("BEGIN IMMEDIATE")
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(map_sqlite_err)?;
                 for sql in &statements {
-                    if let Err(err) = conn.execute_batch(sql) {
-                        let _ = conn.execute_batch("ROLLBACK");
-                        return Err(map_sqlite_err(err));
-                    }
+                    tx.execute_batch(sql).map_err(map_sqlite_err)?;
                 }
-                conn.execute_batch("COMMIT").map_err(map_sqlite_err)?;
+                tx.commit().map_err(map_sqlite_err)?;
                 Ok(())
             })
             .await
@@ -1718,15 +1718,13 @@ impl DatabaseDriver for SqliteDriver {
         }
         self.worker
             .call(move |conn| {
-                conn.execute_batch("BEGIN IMMEDIATE")
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(map_sqlite_err)?;
                 for sql in &statements {
-                    if let Err(err) = conn.execute_batch(sql) {
-                        let _ = conn.execute_batch("ROLLBACK");
-                        return Err(map_sqlite_err(err));
-                    }
+                    tx.execute_batch(sql).map_err(map_sqlite_err)?;
                 }
-                conn.execute_batch("COMMIT").map_err(map_sqlite_err)?;
+                tx.commit().map_err(map_sqlite_err)?;
                 Ok(())
             })
             .await

@@ -344,7 +344,7 @@ async fn read_structure(
             is_generated: !generated.is_empty() || identity == "a",
             is_primary_key: pk.contains(&name),
             is_foreign_key: foreign_keys.iter().any(|fk| fk.columns.contains(&name)),
-            name, data_type, nullable, default_expr, comment: row.get(4),
+            name, data_type, nullable, default_expr, comment: row.get(4), extra: None,
         });
     }
     definitions.extend(constraints);

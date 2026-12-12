@@ -98,6 +98,7 @@ export interface ColumnInfo {
   isForeignKey: boolean;
   isGenerated?: boolean;
   comment?: string | null;
+  extra?: string | null;
 }
 
 export interface IndexInfo {
@@ -191,6 +192,7 @@ export interface ColumnDef {
   defaultExpr?: string | null;
   isPrimaryKey: boolean;
   comment?: string | null;
+  extra?: string | null;
 }
 
 export interface CreateDatabaseRequest {

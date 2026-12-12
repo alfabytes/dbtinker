@@ -61,7 +61,7 @@ pub(crate) fn validate_optional_schema(schema: Option<&str>) -> Result<(), AppEr
     Ok(())
 }
 
-fn is_safe_numeric_literal(s: &str) -> bool {
+pub(crate) fn is_safe_numeric_literal(s: &str) -> bool {
     let rest = s
         .strip_prefix('-')
         .or_else(|| s.strip_prefix('+'))

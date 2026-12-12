@@ -1547,6 +1547,7 @@ async fn sqlite_ddl_creates_alters_truncates_renames_drops_and_enforces_read_onl
                     default_expr: None,
                     is_primary_key: true,
                     comment: None,
+                    extra: None,
                 },
                 ColumnDef {
                     name: "label".into(),
@@ -1555,6 +1556,7 @@ async fn sqlite_ddl_creates_alters_truncates_renames_drops_and_enforces_read_onl
                     default_expr: Some("''".into()),
                     is_primary_key: false,
                     comment: None,
+                    extra: None,
                 },
             ],
         })
@@ -1575,6 +1577,7 @@ async fn sqlite_ddl_creates_alters_truncates_renames_drops_and_enforces_read_onl
                         default_expr: None,
                         is_primary_key: false,
                         comment: None,
+                        extra: None,
                     },
                 },
                 TableDdlOp::AlterColumn {
@@ -1586,6 +1589,7 @@ async fn sqlite_ddl_creates_alters_truncates_renames_drops_and_enforces_read_onl
                         default_expr: Some("''".into()),
                         is_primary_key: false,
                         comment: None,
+                        extra: None,
                     },
                     column: ColumnDef {
                         name: "title".into(),
@@ -1594,6 +1598,7 @@ async fn sqlite_ddl_creates_alters_truncates_renames_drops_and_enforces_read_onl
                         default_expr: Some("''".into()),
                         is_primary_key: false,
                         comment: None,
+                        extra: None,
                     },
                 },
                 TableDdlOp::AddIndex {
@@ -1630,6 +1635,36 @@ async fn sqlite_ddl_creates_alters_truncates_renames_drops_and_enforces_read_onl
     let st2 = driver.get_table_structure(None, "widgets").await.unwrap();
     assert!(!st2.columns.iter().any(|c| c.name == "extra"));
     assert!(!st2.indexes.iter().any(|i| i.name == "idx_widgets_title"));
+
+    // Failed batch rolls back earlier DDL ops atomically
+    assert!(driver
+        .apply_table_ddl(
+            None,
+            "widgets",
+            &[
+                TableDdlOp::AddColumn {
+                    column: ColumnDef {
+                        name: "rolled_back".into(),
+                        data_type: "TEXT".into(),
+                        nullable: true,
+                        default_expr: None,
+                        is_primary_key: false,
+                        comment: None,
+                        extra: None,
+                    },
+                },
+                TableDdlOp::DropColumn {
+                    name: "does_not_exist".into(),
+                },
+            ],
+        )
+        .await
+        .is_err());
+    let st_after_rollback = driver.get_table_structure(None, "widgets").await.unwrap();
+    assert!(!st_after_rollback
+        .columns
+        .iter()
+        .any(|c| c.name == "rolled_back"));
 
     // Insert row, truncate, verify empty, rename, then drop
     exec_sql_ok(&driver, &["INSERT INTO widgets (id, title) VALUES (1, 'a')"]).await;

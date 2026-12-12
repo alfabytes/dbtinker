@@ -1011,6 +1011,7 @@ async fn run_network_ddl_contract(engine: Engine, port_env: &str, schema_name: &
             default_expr: None,
             is_primary_key: true,
             comment: None,
+            extra: None,
         }],
     })
     .await
@@ -1027,6 +1028,11 @@ async fn run_network_ddl_contract(engine: Engine, port_env: &str, schema_name: &
                 default_expr: None,
                 is_primary_key: true,
                 comment: None,
+                extra: if engine == Engine::Mysql {
+                    Some("AUTO_INCREMENT".into())
+                } else {
+                    None
+                },
             },
             ColumnDef {
                 name: "parent_id".into(),
@@ -1035,19 +1041,51 @@ async fn run_network_ddl_contract(engine: Engine, port_env: &str, schema_name: &
                 default_expr: None,
                 is_primary_key: false,
                 comment: None,
+                extra: None,
             },
             ColumnDef {
                 name: "label".into(),
                 data_type: "varchar(64)".into(),
-                nullable: true,
-                default_expr: None,
+                nullable: false,
+                default_expr: Some("'free'".into()),
                 is_primary_key: false,
                 comment: None,
+                extra: None,
             },
         ],
     })
     .await
     .unwrap();
+
+    // Round-trip introspected ColumnInfo into AlterColumn (verifies MySQL quoted string defaults & AUTO_INCREMENT preservation)
+    let before_alter = db.get_table_structure(active_schema, "items").await.unwrap();
+    let orig_id_info = before_alter.columns.iter().find(|c| c.name == "id").unwrap();
+    let orig_label_info = before_alter.columns.iter().find(|c| c.name == "label").unwrap();
+    let orig_id_def = ColumnDef {
+        name: orig_id_info.name.clone(),
+        data_type: orig_id_info.data_type.clone(),
+        nullable: orig_id_info.nullable,
+        default_expr: orig_id_info.default_expr.clone(),
+        is_primary_key: orig_id_info.is_primary_key,
+        comment: orig_id_info.comment.clone(),
+        extra: orig_id_info.extra.clone(),
+    };
+    let mut updated_id_def = orig_id_def.clone();
+    updated_id_def.comment = Some("primary id".into());
+
+    let orig_label_def = ColumnDef {
+        name: orig_label_info.name.clone(),
+        data_type: orig_label_info.data_type.clone(),
+        nullable: orig_label_info.nullable,
+        default_expr: orig_label_info.default_expr.clone(),
+        is_primary_key: orig_label_info.is_primary_key,
+        comment: orig_label_info.comment.clone(),
+        extra: orig_label_info.extra.clone(),
+    };
+    let mut updated_label_def = orig_label_def.clone();
+    updated_label_def.name = "title".into();
+    updated_label_def.data_type = "varchar(120)".into();
+    updated_label_def.comment = Some("item title".into());
 
     db.apply_table_ddl(
         active_schema,
@@ -1061,26 +1099,18 @@ async fn run_network_ddl_contract(engine: Engine, port_env: &str, schema_name: &
                     default_expr: None,
                     is_primary_key: false,
                     comment: None,
+                    extra: None,
                 },
             },
             TableDdlOp::AlterColumn {
+                old_name: "id".into(),
+                original: orig_id_def,
+                column: updated_id_def,
+            },
+            TableDdlOp::AlterColumn {
                 old_name: "label".into(),
-                original: ColumnDef {
-                    name: "label".into(),
-                    data_type: "varchar(64)".into(),
-                    nullable: true,
-                    default_expr: None,
-                    is_primary_key: false,
-                    comment: None,
-                },
-                column: ColumnDef {
-                    name: "title".into(),
-                    data_type: "varchar(120)".into(),
-                    nullable: false,
-                    default_expr: Some("'untitled'".into()),
-                    is_primary_key: false,
-                    comment: Some("item title".into()),
-                },
+                original: orig_label_def,
+                column: updated_label_def,
             },
             TableDdlOp::AddIndex {
                 name: "idx_items_title".into(),
@@ -1102,6 +1132,10 @@ async fn run_network_ddl_contract(engine: Engine, port_env: &str, schema_name: &
     .unwrap();
 
     let st = db.get_table_structure(active_schema, "items").await.unwrap();
+    let id_after = st.columns.iter().find(|c| c.name == "id").unwrap();
+    if engine == Engine::Mysql {
+        assert_eq!(id_after.extra.as_deref(), Some("AUTO_INCREMENT"));
+    }
     assert!(st.columns.iter().any(|c| c.name == "title" && !c.nullable));
     assert!(st.columns.iter().any(|c| c.name == "notes"));
     assert!(st.indexes.iter().any(|i| i.name == "idx_items_title" && i.unique));
