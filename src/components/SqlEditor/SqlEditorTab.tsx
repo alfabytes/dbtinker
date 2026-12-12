@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { Play } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import {
   autocompletion,
   closeBrackets,
@@ -15,6 +17,7 @@ import {
 } from "@codemirror/state";
 import {
   Decoration,
+  drawSelection,
   EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
@@ -79,6 +82,13 @@ const errorLineField = StateField.define<DecorationSet>({
 });
 
 function buildEditorTheme(theme: Theme) {
+  const isDark = theme === "dark";
+  const focusedSelection = isDark
+    ? "rgba(168, 85, 247, 0.45)"
+    : "rgba(140, 13, 206, 0.24)";
+  const unfocusedSelection = isDark
+    ? "rgba(168, 85, 247, 0.28)"
+    : "rgba(140, 13, 206, 0.14)";
   return EditorView.theme(
     {
       "&": {
@@ -92,10 +102,16 @@ function buildEditorTheme(theme: Theme) {
       ".cm-cursor, .cm-dropCursor": {
         borderLeftColor: "var(--text)",
       },
-      "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
+      "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
         {
-          backgroundColor: "var(--accent-soft)",
+          backgroundColor: focusedSelection,
         },
+      ".cm-selectionBackground": {
+        backgroundColor: unfocusedSelection,
+      },
+      ".cm-content ::selection": {
+        backgroundColor: focusedSelection,
+      },
       ".cm-tooltip": {
         backgroundColor: "var(--raised)",
         border: "1px solid var(--border)",
@@ -106,7 +122,7 @@ function buildEditorTheme(theme: Theme) {
         color: "var(--text)",
       },
     },
-    { dark: theme === "dark" },
+    { dark: isDark },
   );
 }
 
@@ -314,6 +330,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   const [elapsedMs, setElapsedMs] = useState(() =>
     runtime.startedAt != null ? Math.max(0, Date.now() - runtime.startedAt) : 0,
   );
+  const [hasSelection, setHasSelection] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
 
   const rootRef = useRef<HTMLElement>(null);
@@ -484,7 +501,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     }
   }
 
-  function runCursor() {
+  function runSmart() {
     const view = viewRef.current;
     if (!view || runtime.activeExecId) return;
     const state = view.state;
@@ -492,14 +509,18 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     const sel = state.selection.main;
     const rawSelected = sel.empty ? "" : state.sliceDoc(sel.from, sel.to);
     const selection = rawSelected.trim() ? rawSelected : undefined;
-    const spec: LastRunSpec = {
-      mode: "cursor",
-      sql: sqlText,
-      cursorOffset: sel.head,
-      selection,
-    };
-    runtime.lastRun = spec;
-    void executeSpec(spec, DEFAULT_ROW_LIMIT);
+    if (selection) {
+      const spec: LastRunSpec = {
+        mode: "cursor",
+        sql: sqlText,
+        cursorOffset: sel.head,
+        selection,
+      };
+      runtime.lastRun = spec;
+      void executeSpec(spec, DEFAULT_ROW_LIMIT);
+      return;
+    }
+    runScript();
   }
 
   function runScript() {
@@ -574,7 +595,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   }
 
   handlersRef.current = {
-    runCursor,
+    runCursor: runSmart,
     runScript,
     cancel: cancelExecution,
     openSave: () => {
@@ -636,10 +657,15 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     const parent = mountRef.current;
     if (!parent) return;
 
+    const supportsSelectionLayer =
+      typeof Range !== "undefined" &&
+      typeof Range.prototype.getClientRects === "function";
+
     const initialState = EditorState.create({
       doc: currentTab.sql,
       extensions: [
         lineNumbers(),
+        ...(supportsSelectionLayer ? [drawSelection()] : []),
         highlightSpecialChars(),
         highlightActiveLine(),
         highlightActiveLineGutter(),
@@ -707,6 +733,13 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
         ),
         themeCompartment.current.of(buildEditorTheme(resolvedTheme)),
         EditorView.updateListener.of((update) => {
+          if (update.selectionSet || update.docChanged) {
+            const sel = update.state.selection.main;
+            const selected =
+              !sel.empty &&
+              update.state.sliceDoc(sel.from, sel.to).trim().length > 0;
+            setHasSelection(selected);
+          }
           if (!update.docChanged || syncingExternalDocRef.current) return;
           runtime.errorLine = null;
           const nextSql = update.state.doc.toString();
@@ -723,6 +756,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
 
     const view = new EditorView({ state: initialState, parent });
     viewRef.current = view;
+    setHasSelection(false);
     if (runtime.errorLine != null) {
       view.dispatch({ effects: setErrorLineEffect.of(runtime.errorLine) });
     }
@@ -851,25 +885,27 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
             </button>
           </>
         ) : (
-          <>
-            <button
-              type="button"
-              className="primary"
-              disabled={!currentTab.connectionId}
-              title="Run selection or statement at cursor (⌘↵)"
-              onClick={runCursor}
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={!currentTab.connectionId}
+            title={
+              hasSelection
+                ? "Run selected SQL (⌘↵)"
+                : "Run all statements (⌘↵)"
+            }
+            onClick={runSmart}
+          >
+            <Play size={12} aria-hidden="true" />
+            <span>{hasSelection ? "Run Selection" : "Run All"}</span>
+            <kbd
+              aria-hidden="true"
+              className="ml-0.5 rounded bg-white/15 px-1 py-0.5 text-[10px] font-normal text-primary-foreground/90"
             >
-              Run <kbd aria-hidden="true">⌘↵</kbd>
-            </button>
-            <button
-              type="button"
-              disabled={!currentTab.connectionId}
-              title="Run full script (⇧⌘↵)"
-              onClick={runScript}
-            >
-              Run Script <kbd aria-hidden="true">⇧⌘↵</kbd>
-            </button>
-          </>
+              ⌘↵
+            </kbd>
+          </Button>
         )}
 
         {inTransaction && (

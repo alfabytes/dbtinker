@@ -246,30 +246,15 @@ it("executes cursor statement or selection on Cmd+Enter, full script on Cmd+Shif
   const view = EditorView.findFromDOM(textbox)!;
   expect(view).toBeTruthy();
 
-  // Move cursor into second statement ("SELECT 2;") with no selection
-  const cursorOffset = "SELECT 1;\nSEL".length;
-  act(() => {
-    view.dispatch({ selection: { anchor: cursorOffset } });
-  });
+  // With no selection: shows "Run All" button and hides legacy Run Script button
+  expect(screen.getByRole("button", { name: "Run All" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Run Script" })).toBeNull();
 
-  fireEvent.keyDown(textbox, { key: "Enter", metaKey: true });
-  await waitFor(() =>
-    expect(executeCursor).toHaveBeenCalledWith(
-      "live",
-      "sql-tab-1",
-      expect.any(String),
-      "SELECT 1;\nSELECT 2;",
-      cursorOffset,
-      undefined,
-      1000,
-    ),
-  );
-  await screen.findByRole("tab", { name: "Result 1" });
-
-  // Select explicit range ("SELECT 1;") and press Cmd+Enter
+  // Select explicit range ("SELECT 1;") -> button switches to "Run Selection" and Cmd+Enter runs only selection
   act(() => {
     view.dispatch({ selection: { anchor: 0, head: "SELECT 1;".length } });
   });
+  expect(screen.getByRole("button", { name: "Run Selection" })).toBeTruthy();
   fireEvent.keyDown(textbox, { key: "Enter", metaKey: true });
   await waitFor(() =>
     expect(executeCursor).toHaveBeenLastCalledWith(
@@ -282,9 +267,14 @@ it("executes cursor statement or selection on Cmd+Enter, full script on Cmd+Shif
       1000,
     ),
   );
+  await screen.findByRole("tab", { name: "Result 1" });
 
-  // Run full script via Cmd+Shift+Enter, verify Cancel button appears and Esc cancels active execId
-  fireEvent.keyDown(textbox, { key: "Enter", metaKey: true, shiftKey: true });
+  // Collapse selection -> button switches back to "Run All", and Cmd+Enter runs full script; verify Cancel & Esc
+  act(() => {
+    view.dispatch({ selection: { anchor: 0 } });
+  });
+  expect(screen.getByRole("button", { name: "Run All" })).toBeTruthy();
+  fireEvent.keyDown(textbox, { key: "Enter", metaKey: true });
   await waitFor(() =>
     expect(executeScript).toHaveBeenCalledWith(
       "live",
@@ -340,42 +330,26 @@ it("shows IN TRANSACTION with Commit/Rollback/Reset Session and guards tab close
   });
   const closeSession = vi.spyOn(ipc, "closeSqlSession").mockResolvedValue();
   const resetSession = vi.spyOn(ipc, "resetSqlSession").mockResolvedValue();
-  const executeCursor = vi.spyOn(ipc, "executeSqlCursor").mockResolvedValue({
-    results: [
-      {
-        resultId: null,
-        statement: "BEGIN",
-        columns: [],
-        rows: [],
-        rowsAffected: 0,
-        truncated: false,
-        rowLimit: 1000,
-        elapsedMs: 1,
-        error: null,
-      },
-    ],
-    inTransaction: true,
-    totalElapsedMs: 1,
-    stoppedOnError: false,
-  });
-  const executeScript = vi.spyOn(ipc, "executeSqlScript").mockResolvedValue({
-    results: [
-      {
-        resultId: null,
-        statement: "ROLLBACK",
-        columns: [],
-        rows: [],
-        rowsAffected: 0,
-        truncated: false,
-        rowLimit: 1000,
-        elapsedMs: 1,
-        error: null,
-      },
-    ],
-    inTransaction: false,
-    totalElapsedMs: 1,
-    stoppedOnError: false,
-  });
+  const executeScript = vi
+    .spyOn(ipc, "executeSqlScript")
+    .mockImplementation(async (_conn, _sess, _exec, sql) => ({
+      results: [
+        {
+          resultId: null,
+          statement: sql,
+          columns: [],
+          rows: [],
+          rowsAffected: 0,
+          truncated: false,
+          rowLimit: 1000,
+          elapsedMs: 1,
+          error: null,
+        },
+      ],
+      inTransaction: sql !== "ROLLBACK" && sql !== "COMMIT",
+      totalElapsedMs: 1,
+      stoppedOnError: false,
+    }));
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
 
   render(<App />);
@@ -384,7 +358,7 @@ it("shows IN TRANSACTION with Commit/Rollback/Reset Session and guards tab close
 
   // Run BEGIN; -> IN TRANSACTION badge + Commit / Rollback controls appear
   fireEvent.keyDown(textbox, { key: "Enter", metaKey: true });
-  expect(executeCursor).toHaveBeenCalled();
+  expect(executeScript).toHaveBeenCalled();
   expect(await screen.findByText("IN TRANSACTION")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Commit" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Rollback" })).toBeTruthy();
@@ -403,7 +377,7 @@ it("shows IN TRANSACTION with Commit/Rollback/Reset Session and guards tab close
   await waitFor(() => expect(screen.queryByText("IN TRANSACTION")).toBeNull());
 
   // Re-enter transaction and verify Reset Session
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  fireEvent.click(screen.getByRole("button", { name: "Run All" }));
   expect(await screen.findByText("IN TRANSACTION")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Reset Session" }));
   await waitFor(() =>
@@ -412,7 +386,7 @@ it("shows IN TRANSACTION with Commit/Rollback/Reset Session and guards tab close
   await waitFor(() => expect(screen.queryByText("IN TRANSACTION")).toBeNull());
 
   // Re-enter transaction and attempt tab close: declined confirm keeps tab open, accepted confirm closes session
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  fireEvent.click(screen.getByRole("button", { name: "Run All" }));
   expect(await screen.findByText("IN TRANSACTION")).toBeTruthy();
 
   fireEvent.click(
@@ -487,7 +461,7 @@ it("renders multi-result sub-tabs, 1,000-row truncation banner, buffered cell in
   useWorkspaceStore.getState().openTab(baseSqlTab);
   render(<SqlEditorTab tab={baseSqlTab} />);
 
-  fireEvent.click(screen.getByRole("button", { name: "Run Script" }));
+  fireEvent.click(screen.getByRole("button", { name: "Run All" }));
   await waitFor(() => expect(executeScript).toHaveBeenCalledTimes(1));
 
   // Sub-tabs: Result 1, Result 2, Messages
@@ -586,7 +560,7 @@ it("highlights SQL error lines, debounces scratchpad persistence, saves queries,
     id: q.id || "saved-1",
     updatedAt: "2026-12-05T00:00:00Z",
   }));
-  vi.spyOn(ipc, "executeSqlCursor").mockResolvedValue({
+  vi.spyOn(ipc, "executeSqlScript").mockResolvedValue({
     results: [
       {
         resultId: null,
@@ -636,7 +610,7 @@ it("highlights SQL error lines, debounces scratchpad persistence, saves queries,
   );
 
   // Execute failing SQL -> highlights line 2 with .cm-error-line and displays message
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  fireEvent.click(screen.getByRole("button", { name: "Run All" }));
   expect(
     await screen.findByText(/syntax error at or near "SELEC"/),
   ).toBeTruthy();
@@ -703,9 +677,6 @@ it("closes the prior session, cancels in-flight SQL, and clears inTransaction wh
     .mockResolvedValue();
   const executeScript = vi
     .spyOn(ipc, "executeSqlScript")
-    .mockImplementation(() => new Promise(() => {}));
-  const executeCursor = vi
-    .spyOn(ipc, "executeSqlCursor")
     .mockResolvedValueOnce({
       results: [
         {
@@ -724,6 +695,7 @@ it("closes the prior session, cancels in-flight SQL, and clears inTransaction wh
       totalElapsedMs: 2,
       stoppedOnError: false,
     })
+    .mockImplementationOnce(() => new Promise(() => {}))
     .mockResolvedValueOnce({
       results: [
         {
@@ -747,7 +719,7 @@ it("closes the prior session, cancels in-flight SQL, and clears inTransaction wh
   render(<SqlEditorTab tab={baseSqlTab} />);
 
   // Enter transaction and render buffered result on "live"
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  fireEvent.click(screen.getByRole("button", { name: "Run All" }));
   expect(await screen.findByText("from_live")).toBeTruthy();
   expect(screen.getByText("IN TRANSACTION")).toBeTruthy();
   expect(
@@ -755,9 +727,9 @@ it("closes the prior session, cancels in-flight SQL, and clears inTransaction wh
   ).toBe(true);
 
   // Start an in-flight script on "live", then switch connectionId in place via workspace store
-  fireEvent.click(screen.getByRole("button", { name: "Run Script" }));
-  await waitFor(() => expect(executeScript).toHaveBeenCalledTimes(1));
-  const inFlightExecId = executeScript.mock.calls[0][2];
+  fireEvent.click(screen.getByRole("button", { name: "Run All" }));
+  await waitFor(() => expect(executeScript).toHaveBeenCalledTimes(2));
+  const inFlightExecId = executeScript.mock.calls[1][2];
 
   act(() => {
     useWorkspaceStore
@@ -776,8 +748,8 @@ it("closes the prior session, cancels in-flight SQL, and clears inTransaction wh
   expect(screen.getByText("mysql")).toBeTruthy();
 
   // Execute blocked write -> shows human-readable read-only message instead of raw enum tag
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
-  expect(executeCursor).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "Run All" }));
+  expect(executeScript).toHaveBeenCalledTimes(3);
   expect(await screen.findByText(/Connection is read-only/i)).toBeTruthy();
 });
 
@@ -785,8 +757,8 @@ it("preserves rendered results, active running queries, and unmounted inTransact
   let resolveSecondRun!: (batch: ExecutionBatchResult) => void;
   let resolveThirdRun!: (batch: ExecutionBatchResult) => void;
 
-  const executeCursor = vi
-    .spyOn(ipc, "executeSqlCursor")
+  const executeScript = vi
+    .spyOn(ipc, "executeSqlScript")
     .mockResolvedValueOnce({
       results: [
         {
@@ -844,9 +816,9 @@ it("preserves rendered results, active running queries, and unmounted inTransact
   );
 
   // 1. Run query, switch to table tab (unmounts SqlEditorTab), switch back -> result still rendered without re-running
-  fireEvent.click(await screen.findByRole("button", { name: "Run" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Run All" }));
   expect(await screen.findByText("persisted_across_tabs")).toBeTruthy();
-  expect(executeCursor).toHaveBeenCalledTimes(1);
+  expect(executeScript).toHaveBeenCalledTimes(1);
 
   fireEvent.click(screen.getByRole("tab", { name: /users/ }));
   expect(await screen.findByText("Users table placeholder")).toBeTruthy();
@@ -854,12 +826,12 @@ it("preserves rendered results, active running queries, and unmounted inTransact
 
   fireEvent.click(screen.getByRole("tab", { name: /Untitled query/ }));
   expect(await screen.findByText("persisted_across_tabs")).toBeTruthy();
-  expect(executeCursor).toHaveBeenCalledTimes(1);
+  expect(executeScript).toHaveBeenCalledTimes(1);
 
   // 2. Start slow query, switch away and back while still running -> Cancel button still cancels active execId
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
-  await waitFor(() => expect(executeCursor).toHaveBeenCalledTimes(2));
-  const secondExecId = executeCursor.mock.calls[1][2];
+  fireEvent.click(screen.getByRole("button", { name: "Run All" }));
+  await waitFor(() => expect(executeScript).toHaveBeenCalledTimes(2));
+  const secondExecId = executeScript.mock.calls[1][2];
 
   fireEvent.click(screen.getByRole("tab", { name: /users/ }));
   expect(await screen.findByText("Users table placeholder")).toBeTruthy();
@@ -879,8 +851,8 @@ it("preserves rendered results, active running queries, and unmounted inTransact
   });
 
   // 3. Start BEGIN; query, switch away so SqlEditorTab is unmounted when promise resolves -> store still records inTransaction: true
-  fireEvent.click(await screen.findByRole("button", { name: "Run" }));
-  await waitFor(() => expect(executeCursor).toHaveBeenCalledTimes(3));
+  fireEvent.click(await screen.findByRole("button", { name: "Run All" }));
+  await waitFor(() => expect(executeScript).toHaveBeenCalledTimes(3));
 
   fireEvent.click(screen.getByRole("tab", { name: /users/ }));
   expect(await screen.findByText("Users table placeholder")).toBeTruthy();
@@ -915,8 +887,8 @@ it("preserves rendered results, active running queries, and unmounted inTransact
 });
 
 it("scopes Escape cancellation to the focused split pane and lets Escape dismiss autocomplete first", async () => {
-  const executeCursor = vi
-    .spyOn(ipc, "executeSqlCursor")
+  const executeScript = vi
+    .spyOn(ipc, "executeSqlScript")
     .mockImplementation(() => new Promise(() => {}));
   const cancelExecution = vi
     .spyOn(ipc, "cancelSqlExecution")
@@ -956,11 +928,11 @@ it("scopes Escape cancellation to the focused split pane and lets Escape dismiss
     name: "Right query SQL editor",
   });
 
-  fireEvent.click(within(leftRegion).getByRole("button", { name: "Run" }));
-  fireEvent.click(within(rightRegion).getByRole("button", { name: "Run" }));
-  await waitFor(() => expect(executeCursor).toHaveBeenCalledTimes(2));
+  fireEvent.click(within(leftRegion).getByRole("button", { name: "Run All" }));
+  fireEvent.click(within(rightRegion).getByRole("button", { name: "Run All" }));
+  await waitFor(() => expect(executeScript).toHaveBeenCalledTimes(2));
 
-  const rightExecId = executeCursor.mock.calls.find(
+  const rightExecId = executeScript.mock.calls.find(
     (call) => call[1] === "sql-right",
   )![2];
 
@@ -1156,7 +1128,7 @@ it("ignores a late handleResetSession resolution after a newer query runs", asyn
   expect(ipc.resetSqlSession).toHaveBeenCalledWith("live", "sql-reset-race");
 
   // Run a newer query before resetSqlSession resolves
-  fireEvent.click(screen.getByRole("button", { name: /^Run Script/i }));
+  fireEvent.click(screen.getByRole("button", { name: /^Run All/i }));
   expect(
     await screen.findByRole("gridcell", { name: "answer: 42" }),
   ).toBeTruthy();
@@ -1209,7 +1181,7 @@ it("skips redundant workspace updateTab writes when transaction state is unchang
   const updateTabSpy = vi.spyOn(useWorkspaceStore.getState(), "updateTab");
 
   render(<SqlEditorTab tab={roTab} />);
-  fireEvent.click(screen.getByRole("button", { name: /^Run Script/i }));
+  fireEvent.click(screen.getByRole("button", { name: /^Run All/i }));
   expect(await screen.findByRole("gridcell", { name: "n: 1" })).toBeTruthy();
   expect(updateTabSpy).not.toHaveBeenCalled();
 });
@@ -1246,7 +1218,7 @@ it("resets SqlEditorTab runtime batch and transaction state when the connection 
   useWorkspaceStore.getState().openTab(switchTab);
   render(<SqlEditorTab tab={switchTab} />);
 
-  fireEvent.click(screen.getByRole("button", { name: /^Run Script/i }));
+  fireEvent.click(screen.getByRole("button", { name: /^Run All/i }));
   expect(await screen.findByRole("gridcell", { name: "n: 1" })).toBeTruthy();
   expect(screen.getByText("IN TRANSACTION")).toBeTruthy();
 
