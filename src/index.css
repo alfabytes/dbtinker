@@ -421,27 +421,30 @@ kbd {
 .connection-menu {
   position: relative;
 }
-.connection-menu summary {
-  list-style: none;
-  padding: 7px;
-  color: var(--muted);
-}
-.connection-menu > div {
+.connection-menu-panel {
   position: absolute;
-  z-index: 10;
-  top: 34px;
+  z-index: 30;
+  top: calc(100% + 4px);
   left: 0;
-  min-width: 175px;
-  background: var(--raised);
+  min-width: 180px;
+  background: var(--popover);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 6px;
   padding: 4px;
-  box-shadow: 0 8px 20px #0002;
+  box-shadow: 0 10px 24px #0004;
 }
-.connection-menu button {
+.connection-menu-panel button {
   width: 100%;
   border: 0;
+  background: transparent;
   justify-content: flex-start;
+  font-size: 12px;
+}
+.connection-menu-panel button:hover {
+  background: var(--hover);
+}
+.connection-menu-panel button.connection-menu-danger {
+  color: var(--destructive);
 }
 .app-body {
   flex: 1;

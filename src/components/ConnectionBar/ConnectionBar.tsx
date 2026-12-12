@@ -1,4 +1,11 @@
-import { LockKeyhole, PanelLeft, Search, SunMoon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  LockKeyhole,
+  MoreHorizontal,
+  PanelLeft,
+  Search,
+  SunMoon,
+} from "lucide-react";
 import type { ActiveConnection } from "../../lib/ipc";
 import { Button } from "@/components/ui/button";
 
@@ -23,10 +30,46 @@ export function ConnectionBar({
   onToggleTheme: () => void;
   onToggleSidebar: () => void;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const dbLabel =
     active && active.engine !== "sqlite" && active.database
       ? active.database
       : undefined;
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [active?.connectionId]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+      }
+    }
+    function onBlur() {
+      setMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [menuOpen]);
+
+  function runAction(action: () => void) {
+    setMenuOpen(false);
+    action();
+  }
 
   return (
     <header
@@ -63,19 +106,47 @@ export function ConnectionBar({
         </div>
       )}
       {active && (
-        <details className="connection-menu">
-          <summary aria-label="Connection actions">•••</summary>
-          <div>
-            <button onClick={onConnect}>Manage connections…</button>
-            <button onClick={onEdit}>Edit connection</button>
-            {onDropDatabase &&
-              !active.readOnly &&
-              (active.engine === "postgres" || active.engine === "mysql") && (
-                <button onClick={onDropDatabase}>Drop database…</button>
-              )}
-            <button onClick={onDisconnect}>Disconnect</button>
-          </div>
-        </details>
+        <div className="connection-menu" ref={menuRef}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="icon-button"
+            aria-label="Connection actions"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            <MoreHorizontal size={15} />
+          </Button>
+          {menuOpen && (
+            <div className="connection-menu-panel" role="menu">
+              <button type="button" onClick={() => runAction(onConnect)}>
+                Manage connections…
+              </button>
+              <button type="button" onClick={() => runAction(onEdit)}>
+                Edit connection
+              </button>
+              {onDropDatabase &&
+                !active.readOnly &&
+                (active.engine === "postgres" || active.engine === "mysql") && (
+                  <button
+                    type="button"
+                    onClick={() => runAction(onDropDatabase)}
+                  >
+                    Drop database…
+                  </button>
+                )}
+              <button
+                type="button"
+                className="connection-menu-danger"
+                onClick={() => runAction(onDisconnect)}
+              >
+                Disconnect
+              </button>
+            </div>
+          )}
+        </div>
       )}
       <div className="bar-spacer" />
       <Button

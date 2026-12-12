@@ -435,10 +435,12 @@ it("guards disconnect using backend SQL activity and returns to Start Screen wit
   });
   render(<App />);
   await connectLocalFromStartScreen();
+  fireEvent.click(screen.getByLabelText("Connection actions"));
   fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
   await waitFor(() => expect(window.confirm).toHaveBeenCalledOnce());
   expect(ipc.disconnectProfile).not.toHaveBeenCalled();
   vi.mocked(window.confirm).mockReturnValue(true);
+  fireEvent.click(screen.getByLabelText("Connection actions"));
   fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
   await waitFor(() =>
     expect(useWorkspaceStore.getState().tabs.sql.disconnected).toBe(true),
@@ -565,6 +567,7 @@ it.each(["close", "closePane", "disconnect", "quit"])(
         onAppClose({ openTransactionSessionIds: [], runningSqlSessionIds: [] }),
       );
     else {
+      fireEvent.click(screen.getByLabelText("Connection actions"));
       fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     }
     expect(
@@ -682,6 +685,7 @@ it("proceeds with tab close, disconnect, and app quit even when closeSqlSession 
       sql: "SELECT 2;",
     });
   });
+  fireEvent.click(screen.getByLabelText("Connection actions"));
   fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
   await waitFor(() =>
     expect(useWorkspaceStore.getState().tabs.sql2.disconnected).toBe(true),
@@ -1074,9 +1078,34 @@ it("omits + Connect from the connected bar and opens Select Connection Type via 
   expect(within(banner).queryByRole("button", { name: "Connect" })).toBeNull();
 
   fireEvent.click(within(banner).getByLabelText("Connection actions"));
+  expect(
+    within(banner).getByRole("button", { name: "Manage connections…" }),
+  ).toBeTruthy();
+
+  // Clicking outside closes the popup
+  fireEvent.mouseDown(document.body);
+  expect(
+    within(banner).queryByRole("button", { name: "Manage connections…" }),
+  ).toBeNull();
+
+  // Escape closes the popup
+  fireEvent.click(within(banner).getByLabelText("Connection actions"));
+  expect(
+    within(banner).getByRole("button", { name: "Manage connections…" }),
+  ).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(
+    within(banner).queryByRole("button", { name: "Manage connections…" }),
+  ).toBeNull();
+
+  fireEvent.click(within(banner).getByLabelText("Connection actions"));
   fireEvent.click(
     within(banner).getByRole("button", { name: "Manage connections…" }),
   );
+  // Selecting an action also closes the popup
+  expect(
+    within(banner).queryByRole("button", { name: "Manage connections…" }),
+  ).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "New connection" }));
 
   const picker = await screen.findByRole("dialog", {
