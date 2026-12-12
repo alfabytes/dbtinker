@@ -573,45 +573,18 @@ kbd {
   white-space: pre-wrap;
   overflow: auto;
 }
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: #0006;
-}
-.modal {
-  width: min(580px, 100%);
-  max-height: 90vh;
-  overflow: auto;
-  background: var(--raised);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 22px;
-  box-shadow: 0 18px 70px #0004;
-}
-.modal h2 {
-  font-size: 15px;
-  font-weight: 600;
-  margin: 0 0 19px;
-}
-.modal p {
-  line-height: 1.6;
-  font-size: 12px;
-}
-.modal form > label {
-  margin-bottom: 12px;
-}
 .modal-actions {
   display: flex;
-  gap: 7px;
+  gap: 8px;
   justify-content: flex-end;
-  padding-top: 19px;
-  margin-top: 16px;
+  padding-top: 14px;
+  margin-top: 14px;
   border-top: 1px solid var(--border);
+}
+.modal > div > .modal-actions,
+.modal form > .modal-actions {
+  margin-top: 0;
+  padding-top: 12px;
 }
 .modal-action-back {
   margin-right: auto;
@@ -619,27 +592,14 @@ kbd {
 .form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 13px;
+  gap: 12px;
 }
 .form-grid .wide {
   grid-column: 1 / -1;
 }
 .input-with-button {
   display: flex;
-  gap: 5px;
-}
-.connection-form details {
-  margin-top: 15px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-.connection-form details > summary {
-  font-size: 11px;
-  font-weight: 600;
-  margin-bottom: 11px;
-}
-.environment-fields {
-  margin-top: 17px;
+  gap: 6px;
 }
 .type-picker-modal {
   width: min(420px, 92vw);

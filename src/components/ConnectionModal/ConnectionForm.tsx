@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { parseConnectionUri } from "../../lib/uri-parser";
 import type {
@@ -8,6 +8,17 @@ import type {
   SslMode,
   SshConfig,
 } from "../../lib/ipc";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 export type ConnectionIntent = "test" | "save" | "connect";
 export type ConnectionFormMode = "form" | "uri";
@@ -28,6 +39,14 @@ export interface ConnectionFormProps {
   onCancel: () => void;
   onBack?: () => void;
 }
+
+const SSL_MODES: SslMode[] = [
+  "disable",
+  "prefer",
+  "require",
+  "verify-ca",
+  "verify-full",
+];
 
 function normalizeOptional(value?: string | null): string | undefined {
   const trimmed = value?.trim();
@@ -62,6 +81,9 @@ export function ConnectionForm({
   onCancel,
   onBack,
 }: ConnectionFormProps) {
+  const idPrefix = useId();
+  const fieldId = (name: string) => `${idPrefix}-${name}`;
+
   const [profile, setProfile] = useState<ConnectionProfile>(() =>
     buildInitialProfile(initial),
   );
@@ -114,433 +136,543 @@ export function ConnectionForm({
   }
 
   function submit(intent: ConnectionIntent) {
-    const database = normalizeOptional(profile.database);
-    const username = normalizeOptional(profile.username);
-    const caCertPath = normalizeOptional(profile.caCertPath);
-    const host = normalizeOptional(profile.host);
-    const filePath = normalizeOptional(profile.filePath);
-    const normalizedSsh = profile.ssh
+    const cleanSsh = profile.ssh
       ? {
           ...profile.ssh,
           host: profile.ssh.host.trim(),
           username: profile.ssh.username.trim(),
           privateKeyPath: normalizeOptional(profile.ssh.privateKeyPath),
         }
-      : profile.ssh;
-    const cleanedSecrets: ResolvedSecrets = {};
-    if (secrets.dbPassword) cleanedSecrets.dbPassword = secrets.dbPassword;
-    if (secrets.sshPassword) cleanedSecrets.sshPassword = secrets.sshPassword;
-    if (secrets.sshPassphrase)
-      cleanedSecrets.sshPassphrase = secrets.sshPassphrase;
-    onSubmit(
-      {
-        ...profile,
-        host,
-        database,
-        username,
-        filePath,
-        caCertPath,
-        ssh: normalizedSsh,
-        name:
-          profile.name.trim() ||
-          database ||
-          (profile.engine === "sqlite" ? "SQLite" : host) ||
-          "Connection",
-        saveSecret:
-          keychainAvailable === true &&
-          profile.engine !== "sqlite" &&
-          profile.saveSecret,
-      },
-      cleanedSecrets,
-      intent,
-    );
+      : null;
+    const cleanSecrets: ResolvedSecrets = {};
+    if (profile.engine !== "sqlite") {
+      if (secrets.dbPassword) cleanSecrets.dbPassword = secrets.dbPassword;
+      if (cleanSsh?.authMethod === "password" && secrets.sshPassword)
+        cleanSecrets.sshPassword = secrets.sshPassword;
+      if (cleanSsh?.authMethod === "private_key" && secrets.sshPassphrase)
+        cleanSecrets.sshPassphrase = secrets.sshPassphrase;
+    }
+    const cleanProfile: ConnectionProfile = {
+      ...profile,
+      name:
+        profile.name.trim() ||
+        profile.database?.trim() ||
+        profile.filePath?.trim() ||
+        profile.host?.trim() ||
+        "Connection",
+      host:
+        profile.engine === "sqlite"
+          ? undefined
+          : normalizeOptional(profile.host),
+      port: profile.engine === "sqlite" ? undefined : profile.port,
+      database:
+        profile.engine === "sqlite"
+          ? undefined
+          : normalizeOptional(profile.database),
+      username:
+        profile.engine === "sqlite"
+          ? undefined
+          : normalizeOptional(profile.username),
+      filePath:
+        profile.engine === "sqlite"
+          ? normalizeOptional(profile.filePath)
+          : undefined,
+      caCertPath:
+        profile.engine === "sqlite"
+          ? undefined
+          : normalizeOptional(profile.caCertPath),
+      ssh: profile.engine === "sqlite" ? null : cleanSsh,
+      saveSecret:
+        profile.engine === "sqlite"
+          ? false
+          : keychainAvailable === true && profile.saveSecret,
+    };
+    onSubmit(cleanProfile, cleanSecrets, intent);
   }
 
   return (
     <form
-      className="connection-form"
+      className="connection-form flex min-h-0 flex-1 flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         submit("connect");
       }}
     >
-      <fieldset disabled={busy}>
-        <div className="form-grid">
-          <label className="wide">
-            Connection URI
-            <input
-              ref={uriInputRef}
-              type="text"
-              value={uri}
-              placeholder="postgres://user@host/database"
-              autoComplete="off"
-              onChange={(event) => {
-                setUri(event.target.value);
-                const parsed = parseConnectionUri(event.target.value);
-                if (parsed) {
-                  const { password, ...rest } = parsed;
-                  patch(rest);
-                  setSecrets((current) => ({
-                    ...current,
-                    ...(password ? { dbPassword: password } : {}),
-                  }));
-                  setUri("");
-                }
-              }}
-            />
-          </label>
-          <label>
-            Name
-            <input
-              value={profile.name}
-              onChange={(event) => patch({ name: event.target.value })}
-              placeholder="Local development"
-            />
-          </label>
-          <label>
-            Engine
-            <select
-              value={profile.engine}
-              onChange={(event) => {
-                const engine = event.target.value as Engine;
-                patch({
-                  engine,
-                  host:
-                    engine === "sqlite"
-                      ? profile.host
-                      : profile.host || "localhost",
-                  port:
-                    engine === "sqlite"
-                      ? undefined
-                      : engine === "postgres"
-                        ? 5432
-                        : 3306,
-                  sslMode:
-                    engine === "sqlite"
-                      ? "disable"
-                      : profile.engine === "sqlite"
-                        ? "prefer"
-                        : profile.sslMode,
-                  ssh: null,
-                });
-                setSecrets({});
-              }}
-            >
-              <option value="postgres">PostgreSQL</option>
-              <option value="mysql">MySQL / MariaDB</option>
-              <option value="sqlite">SQLite</option>
-            </select>
-          </label>
-          {profile.engine === "sqlite" ? (
-            <label className="wide">
-              Database file
-              <div className="input-with-button">
-                <input
-                  value={profile.filePath ?? ""}
-                  onChange={(event) => patch({ filePath: event.target.value })}
-                  required
-                />
-                <button type="button" onClick={() => void pick("filePath")}>
-                  Choose file
-                </button>
-              </div>
-            </label>
-          ) : (
-            <>
-              <label>
-                Host
-                <input
-                  required
-                  value={profile.host ?? ""}
-                  onChange={(event) => patch({ host: event.target.value })}
-                />
-              </label>
-              <label>
-                Port
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  max="65535"
-                  value={
-                    profile.port ?? (profile.engine === "mysql" ? 3306 : 5432)
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <fieldset disabled={busy} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2 flex flex-col gap-1.5">
+              <Label htmlFor={fieldId("uri")}>Connection URI</Label>
+              <Input
+                id={fieldId("uri")}
+                ref={uriInputRef}
+                type="text"
+                value={uri}
+                placeholder="postgres://user@host/database"
+                autoComplete="off"
+                onChange={(event) => {
+                  setUri(event.target.value);
+                  const parsed = parseConnectionUri(event.target.value);
+                  if (parsed) {
+                    const { password, ...rest } = parsed;
+                    patch(rest);
+                    setSecrets((current) => ({
+                      ...current,
+                      ...(password ? { dbPassword: password } : {}),
+                    }));
+                    setUri("");
                   }
-                  onChange={(event) =>
-                    patch({ port: Number(event.target.value) })
-                  }
-                />
-              </label>
-              <label>
-                Username
-                <input
-                  value={profile.username ?? ""}
-                  onChange={(event) => patch({ username: event.target.value })}
-                  autoComplete="off"
-                />
-              </label>
-              <label>
-                Database
-                <input
-                  value={profile.database ?? ""}
-                  onChange={(event) => patch({ database: event.target.value })}
-                />
-              </label>
-              <label className="wide">
-                Password
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={secrets.dbPassword ?? ""}
-                  onChange={(event) =>
-                    setSecretField("dbPassword", event.target.value)
-                  }
-                />
-              </label>
-            </>
-          )}
-        </div>
-        {profile.engine !== "sqlite" && (
-          <>
-            <details open>
-              <summary>SSL</summary>
-              <div className="form-grid">
-                <label>
-                  SSL mode
-                  <select
-                    value={profile.sslMode}
-                    onChange={(event) =>
-                      patch({ sslMode: event.target.value as SslMode })
-                    }
+                }}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={fieldId("name")}>Name</Label>
+              <Input
+                id={fieldId("name")}
+                value={profile.name}
+                onChange={(event) => patch({ name: event.target.value })}
+                placeholder="Local development"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={fieldId("engine")}>Engine</Label>
+              <Select
+                value={profile.engine}
+                disabled={busy}
+                onValueChange={(next) => {
+                  const engine = next as Engine;
+                  patch({
+                    engine,
+                    host:
+                      engine === "sqlite"
+                        ? profile.host
+                        : profile.host || "localhost",
+                    port:
+                      engine === "sqlite"
+                        ? undefined
+                        : engine === "postgres"
+                          ? 5432
+                          : 3306,
+                    sslMode:
+                      engine === "sqlite"
+                        ? "disable"
+                        : profile.engine === "sqlite"
+                          ? "prefer"
+                          : profile.sslMode,
+                    ssh: null,
+                  });
+                }}
+              >
+                <SelectTrigger id={fieldId("engine")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="postgres">PostgreSQL</SelectItem>
+                  <SelectItem value="mysql">MySQL / MariaDB</SelectItem>
+                  <SelectItem value="sqlite">SQLite</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {profile.engine === "sqlite" ? (
+              <div className="col-span-2 flex flex-col gap-1.5">
+                <Label htmlFor={fieldId("file")}>Database file</Label>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    id={fieldId("file")}
+                    value={profile.filePath ?? ""}
+                    onChange={(event) => patch({ filePath: event.target.value })}
+                    required
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void pick("filePath")}
                   >
-                    {[
-                      "disable",
-                      "prefer",
-                      "require",
-                      "verify-ca",
-                      "verify-full",
-                    ].map((mode) => (
-                      <option key={mode}>{mode}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  CA certificate
-                  <div className="input-with-button">
-                    <input
-                      value={profile.caCertPath ?? ""}
-                      onChange={(event) =>
-                        patch({ caCertPath: event.target.value })
-                      }
-                    />
-                    <button
-                      type="button"
-                      aria-label="Choose CA certificate"
-                      onClick={() => void pick("caCertPath")}
-                    >
-                      …
-                    </button>
-                  </div>
-                </label>
+                    Choose file
+                  </Button>
+                </div>
               </div>
-            </details>
-            <details open={!!profile.ssh}>
-              <summary>SSH tunnel</summary>
-              <label className="checkbox">
-                <input
-                  type="checkbox"
-                  checked={!!profile.ssh}
-                  onChange={(event) =>
-                    event.target.checked ? ssh({}) : patch({ ssh: null })
-                  }
-                />
-                Use SSH tunnel
-              </label>
-              {profile.ssh && (
-                <div className="form-grid">
-                  <label>
-                    SSH host
-                    <input
-                      required
-                      value={profile.ssh.host}
-                      onChange={(event) => ssh({ host: event.target.value })}
-                    />
-                  </label>
-                  <label>
-                    SSH port
-                    <input
-                      type="number"
-                      min="1"
-                      max="65535"
-                      required
-                      value={profile.ssh.port}
-                      onChange={(event) =>
-                        ssh({ port: Number(event.target.value) })
-                      }
-                    />
-                  </label>
-                  <label>
-                    SSH username
-                    <input
-                      required
-                      value={profile.ssh.username}
-                      onChange={(event) =>
-                        ssh({ username: event.target.value })
-                      }
-                    />
-                  </label>
-                  <label>
-                    Authentication
-                    <select
-                      value={profile.ssh.authMethod}
-                      onChange={(event) =>
-                        ssh({
-                          authMethod: event.target
-                            .value as SshConfig["authMethod"],
-                        })
+            ) : (
+              <>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={fieldId("host")}>Host</Label>
+                  <Input
+                    id={fieldId("host")}
+                    required
+                    value={profile.host ?? ""}
+                    onChange={(event) => patch({ host: event.target.value })}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={fieldId("port")}>Port</Label>
+                  <Input
+                    id={fieldId("port")}
+                    required
+                    type="number"
+                    min="1"
+                    max="65535"
+                    value={
+                      profile.port ?? (profile.engine === "mysql" ? 3306 : 5432)
+                    }
+                    onChange={(event) =>
+                      patch({ port: Number(event.target.value) })
+                    }
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={fieldId("username")}>Username</Label>
+                  <Input
+                    id={fieldId("username")}
+                    value={profile.username ?? ""}
+                    onChange={(event) =>
+                      patch({ username: event.target.value })
+                    }
+                    autoComplete="off"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={fieldId("database")}>Database</Label>
+                  <Input
+                    id={fieldId("database")}
+                    value={profile.database ?? ""}
+                    onChange={(event) =>
+                      patch({ database: event.target.value })
+                    }
+                  />
+                </div>
+                <div className="col-span-2 flex flex-col gap-1.5">
+                  <Label htmlFor={fieldId("password")}>Password</Label>
+                  <Input
+                    id={fieldId("password")}
+                    type="password"
+                    autoComplete="off"
+                    value={secrets.dbPassword ?? ""}
+                    onChange={(event) =>
+                      setSecretField("dbPassword", event.target.value)
+                    }
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          {profile.engine !== "sqlite" && (
+            <>
+              <details open className="border-t border-border pt-3">
+                <summary className="mb-2.5 cursor-pointer text-[11px] font-semibold tracking-wide text-muted-foreground uppercase select-none">
+                  SSL
+                </summary>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor={fieldId("ssl-mode")}>SSL mode</Label>
+                    <Select
+                      value={profile.sslMode}
+                      disabled={busy}
+                      onValueChange={(next) =>
+                        patch({ sslMode: next as SslMode })
                       }
                     >
-                      <option value="private_key">Private key</option>
-                      <option value="password">Password</option>
-                    </select>
-                  </label>
-                  {profile.ssh.authMethod === "private_key" ? (
-                    <>
-                      <label className="wide">
-                        Private key
-                        <div className="input-with-button">
-                          <input
-                            required
-                            value={profile.ssh.privateKeyPath ?? ""}
-                            onChange={(event) =>
-                              ssh({ privateKeyPath: event.target.value })
-                            }
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void pick("privateKeyPath")}
-                          >
-                            Choose file
-                          </button>
-                        </div>
-                      </label>
-                      <label className="wide">
-                        Key passphrase
-                        <input
-                          type="password"
-                          autoComplete="off"
-                          value={secrets.sshPassphrase ?? ""}
-                          onChange={(event) =>
-                            setSecretField("sshPassphrase", event.target.value)
-                          }
-                        />
-                      </label>
-                    </>
-                  ) : (
-                    <label className="wide">
-                      SSH password
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={secrets.sshPassword ?? ""}
+                      <SelectTrigger id={fieldId("ssl-mode")}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {SSL_MODES.map((mode) => (
+                          <SelectItem key={mode} value={mode}>
+                            {mode}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor={fieldId("ca-cert")}>CA certificate</Label>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        id={fieldId("ca-cert")}
+                        value={profile.caCertPath ?? ""}
                         onChange={(event) =>
-                          setSecretField("sshPassword", event.target.value)
+                          patch({ caCertPath: event.target.value })
                         }
                       />
-                    </label>
-                  )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon"
+                        className="h-8 w-8 shrink-0"
+                        disabled={busy}
+                        aria-label="Choose CA certificate"
+                        onClick={() => void pick("caCertPath")}
+                      >
+                        …
+                      </Button>
+                    </div>
+                  </div>
                 </div>
-              )}
-            </details>
-          </>
-        )}
-        <div className="form-grid environment-fields">
-          <label>
-            Environment
-            <input
-              value={profile.envTag?.label ?? ""}
-              placeholder="Development"
-              onChange={(event) =>
-                patch({
-                  envTag: {
-                    label: event.target.value,
-                    color: profile.envTag?.color ?? "#489b78",
-                  },
-                })
-              }
-            />
-          </label>
-          <label>
-            Environment color
-            <input
-              type="color"
-              value={
-                /^#[0-9a-f]{6}$/i.test(profile.envTag?.color ?? "")
-                  ? profile.envTag!.color
-                  : "#489b78"
-              }
-              onChange={(event) =>
-                patch({
-                  envTag: {
-                    label: profile.envTag?.label || "Environment",
-                    color: event.target.value,
-                  },
-                })
-              }
-            />
-          </label>
-        </div>
-        <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={profile.readOnly}
-            onChange={(event) => patch({ readOnly: event.target.checked })}
-          />
-          Read-only connection
-        </label>
-        {profile.engine !== "sqlite" &&
-          (keychainAvailable === true ? (
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={profile.saveSecret}
+              </details>
+
+              <details open={!!profile.ssh} className="border-t border-border pt-3">
+                <summary className="mb-2.5 cursor-pointer text-[11px] font-semibold tracking-wide text-muted-foreground uppercase select-none">
+                  SSH tunnel
+                </summary>
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id={fieldId("use-ssh")}
+                    checked={!!profile.ssh}
+                    disabled={busy}
+                    onCheckedChange={(checked) =>
+                      checked === true ? ssh({}) : patch({ ssh: null })
+                    }
+                  />
+                  <Label htmlFor={fieldId("use-ssh")} className="font-normal">
+                    Use SSH tunnel
+                  </Label>
+                </div>
+                {profile.ssh && (
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor={fieldId("ssh-host")}>SSH host</Label>
+                      <Input
+                        id={fieldId("ssh-host")}
+                        required
+                        value={profile.ssh.host}
+                        onChange={(event) => ssh({ host: event.target.value })}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor={fieldId("ssh-port")}>SSH port</Label>
+                      <Input
+                        id={fieldId("ssh-port")}
+                        type="number"
+                        min="1"
+                        max="65535"
+                        required
+                        value={profile.ssh.port}
+                        onChange={(event) =>
+                          ssh({ port: Number(event.target.value) })
+                        }
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor={fieldId("ssh-user")}>SSH username</Label>
+                      <Input
+                        id={fieldId("ssh-user")}
+                        required
+                        value={profile.ssh.username}
+                        onChange={(event) =>
+                          ssh({ username: event.target.value })
+                        }
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor={fieldId("ssh-auth")}>Authentication</Label>
+                      <Select
+                        value={profile.ssh.authMethod}
+                        disabled={busy}
+                        onValueChange={(next) =>
+                          ssh({ authMethod: next as SshConfig["authMethod"] })
+                        }
+                      >
+                        <SelectTrigger id={fieldId("ssh-auth")}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="private_key">Private key</SelectItem>
+                          <SelectItem value="password">Password</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {profile.ssh.authMethod === "private_key" ? (
+                      <>
+                        <div className="col-span-2 flex flex-col gap-1.5">
+                          <Label htmlFor={fieldId("ssh-key")}>Private key</Label>
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              id={fieldId("ssh-key")}
+                              required
+                              value={profile.ssh.privateKeyPath ?? ""}
+                              onChange={(event) =>
+                                ssh({ privateKeyPath: event.target.value })
+                              }
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => void pick("privateKeyPath")}
+                            >
+                              Choose file
+                            </Button>
+                          </div>
+                        </div>
+                        <div className="col-span-2 flex flex-col gap-1.5">
+                          <Label htmlFor={fieldId("ssh-passphrase")}>
+                            Key passphrase
+                          </Label>
+                          <Input
+                            id={fieldId("ssh-passphrase")}
+                            type="password"
+                            autoComplete="off"
+                            value={secrets.sshPassphrase ?? ""}
+                            onChange={(event) =>
+                              setSecretField(
+                                "sshPassphrase",
+                                event.target.value,
+                              )
+                            }
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <div className="col-span-2 flex flex-col gap-1.5">
+                        <Label htmlFor={fieldId("ssh-password")}>
+                          SSH password
+                        </Label>
+                        <Input
+                          id={fieldId("ssh-password")}
+                          type="password"
+                          autoComplete="off"
+                          value={secrets.sshPassword ?? ""}
+                          onChange={(event) =>
+                            setSecretField("sshPassword", event.target.value)
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </details>
+            </>
+          )}
+
+          <div className="grid grid-cols-2 gap-3 border-t border-border pt-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={fieldId("env-label")}>Environment</Label>
+              <Input
+                id={fieldId("env-label")}
+                value={profile.envTag?.label ?? ""}
+                placeholder="Development"
                 onChange={(event) =>
-                  patch({ saveSecret: event.target.checked })
+                  patch({
+                    envTag: {
+                      label: event.target.value,
+                      color: profile.envTag?.color ?? "#489b78",
+                    },
+                  })
                 }
               />
-              Save password in OS keychain
-            </label>
-          ) : (
-            <p className="muted">
-              Credentials stay in memory only. The OS keychain is unavailable.
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={fieldId("env-color")}>Environment color</Label>
+              <input
+                id={fieldId("env-color")}
+                type="color"
+                className="h-8 w-12 cursor-pointer rounded-md border border-input bg-transparent p-0.5"
+                value={
+                  /^#[0-9a-f]{6}$/i.test(profile.envTag?.color ?? "")
+                    ? profile.envTag!.color
+                    : "#489b78"
+                }
+                onChange={(event) =>
+                  patch({
+                    envTag: {
+                      label: profile.envTag?.label || "Environment",
+                      color: event.target.value,
+                    },
+                  })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2.5 pt-1">
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id={fieldId("read-only")}
+                checked={profile.readOnly}
+                disabled={busy}
+                onCheckedChange={(checked) =>
+                  patch({ readOnly: checked === true })
+                }
+              />
+              <Label htmlFor={fieldId("read-only")} className="font-normal">
+                Read-only connection
+              </Label>
+            </div>
+
+            {profile.engine !== "sqlite" &&
+              (keychainAvailable === true ? (
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id={fieldId("save-secret")}
+                    checked={profile.saveSecret}
+                    disabled={busy}
+                    onCheckedChange={(checked) =>
+                      patch({ saveSecret: checked === true })
+                    }
+                  />
+                  <Label
+                    htmlFor={fieldId("save-secret")}
+                    className="font-normal"
+                  >
+                    Save password in OS keychain
+                  </Label>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Credentials stay in memory only. The OS keychain is unavailable.
+                </p>
+              ))}
+          </div>
+
+          {(message || pickerError) && (
+            <p
+              role="status"
+              className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground"
+            >
+              {message || pickerError}
             </p>
-          ))}
-      </fieldset>
-      {(message || pickerError) && (
-        <p role="status">{message || pickerError}</p>
-      )}
-      <div className="modal-actions">
+          )}
+        </fieldset>
+      </div>
+
+      <div className="modal-actions flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
         {onBack && (
-          <button
+          <Button
             type="button"
-            className="modal-action-back"
+            variant="ghost"
+            className="mr-auto"
             disabled={busy}
             onClick={onBack}
           >
             Back
-          </button>
+          </Button>
         )}
-        <button type="button" disabled={busy} onClick={onCancel}>
+        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
           Cancel
-        </button>
-        <button type="button" disabled={busy} onClick={() => submit("test")}>
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={() => submit("test")}
+        >
           Test Connection
-        </button>
-        <button type="button" disabled={busy} onClick={() => submit("save")}>
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={() => submit("save")}
+        >
           Save
-        </button>
-        <button className="primary" disabled={busy}>
+        </Button>
+        <Button type="submit" disabled={busy}>
           {busy ? "Working…" : "Connect"}
-        </button>
+        </Button>
       </div>
     </form>
   );

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Database, FileCode2, Server } from "lucide-react";
 import type { Engine } from "../../lib/ipc";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Modal } from "./Modal";
 
 export interface ConnectionTypeOption {
@@ -96,10 +98,11 @@ export function ConnectionTypeModal({
     <Modal
       title="Select Connection Type"
       onCancel={onCancel}
-      className="type-picker-modal"
+      className="type-picker-modal w-[min(420px,92vw)]"
+      flushBody
     >
       <div
-        className="type-picker-body"
+        className="type-picker-body flex min-h-0 flex-1 flex-col gap-2.5 px-5 py-4"
         onKeyDown={(event) => {
           if (event.key === "ArrowDown") {
             event.preventDefault();
@@ -113,7 +116,7 @@ export function ConnectionTypeModal({
           }
         }}
       >
-        <input
+        <Input
           ref={inputRef}
           type="search"
           className="type-picker-search"
@@ -157,18 +160,13 @@ export function ConnectionTypeModal({
           )}
         </div>
       </div>
-      <div className="modal-actions">
-        <button type="button" onClick={onCancel}>
+      <div className="modal-actions flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
+        <Button type="button" variant="outline" onClick={onCancel}>
           Cancel
-        </button>
-        <button
-          type="button"
-          className="primary"
-          disabled={!activeOption}
-          onClick={confirm}
-        >
+        </Button>
+        <Button type="button" disabled={!activeOption} onClick={confirm}>
           Next
-        </button>
+        </Button>
       </div>
     </Modal>
   );

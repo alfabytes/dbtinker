@@ -212,13 +212,10 @@ it("restores default host and sslMode prefer when switching Engine away from a S
     />,
   );
 
-  fireEvent.change(screen.getByLabelText("Engine"), {
-    target: { value: "postgres" },
-  });
+  fireEvent.click(screen.getByLabelText("Engine"));
+  fireEvent.click(screen.getByRole("option", { name: "PostgreSQL" }));
   expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe(
     "localhost",
   );
-  expect((screen.getByLabelText("SSL mode") as HTMLSelectElement).value).toBe(
-    "prefer",
-  );
+  expect(screen.getByLabelText("SSL mode").textContent).toContain("prefer");
 });

@@ -244,9 +244,8 @@ it("retains a supplied database password across missing SSH secrets and fingerpr
   fireEvent.change(within(dialog).getByLabelText("SSH username"), {
     target: { value: "alice" },
   });
-  fireEvent.change(within(dialog).getByLabelText("Authentication"), {
-    target: { value: "password" },
-  });
+  fireEvent.click(within(dialog).getByLabelText("Authentication"));
+  fireEvent.click(screen.getByRole("option", { name: "Password" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
   const credentials = await screen.findByRole("dialog", {
     name: "Credentials required",
@@ -692,7 +691,7 @@ it("immediately shows a query saved in SqlEditorTab inside SchemaSidebar without
   });
   fireEvent.click(within(modal).getByRole("button", { name: "Save" }));
 
-  const sidebar = screen.getByRole("complementary", {
+  const sidebar = await screen.findByRole("complementary", {
     name: "Schema browser",
   });
   expect(
@@ -824,9 +823,9 @@ it("opens Select Connection Type modal on New Connection, advances to New connec
   const formDialog = await screen.findByRole("dialog", {
     name: "New connection",
   });
-  expect(
-    (within(formDialog).getByLabelText("Engine") as HTMLSelectElement).value,
-  ).toBe("mysql");
+  expect(within(formDialog).getByLabelText("Engine").textContent).toContain(
+    "MySQL / MariaDB",
+  );
   expect(
     (within(formDialog).getByLabelText("Port") as HTMLInputElement).value,
   ).toBe("3306");
@@ -991,16 +990,16 @@ it("omits Back when editing a saved profile, cancels in-flight attempts on Escap
     ).toBe(true),
   );
 
-  // Opening CommandPalette hides ConnectionModal so CommandPalette isn't occluded
+  // Opening CommandPalette hides the portaled ConnectionModal dialog directly so CommandPalette isn't occluded
   fireEvent.keyDown(document, { key: "k", metaKey: true });
   const palette = await screen.findByRole("dialog", { name: "Search" });
-  expect(connectedEdit.closest("[hidden]")).not.toBeNull();
+  expect(connectedEdit.hasAttribute("hidden")).toBe(true);
 
   fireEvent.click(within(palette).getByRole("option", { name: /New Connection/i }));
   const picker = await screen.findByRole("dialog", {
     name: "Select Connection Type",
   });
-  expect(connectedEdit.closest("[hidden]")).not.toBeNull();
+  expect(connectedEdit.hasAttribute("hidden")).toBe(true);
 
   // Advancing to a new draft cancels the old in-flight attempt so the new draft isn't stuck busy or polluted by late resolution
   fireEvent.click(within(picker).getByRole("button", { name: "Next" }));
@@ -1039,7 +1038,7 @@ it("opens Select Connection Type modal first when clicking New connection from t
   fireEvent.click(within(picker).getByRole("button", { name: "Next" }));
 
   const modal = await screen.findByRole("dialog", { name: "New connection" });
-  expect((within(modal).getByLabelText("Engine") as HTMLSelectElement).value).toBe(
-    "sqlite",
+  expect(within(modal).getByLabelText("Engine").textContent).toContain(
+    "SQLite",
   );
 });

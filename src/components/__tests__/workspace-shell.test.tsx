@@ -86,9 +86,7 @@ it("prefills a postgres URI without offering unavailable keychain storage", () =
   expect((screen.getByLabelText("Database") as HTMLInputElement).value).toBe(
     "warehouse",
   );
-  expect((screen.getByLabelText("SSL mode") as HTMLSelectElement).value).toBe(
-    "require",
-  );
+  expect(screen.getByLabelText("SSL mode").textContent).toContain("require");
   expect(screen.queryByLabelText("Save password in OS keychain")).toBeNull();
   expect(screen.getByText(/memory only/i)).toBeTruthy();
 });

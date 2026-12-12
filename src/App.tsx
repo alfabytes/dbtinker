@@ -30,6 +30,7 @@ import {
 import { StartScreen } from "./components/StartScreen/StartScreen";
 import { PromptSecretModal } from "./components/ConnectionModal/PromptSecretModal";
 import { SshHostKeyModal } from "./components/ConnectionModal/SshHostKeyModal";
+import { Button } from "@/components/ui/button";
 import { Modal } from "./components/ConnectionModal/Modal";
 import {
   SchemaSidebar,
@@ -855,8 +856,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             />
           </div>
           {managerOpen && !editor && !prompt && !pickerModal && (
-            <Modal title="Connections" onCancel={closeManager}>
-              <div className="saved-connections">
+            <Modal title="Connections" onCancel={closeManager} flushBody>
+              <div className="saved-connections min-h-0 flex-1 overflow-y-auto px-5 py-4">
                 {connections.profiles.map((profile) => (
                   <div className="saved-connection" key={profile.id}>
                     <span
@@ -874,41 +875,49 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                           : `${profile.username ? `${profile.username}@` : ""}${profile.host ?? ""}${profile.database ? ` / ${profile.database}` : ""}`}
                       </small>
                     </div>
-                    <button
+                    <Button
+                      size="sm"
+                      variant="outline"
                       disabled={busy}
                       onClick={() => reconnect(profile.id)}
                     >
                       Connect {profile.name}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
                       disabled={busy}
                       onClick={() => {
+                        cancelAttempt();
                         setEditor({ profile });
                         setModalMessage("");
                       }}
                     >
                       Edit
-                    </button>
-                    <button
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
                       disabled={busy}
                       onClick={() => void deleteProfile(profile)}
                     >
                       Delete
-                    </button>
+                    </Button>
                   </div>
                 ))}
                 {!connections.profiles.length && (
-                  <p className="muted">No saved connections.</p>
+                  <p className="text-xs text-muted-foreground">
+                    No saved connections.
+                  </p>
                 )}
               </div>
-              <div className="modal-actions">
-                <button onClick={closeManager}>Close</button>
-                <button
-                  className="primary"
-                  onClick={() => setPickerModal("type")}
-                >
+              <div className="modal-actions flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
+                <Button type="button" variant="outline" onClick={closeManager}>
+                  Close
+                </Button>
+                <Button type="button" onClick={() => setPickerModal("type")}>
                   New connection
-                </button>
+                </Button>
               </div>
             </Modal>
           )}
@@ -922,33 +931,32 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       {editor && (() => {
         const backTo = editor.isNew ? editor.source : undefined;
         return (
-          <div hidden={!!prompt || !!pickerModal || paletteOpen}>
-            <ConnectionModal
-              key={editor.profile?.id ?? "new"}
-              profile={editor.profile}
-              initialSecrets={editor.initialSecrets}
-              isNew={editor.isNew}
-              keychainAvailable={connections.keychainAvailable}
-              busy={busy}
-              message={modalMessage}
-              initialMode={editor.initialMode}
-              onSubmit={submit}
-              onCancel={() => {
-                cancelAttempt();
-                setEditor(undefined);
-              }}
-              onBack={
-                backTo
-                  ? () => {
-                      cancelAttempt();
-                      setModalMessage("");
-                      setEditor(undefined);
-                      setPickerModal(backTo);
-                    }
-                  : undefined
-              }
-            />
-          </div>
+          <ConnectionModal
+            key={editor.profile?.id ?? "new"}
+            hidden={!!prompt || !!pickerModal || paletteOpen}
+            profile={editor.profile}
+            initialSecrets={editor.initialSecrets}
+            isNew={editor.isNew}
+            keychainAvailable={connections.keychainAvailable}
+            busy={busy}
+            message={modalMessage}
+            initialMode={editor.initialMode}
+            onSubmit={submit}
+            onCancel={() => {
+              cancelAttempt();
+              setEditor(undefined);
+            }}
+            onBack={
+              backTo
+                ? () => {
+                    cancelAttempt();
+                    setModalMessage("");
+                    setEditor(undefined);
+                    setPickerModal(backTo);
+                  }
+                : undefined
+            }
+          />
         );
       })()}
       {pickerModal === "type" && (

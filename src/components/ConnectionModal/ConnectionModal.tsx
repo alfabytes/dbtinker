@@ -7,15 +7,19 @@ import {
 } from "./ConnectionForm";
 
 export type { ConnectionFormMode, ConnectionIntent };
-export type ConnectionModalProps = ConnectionFormProps;
+export interface ConnectionModalProps extends ConnectionFormProps {
+  hidden?: boolean;
+}
 
-export function ConnectionModal(props: ConnectionModalProps) {
+export function ConnectionModal({ hidden, ...props }: ConnectionModalProps) {
   const creating = props.isNew ?? !props.profile;
   return (
     <Modal
       title={creating ? "New connection" : "Edit connection"}
       onCancel={props.onCancel}
       className="connection-modal"
+      hidden={hidden}
+      flushBody
     >
       <ConnectionForm {...props} />
     </Modal>
