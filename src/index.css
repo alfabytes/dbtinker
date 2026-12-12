@@ -3,130 +3,211 @@
 
 :root {
   color-scheme: light;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
   font-size: 12px;
   font-synthesis: none;
-  --bg: #fcfcfb;
-  --surface: #f3f4f2;
-  --raised: #ffffff;
-  --text: #242a29;
-  --muted: #66716d;
-  --border: #dce1de;
-  --hover: #e8ece9;
-  --accent: #23694e;
-  --accent-soft: #e0ede6;
-  --focus: #2b8060;
+
+  /* shadcn/ui Neutral / Zinc Light tokens */
+  --background: #ffffff;
+  --foreground: #09090b;
+  --card: #ffffff;
+  --card-foreground: #09090b;
+  --popover: #ffffff;
+  --popover-foreground: #09090b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted-surface: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent-surface: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: #dc2626;
+  --destructive-foreground: #fafafa;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #a1a1aa;
+  --radius: 0.5rem;
+
+  /* Legacy app tokens mapped onto shadcn Neutral/Zinc */
+  --bg: var(--background);
+  --surface: #fafafa;
+  --raised: var(--card);
+  --text: var(--foreground);
+  --muted: var(--muted-foreground);
+  --hover: #f4f4f5;
+  --accent: var(--primary);
+  --accent-soft: #f4f4f5;
+  --focus: var(--ring);
 }
+
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #171b1a;
-  --surface: #1e2321;
-  --raised: #242a27;
-  --text: #e1e7e3;
-  --muted: #a0ada5;
-  --border: #343e38;
-  --hover: #2c352f;
-  --accent: #9acdaf;
-  --accent-soft: #293e31;
-  --focus: #9acdaf;
+
+  /* shadcn/ui Neutral / Zinc Dark tokens */
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #111113;
+  --card-foreground: #fafafa;
+  --popover: #111113;
+  --popover-foreground: #fafafa;
+  --primary: #fafafa;
+  --primary-foreground: #18181b;
+  --secondary: #27272a;
+  --secondary-foreground: #fafafa;
+  --muted-surface: #18181b;
+  --muted-foreground: #a1a1aa;
+  --accent-surface: #27272a;
+  --accent-foreground: #fafafa;
+  --destructive: #ef4444;
+  --destructive-foreground: #fafafa;
+  --border: #27272a;
+  --input: #27272a;
+  --ring: #71717a;
+
+  /* Legacy app tokens mapped onto shadcn Neutral/Zinc */
+  --bg: var(--background);
+  --surface: #111113;
+  --raised: #18181b;
+  --text: var(--foreground);
+  --muted: var(--muted-foreground);
+  --hover: #27272a;
+  --accent: var(--primary);
+  --accent-soft: #27272a;
+  --focus: var(--ring);
 }
-* {
-  box-sizing: border-box;
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted-surface);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent-surface);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
 }
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    -webkit-font-smoothing: antialiased;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--raised);
+    color: var(--foreground);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover {
+    background: var(--hover);
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  button.primary {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-color: var(--primary);
+  }
+  button.primary:hover {
+    opacity: 0.9;
+  }
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--ring) 65%, transparent);
+    outline-offset: 1px;
+  }
+  input,
+  select,
+  textarea {
+    background: var(--background);
+    color: var(--foreground);
+    border: 1px solid var(--input);
+    border-radius: 6px;
+    min-height: 32px;
+    padding: 6px 10px;
+    width: 100%;
+    min-width: 0;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--muted-foreground);
+  }
+  input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    min-height: 0;
+    accent-color: var(--primary);
+  }
+  input[type="color"] {
+    padding: 2px;
+    width: 48px;
+    height: 32px;
+    cursor: pointer;
+  }
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+  }
+  fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+  }
 }
-body {
-  background: var(--bg);
-  color: var(--text);
-}
-button,
-input,
-select,
-textarea {
-  font: inherit;
-}
-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 4px 9px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--raised);
-  color: var(--text);
-  cursor: pointer;
-  white-space: nowrap;
-}
-button:hover {
-  background: var(--hover);
-}
-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-button.primary {
-  background: var(--accent);
-  color: var(--bg);
-  border-color: var(--accent);
-}
-button.primary:hover {
-  filter: brightness(1.1);
-}
-:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-input,
-select,
-textarea {
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  min-height: 31px;
-  padding: 6px 8px;
-  width: 100%;
-  min-width: 0;
-}
-input::placeholder {
-  color: var(--muted);
-}
-input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  min-height: 0;
-  accent-color: var(--accent);
-}
-input[type="color"] {
-  padding: 3px;
-  width: 52px;
-}
-label {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 12px;
-}
+
 .checkbox {
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   margin-top: 12px;
-}
-fieldset {
-  border: 0;
-  padding: 0;
-  margin: 0;
-  min-width: 0;
 }
 summary {
   cursor: pointer;
