@@ -80,105 +80,111 @@ export function ConnectionBar({
       className="connection-bar"
       style={{ borderBottomColor: active?.envTag?.color ?? "var(--border)" }}
     >
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="icon-button"
-        aria-label="Toggle sidebar"
-        aria-expanded={sidebarOpen}
-        onClick={onToggleSidebar}
-      >
-        <PanelLeft size={16} />
-      </Button>
-      {active && (
-        <div
-          className="connection-active-badge"
-          title={dbLabel ? `${active.name} / ${dbLabel}` : active.name}
+      <div className="connection-bar-left">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="icon-button"
+          aria-label="Toggle sidebar"
+          aria-expanded={sidebarOpen}
+          onClick={onToggleSidebar}
         >
-          <span
-            className="env-dot"
-            style={{
-              backgroundColor: active.envTag?.color ?? "var(--muted)",
-            }}
-          />
-          <span className="connection-pill-name">{active.name}</span>
-          {dbLabel && <span className="connection-pill-db">/ {dbLabel}</span>}
-          {active.readOnly && (
-            <LockKeyhole size={12} aria-label="Read-only" />
-          )}
-        </div>
-      )}
-      {dbInfo && (
-        <span className="connection-engine-pill" title={dbInfo.tooltip}>
-          {dbInfo.label}
-        </span>
-      )}
-      {active && (
-        <div className="connection-menu" ref={menuRef}>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="icon-button"
-            aria-label="Connection actions"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((open) => !open)}
+          <PanelLeft size={16} />
+        </Button>
+        {active && (
+          <div
+            className="connection-active-badge"
+            title={dbLabel ? `${active.name} / ${dbLabel}` : active.name}
           >
-            <MoreHorizontal size={15} />
-          </Button>
-          {menuOpen && (
-            <div className="connection-menu-panel" role="menu">
-              <button type="button" onClick={() => runAction(onConnect)}>
-                Manage connections…
-              </button>
-              <button type="button" onClick={() => runAction(onEdit)}>
-                Edit connection
-              </button>
-              {onDropDatabase &&
-                !active.readOnly &&
-                (active.engine === "postgres" || active.engine === "mysql") && (
-                  <button
-                    type="button"
-                    onClick={() => runAction(onDropDatabase)}
-                  >
-                    Drop database…
-                  </button>
-                )}
-              <button
-                type="button"
-                className="connection-menu-danger"
-                onClick={() => runAction(onDisconnect)}
-              >
-                Disconnect
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-      <div className="bar-spacer" />
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="search-button"
-        onClick={onSearch}
-      >
-        <Search size={14} />
-        <span>Search</span>
-        <kbd>⌘ / Ctrl K</kbd>
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="icon-button"
-        onClick={onToggleTheme}
-        aria-label="Toggle theme"
-      >
-        <SunMoon size={16} />
-      </Button>
+            <span
+              className="env-dot"
+              style={{
+                backgroundColor: active.envTag?.color ?? "var(--muted)",
+              }}
+            />
+            <span className="connection-pill-name">{active.name}</span>
+            {dbLabel && <span className="connection-pill-db">/ {dbLabel}</span>}
+            {active.readOnly && (
+              <LockKeyhole size={12} aria-label="Read-only" />
+            )}
+          </div>
+        )}
+        {active && (
+          <div className="connection-menu" ref={menuRef}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="icon-button"
+              aria-label="Connection actions"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              <MoreHorizontal size={15} />
+            </Button>
+            {menuOpen && (
+              <div className="connection-menu-panel" role="menu">
+                <button type="button" onClick={() => runAction(onConnect)}>
+                  Manage connections…
+                </button>
+                <button type="button" onClick={() => runAction(onEdit)}>
+                  Edit connection
+                </button>
+                {onDropDatabase &&
+                  !active.readOnly &&
+                  (active.engine === "postgres" ||
+                    active.engine === "mysql") && (
+                    <button
+                      type="button"
+                      onClick={() => runAction(onDropDatabase)}
+                    >
+                      Drop database…
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  className="connection-menu-danger"
+                  onClick={() => runAction(onDisconnect)}
+                >
+                  Disconnect
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="connection-bar-center">
+        {dbInfo && (
+          <span className="connection-engine-pill" title={dbInfo.tooltip}>
+            {dbInfo.label}
+          </span>
+        )}
+      </div>
+      <div className="connection-bar-right">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="search-button"
+          onClick={onSearch}
+        >
+          <Search size={14} />
+          <span>Search</span>
+          <kbd>⌘ / Ctrl K</kbd>
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="icon-button"
+          onClick={onToggleTheme}
+          aria-label="Toggle theme"
+        >
+          <SunMoon size={16} />
+        </Button>
+      </div>
     </header>
   );
 }
