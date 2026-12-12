@@ -189,10 +189,16 @@ export function SchemaSidebar({
         )}
       </div>
       <div className="sidebar-footer">
-        <button disabled={!connection} onClick={onRefresh}>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={!connection}
+          onClick={onRefresh}
+        >
           <RefreshCw size={13} aria-hidden="true" />
           Refresh
-        </button>
+        </Button>
         <span>{connection?.database ?? connection?.engine ?? ""}</span>
       </div>
     </aside>

@@ -219,3 +219,49 @@ it("restores default host and sslMode prefer when switching Engine away from a S
   );
   expect(screen.getByLabelText("SSL mode").textContent).toContain("prefer");
 });
+
+it("clears entered secrets when switching Engine and uses engine-appropriate default names", () => {
+  const onSubmit = vi.fn();
+  render(
+    <ConnectionModal
+      profile={{
+        id: "pg-draft",
+        name: "",
+        engine: "postgres",
+        host: "db.internal",
+        port: 5432,
+        database: "analytics",
+        sslMode: "prefer",
+        readOnly: false,
+        saveSecret: false,
+      }}
+      initialSecrets={{ dbPassword: "pg-secret" }}
+      isNew={true}
+      keychainAvailable={false}
+      onSubmit={onSubmit}
+      onCancel={vi.fn()}
+    />,
+  );
+
+  // Switch PostgreSQL -> MySQL: password secret must be cleared
+  fireEvent.click(screen.getByLabelText("Engine"));
+  fireEvent.click(screen.getByRole("option", { name: "MySQL / MariaDB" }));
+  expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("");
+
+  // Switch MySQL -> SQLite with blank name: default name must be "SQLite", not stale Postgres database
+  fireEvent.click(screen.getByLabelText("Engine"));
+  fireEvent.click(screen.getByRole("option", { name: "SQLite" }));
+  fireEvent.change(screen.getByLabelText("Database file"), {
+    target: { value: "/tmp/demo.sqlite" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(onSubmit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      engine: "sqlite",
+      name: "SQLite",
+      filePath: "/tmp/demo.sqlite",
+    }),
+    {},
+    "connect",
+  );
+});

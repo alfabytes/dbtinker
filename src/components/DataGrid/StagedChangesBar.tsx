@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+
 export function StagedChangesBar({
   count,
   busy,
@@ -20,19 +22,32 @@ export function StagedChangesBar({
         {count} pending {count === 1 ? "change" : "changes"}
       </span>
       <span className="bar-spacer" />
-      <button disabled={busy} onClick={onPreview}>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={busy}
+        onClick={onPreview}
+      >
         Preview SQL
-      </button>
-      <button disabled={busy} onClick={onDiscard}>
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={busy}
+        onClick={onDiscard}
+      >
         Discard
-      </button>
-      <button
-        className="primary"
+      </Button>
+      <Button
+        type="button"
+        size="sm"
         disabled={busy || readOnly}
         onClick={onCommit}
       >
         {busy ? "Committing…" : "Commit ⌘S"}
-      </button>
+      </Button>
     </div>
   );
 }

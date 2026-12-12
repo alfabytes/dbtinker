@@ -152,14 +152,15 @@ export function ConnectionForm({
       if (cleanSsh?.authMethod === "private_key" && secrets.sshPassphrase)
         cleanSecrets.sshPassphrase = secrets.sshPassphrase;
     }
+    const defaultName =
+      profile.engine === "sqlite"
+        ? "SQLite"
+        : normalizeOptional(profile.database) ||
+          normalizeOptional(profile.host) ||
+          "Connection";
     const cleanProfile: ConnectionProfile = {
       ...profile,
-      name:
-        profile.name.trim() ||
-        profile.database?.trim() ||
-        profile.filePath?.trim() ||
-        profile.host?.trim() ||
-        "Connection",
+      name: profile.name.trim() || defaultName,
       host:
         profile.engine === "sqlite"
           ? undefined
@@ -243,6 +244,7 @@ export function ConnectionForm({
                 disabled={busy}
                 onValueChange={(next) => {
                   const engine = next as Engine;
+                  setSecrets({});
                   patch({
                     engine,
                     host:

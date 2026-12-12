@@ -14,6 +14,7 @@ export function Modal({
   className = "",
   hidden = false,
   flushBody = false,
+  hideTitle = false,
 }: {
   title: string;
   children: ReactNode;
@@ -21,6 +22,7 @@ export function Modal({
   className?: string;
   hidden?: boolean;
   flushBody?: boolean;
+  hideTitle?: boolean;
 }) {
   return (
     <Dialog open modal>
@@ -38,7 +40,7 @@ export function Modal({
           event.preventDefault();
         }}
       >
-        <DialogHeader>
+        <DialogHeader className={hideTitle ? "sr-only" : undefined}>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
         <div

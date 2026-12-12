@@ -74,7 +74,9 @@ export function CommandPalette({
     <Modal
       title="Search"
       onCancel={() => changeOpen(false)}
-      className="command-palette"
+      className="command-palette top-[14vh] translate-y-0"
+      flushBody
+      hideTitle
     >
       <div className="palette-input">
         <Search size={15} className="text-muted-foreground" />

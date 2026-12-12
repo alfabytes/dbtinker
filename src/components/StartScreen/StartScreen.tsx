@@ -184,26 +184,30 @@ export function StartScreen({
                         </span>
                       </button>
                       <span className="start-item-actions">
-                        <button
+                        <Button
                           type="button"
-                          className="icon-button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-6 min-h-6"
                           disabled={busy}
                           aria-label={`Edit ${profile.name}`}
                           title={`Edit ${profile.name}`}
                           onClick={() => onEditProfile(profile)}
                         >
                           <Pencil size={12} />
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
-                          className="icon-button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-6 min-h-6"
                           disabled={busy}
                           aria-label={`Delete ${profile.name}`}
                           title={`Delete ${profile.name}`}
                           onClick={() => onDeleteProfile(profile.id)}
                         >
                           <Trash2 size={12} />
-                        </button>
+                        </Button>
                       </span>
                     </li>
                   );

@@ -41,22 +41,9 @@
 .filter-condition {
   display: flex;
   align-items: center;
-  gap: 6px;
-}
-.filter-actions {
-  margin-bottom: 3px;
-}
-.filter-actions .checkbox {
-  margin: 0 8px 0 0;
 }
 .filter-condition {
-  margin: 5px 0;
-}
-.filter-condition select {
-  width: 150px;
-}
-.filter-condition input {
-  flex: 1;
+  margin: 4px 0;
 }
 .grid-viewport {
   flex: 1;
@@ -191,17 +178,6 @@
   flex-shrink: 0;
   font-size: 11px;
 }
-.grid-pagination label {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  font-size: 10px;
-}
-.grid-pagination select {
-  width: 72px;
-  min-height: 26px;
-  padding: 3px;
-}
 .staged-bar {
   display: flex;
   align-items: center;
@@ -241,9 +217,6 @@
   display: flex;
   gap: 4px;
   margin-top: 4px;
-}
-.cell-editor textarea {
-  min-height: 100px;
 }
 .cell-editor [role="alert"] {
   display: block;

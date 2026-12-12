@@ -463,8 +463,10 @@ export function ResultPane({
                   {activeResult.rows.length.toLocaleString()} rows ·{" "}
                   {activeResult.elapsedMs}ms
                 </span>
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   disabled={running || !activeResult.resultId}
                   onClick={() =>
                     activeResult.resultId &&
@@ -472,7 +474,7 @@ export function ResultPane({
                   }
                 >
                   Export
-                </button>
+                </Button>
               </>
             ) : (
               <span className="muted">
@@ -493,13 +495,15 @@ export function ResultPane({
                     rows).
                   </span>
                   {onFetchMore && activeResult.rowLimit < 10_000 && (
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       disabled={running}
                       onClick={onFetchMore}
                     >
                       Fetch up to 10,000
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}

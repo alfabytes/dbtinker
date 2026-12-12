@@ -1001,8 +1001,23 @@ it("omits Back when editing a saved profile, cancels in-flight attempts on Escap
   });
   expect(connectedEdit.hasAttribute("hidden")).toBe(true);
 
-  // Advancing to a new draft cancels the old in-flight attempt so the new draft isn't stuck busy or polluted by late resolution
-  fireEvent.click(within(picker).getByRole("button", { name: "Next" }));
+  // Pressing Escape on Select Connection Type closes ONLY the picker and reveals Edit connection intact
+  fireEvent.keyDown(picker, { key: "Escape" });
+  expect(
+    screen.queryByRole("dialog", { name: "Select Connection Type" }),
+  ).toBeNull();
+  expect(connectedEdit.hasAttribute("hidden")).toBe(false);
+
+  // Re-open via Cmd+K -> New Connection and advance to a new draft to verify old in-flight attempt is cancelled
+  fireEvent.keyDown(document, { key: "k", metaKey: true });
+  const paletteAgain = await screen.findByRole("dialog", { name: "Search" });
+  fireEvent.click(
+    within(paletteAgain).getByRole("option", { name: /New Connection/i }),
+  );
+  const pickerAgain = await screen.findByRole("dialog", {
+    name: "Select Connection Type",
+  });
+  fireEvent.click(within(pickerAgain).getByRole("button", { name: "Next" }));
   const switchedDraft = await screen.findByRole("dialog", {
     name: "New connection",
   });

@@ -367,20 +367,26 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
         )}
         {view === "data" && (
           <>
-            <button
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               disabled={disabled || !editable}
               onClick={() =>
                 useStagedEditsStore.getState().stageInsertRow(tab.id)
               }
             >
               + Add Row
-            </button>
-            <button
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               disabled={disabled || !tab.connectionId}
               onClick={() => setExportOpen(true)}
             >
               Export
-            </button>
+            </Button>
           </>
         )}
       </div>
