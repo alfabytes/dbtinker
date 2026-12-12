@@ -722,14 +722,11 @@ kbd {
   display: flex;
   gap: 10px;
   align-items: center;
-  padding: 9px 10px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  padding: 11px 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
-.saved-connection:hover {
-  background: var(--hover);
-  border-color: var(--border);
+.saved-connection:last-child {
+  border-bottom: 0;
 }
 .saved-connection-info {
   flex: 1;

@@ -1103,7 +1103,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           </div>
           {managerOpen && !editor && !prompt && !pickerModal && (
             <Modal title="Connections" onCancel={closeManager} flushBody>
-              <div className="saved-connections min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-3">
+              <div className="saved-connections min-h-0 flex-1 overflow-y-auto px-5 py-2">
                 {connections.profiles.map((profile) => {
                   const live = Object.values(connections.openConnections).find(
                     (entry) => entry.profileId === profile.id,
@@ -1153,7 +1153,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                           !isActive && (
                             <Button
                               size="sm"
-                              variant="secondary"
+                              variant="outline"
                               className="h-7 px-2.5 text-xs"
                               disabled={busy}
                               aria-label={`Switch to ${profile.name}`}
@@ -1171,7 +1171,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                         ) : (
                           <Button
                             size="sm"
-                            variant="secondary"
+                            variant="outline"
                             className="h-7 px-2.5 text-xs"
                             disabled={busy}
                             aria-label={`Connect ${profile.name}`}
