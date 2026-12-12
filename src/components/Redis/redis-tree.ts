@@ -91,8 +91,10 @@ interface MutableFolder {
 }
 
 function finalizeFolder(folder: MutableFolder): RedisTreeNode[] {
+  const compare = (a: string, b: string) =>
+    a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
   const folderNodes: RedisTreeFolder[] = Array.from(folder.folders.values())
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => compare(a.name, b.name))
     .map((child) => {
       const children = finalizeFolder(child);
       const keyCount = children.reduce(
@@ -108,9 +110,7 @@ function finalizeFolder(folder: MutableFolder): RedisTreeNode[] {
       };
     });
 
-  const leafNodes = [...folder.leaves].sort((a, b) =>
-    a.name.localeCompare(b.name),
-  );
+  const leafNodes = [...folder.leaves].sort((a, b) => compare(a.name, b.name));
   return [...folderNodes, ...leafNodes];
 }
 

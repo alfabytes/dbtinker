@@ -58,10 +58,11 @@ describe("RedisSidebar, RedisKeyTab, and RedisConsoleTab", () => {
   it("scans keys, toggles tree/flat view, and opens a key tab on click", async () => {
     vi.spyOn(ipc, "redisScanKeys").mockResolvedValue({
       cursor: 0,
-      totalDbSize: 2,
+      totalDbSize: 3,
       keys: [
-        { key: "user:1", keyType: "hash", ttlSeconds: -1 },
+        { key: "user:10", keyType: "hash", ttlSeconds: -1 },
         { key: "session:abc", keyType: "string", ttlSeconds: 90 },
+        { key: "user:2", keyType: "hash", ttlSeconds: -1 },
       ],
     });
     useWorkspaceStore.setState({
@@ -85,14 +86,23 @@ describe("RedisSidebar, RedisKeyTab, and RedisConsoleTab", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Switch to flat key list" }),
     );
-    expect(screen.getByText("user:1")).toBeTruthy();
+    const flatItems = screen
+      .getAllByRole("button")
+      .map((btn) => btn.textContent ?? "")
+      .filter(
+        (text) =>
+          text.includes("session:abc") ||
+          text.includes("user:2") ||
+          text.includes("user:10"),
+      );
+    expect(flatItems).toEqual(["STRsession:abc", "HASHuser:2", "HASHuser:10"]);
 
-    fireEvent.click(screen.getByText("user:1"));
+    fireEvent.click(screen.getByText("user:2"));
     const tabs = Object.values(useWorkspaceStore.getState().tabs);
     expect(tabs).toHaveLength(1);
     expect(tabs[0]).toMatchObject({
       type: "redis_key",
-      key: "user:1",
+      key: "user:2",
     });
   });
 

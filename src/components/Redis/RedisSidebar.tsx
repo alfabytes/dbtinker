@@ -157,8 +157,16 @@ export function RedisSidebar({
 
   const filteredKeys = useMemo(() => {
     const q = filterInput.trim().toLowerCase();
-    if (!q || q.includes("*") || q.includes("?")) return keys;
-    return keys.filter((entry) => entry.key.toLowerCase().includes(q));
+    const matched =
+      !q || q.includes("*") || q.includes("?")
+        ? keys
+        : keys.filter((entry) => entry.key.toLowerCase().includes(q));
+    return [...matched].sort((a, b) =>
+      a.key.localeCompare(b.key, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      }),
+    );
   }, [keys, filterInput]);
 
   const treeNodes = useMemo(
