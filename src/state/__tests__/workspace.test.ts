@@ -149,4 +149,15 @@ describe('workspace', () => {
     expect(saved).toEqual(['SELECT 1;', 'SELECT 2;']);
     save.mockRestore();
   });
+
+  it('clamps and persists sidebarWidth within bounds', () => {
+    const state = useWorkspaceStore.getState;
+    state().setSidebarWidth(100);
+    expect(state().sidebarWidth).toBe(180);
+    state().setSidebarWidth(900);
+    expect(state().sidebarWidth).toBe(600);
+    state().setSidebarWidth(360);
+    expect(state().sidebarWidth).toBe(360);
+    expect(window.localStorage.getItem('dbtinker.sidebarWidth')).toBe('360');
+  });
 });

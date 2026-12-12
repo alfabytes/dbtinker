@@ -236,7 +236,7 @@ export function RedisSidebar({
           <div key={node.id}>
             <button
               type="button"
-              className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 hover:bg-accent"
+              className="flex w-full items-center gap-1.5 rounded border-0 bg-transparent px-1.5 py-1 text-left text-xs text-foreground/90 hover:bg-accent"
               style={{ paddingLeft: `${8 + depth * 12}px` }}
               onClick={() =>
                 setCollapsed((prev) => ({
@@ -275,7 +275,7 @@ export function RedisSidebar({
           type="button"
           title={`${node.entry.key} (${node.entry.keyType} · ${formatTtl(node.entry.ttlSeconds)})`}
           className={cn(
-            "flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs transition-colors hover:bg-accent",
+            "flex w-full items-center gap-1.5 rounded border-0 bg-transparent px-1.5 py-1 text-left text-xs transition-colors hover:bg-accent",
             isSelected && "bg-primary/12 text-foreground font-medium",
           )}
           style={{ paddingLeft: `${20 + depth * 12}px` }}
@@ -501,7 +501,7 @@ export function RedisSidebar({
                   type="button"
                   title={`${entry.key} (${entry.keyType} · ${formatTtl(entry.ttlSeconds)})`}
                   className={cn(
-                    "flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs transition-colors hover:bg-accent",
+                    "flex w-full items-center gap-1.5 rounded border-0 bg-transparent px-2 py-1 text-left text-xs transition-colors hover:bg-accent",
                     isSelected && "bg-primary/12 text-foreground font-medium",
                   )}
                   onClick={() => openRedisKeyTab(connection, entry.key)}
@@ -557,7 +557,7 @@ export function RedisSidebar({
           <button
             type="button"
             role="menuitem"
-            className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-popover-foreground hover:bg-accent"
+            className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-popover-foreground hover:bg-accent"
             onClick={() => {
               void navigator.clipboard?.writeText(contextMenu.key);
               toast.success("Key name copied");
@@ -572,7 +572,7 @@ export function RedisSidebar({
               <button
                 type="button"
                 role="menuitem"
-                className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-popover-foreground hover:bg-accent"
+                className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-popover-foreground hover:bg-accent"
                 onClick={() => {
                   setRenameTarget(contextMenu.key);
                   setRenameValue(contextMenu.key);
@@ -585,7 +585,7 @@ export function RedisSidebar({
               <button
                 type="button"
                 role="menuitem"
-                className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-destructive hover:bg-destructive/10"
+                className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-destructive hover:bg-destructive/10"
                 onClick={() => void handleDeleteKey(contextMenu.key)}
               >
                 <Trash2 size={12} />

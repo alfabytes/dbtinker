@@ -13,7 +13,12 @@ import {
 } from "./lib/ipc";
 import { resolveTheme, watchTheme } from "./lib/themes";
 import { useConnectionsStore } from "./state/connections";
-import { useWorkspaceStore } from "./state/workspace";
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  useWorkspaceStore,
+} from "./state/workspace";
 import { useStagedEditsStore } from "./state/staged-edits";
 import { useQueryLogStore } from "./state/query-log";
 import { toast } from "./state/toast";
@@ -151,6 +156,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [busy, setBusy] = useState(false);
   const [switchingDatabase, setSwitchingDatabase] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [resizingSidebar, setResizingSidebar] = useState(false);
   const [showHome, setShowHome] = useState(false);
   const [modalMessage, setModalMessage] = useState("");
   const [prompt, setPrompt] = useState<Prompt>();
@@ -192,6 +198,28 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     workspace.setTheme(
       resolveTheme(workspace.theme) === "dark" ? "light" : "dark",
     );
+  function startSidebarResize(event: React.MouseEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = useWorkspaceStore.getState().sidebarWidth;
+    setResizingSidebar(true);
+    const onMove = (moveEvent: MouseEvent) => {
+      const viewportCap = Math.max(
+        MIN_SIDEBAR_WIDTH,
+        Math.floor(window.innerWidth * 0.55),
+      );
+      useWorkspaceStore
+        .getState()
+        .setSidebarWidth(startWidth + (moveEvent.clientX - startX), viewportCap);
+    };
+    const onUp = () => {
+      setResizingSidebar(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
   const toggleSidebar = () => {
     const state = useWorkspaceStore.getState();
     state.setSidebarOpen(!state.sidebarOpen);
@@ -1093,110 +1121,153 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                   </div>
                 )}
                 <div className="app-body">
-                  {workspace.sidebarOpen &&
-                    (active?.engine === "redis" ? (
-                      <RedisSidebar
-                        connection={active}
-                        databases={
-                          connections.databasesCache[active.connectionId]
-                        }
-                        switchingDatabase={switchingDatabase}
-                        onSwitchDatabase={(database) => {
-                          void switchDatabase(active.connectionId, database);
-                        }}
-                      />
-                    ) : (
-                      <SchemaSidebar
-                        connection={active}
-                        schema={
-                          active
-                            ? connections.schemaCache[active.connectionId]
-                            : undefined
-                        }
-                        databases={
-                          active
-                            ? connections.databasesCache[active.connectionId]
-                            : undefined
-                        }
-                        switchingDatabase={switchingDatabase}
-                        refreshing={refreshing}
-                        savedQueries={connections.savedQueries}
-                        onRefresh={() => void refresh()}
-                        onSwitchDatabase={(database) => {
-                          if (active)
+                  {workspace.sidebarOpen && (
+                    <div
+                      className="sidebar-resizable-wrap"
+                      style={{ width: workspace.sidebarWidth }}
+                    >
+                      {active?.engine === "redis" ? (
+                        <RedisSidebar
+                          connection={active}
+                          databases={
+                            connections.databasesCache[active.connectionId]
+                          }
+                          switchingDatabase={switchingDatabase}
+                          onSwitchDatabase={(database) => {
                             void switchDatabase(active.connectionId, database);
-                        }}
-                        onCreateDatabase={() => {
-                          if (active && !active.readOnly) {
-                            setDdlModal({ kind: "create-db" });
+                          }}
+                        />
+                      ) : (
+                        <SchemaSidebar
+                          connection={active}
+                          schema={
+                            active
+                              ? connections.schemaCache[active.connectionId]
+                              : undefined
                           }
-                        }}
-                        onCreateTable={() => {
-                          if (active && !active.readOnly) {
-                            setDdlModal({ kind: "create-table" });
+                          databases={
+                            active
+                              ? connections.databasesCache[active.connectionId]
+                              : undefined
                           }
-                        }}
-                        onTableAction={(action, schema, table) => {
-                          if (!active || active.readOnly) return;
-                          const matchingTabs = Object.values(
-                            useWorkspaceStore.getState().tabs,
-                          ).filter(
-                            (tab) =>
-                              tab.type === "table" &&
-                              tab.connectionId === active.connectionId &&
-                              tab.table === table &&
-                              (!schema || !tab.schema || tab.schema === schema),
-                          );
-                          const commits = useStagedEditsStore.getState().commits;
-                          if (matchingTabs.some((t) => commits[t.id]?.pending)) {
-                            setNotice(
-                              "A table commit is in progress. Wait for it to finish, then retry.",
+                          switchingDatabase={switchingDatabase}
+                          refreshing={refreshing}
+                          savedQueries={connections.savedQueries}
+                          onRefresh={() => void refresh()}
+                          onSwitchDatabase={(database) => {
+                            if (active)
+                              void switchDatabase(active.connectionId, database);
+                          }}
+                          onCreateDatabase={() => {
+                            if (active && !active.readOnly) {
+                              setDdlModal({ kind: "create-db" });
+                            }
+                          }}
+                          onCreateTable={() => {
+                            if (active && !active.readOnly) {
+                              setDdlModal({ kind: "create-table" });
+                            }
+                          }}
+                          onTableAction={(action, schema, table) => {
+                            if (!active || active.readOnly) return;
+                            const matchingTabs = Object.values(
+                              useWorkspaceStore.getState().tabs,
+                            ).filter(
+                              (tab) =>
+                                tab.type === "table" &&
+                                tab.connectionId === active.connectionId &&
+                                tab.table === table &&
+                                (!schema ||
+                                  !tab.schema ||
+                                  tab.schema === schema),
                             );
-                            return;
-                          }
-                          const hasDirty = matchingTabs.some(
-                            (t) =>
-                              useStagedEditsStore.getState().pendingCount(t.id) >
-                              0,
-                          );
-                          if (
-                            hasDirty &&
-                            !window.confirm(
-                              `Continue? Staged row edits on “${table}” will be discarded.`,
-                            )
-                          ) {
-                            return;
-                          }
-                          setDdlModal({
-                            kind: "table-action",
-                            action,
-                            schema,
-                            table,
-                          });
-                        }}
-                        onShowCreateStatement={(objectKind, schema, name) => {
-                          if (active) {
+                            const commits =
+                              useStagedEditsStore.getState().commits;
+                            if (
+                              matchingTabs.some((t) => commits[t.id]?.pending)
+                            ) {
+                              setNotice(
+                                "A table commit is in progress. Wait for it to finish, then retry.",
+                              );
+                              return;
+                            }
+                            const hasDirty = matchingTabs.some(
+                              (t) =>
+                                useStagedEditsStore
+                                  .getState()
+                                  .pendingCount(t.id) > 0,
+                            );
+                            if (
+                              hasDirty &&
+                              !window.confirm(
+                                `Continue? Staged row edits on “${table}” will be discarded.`,
+                              )
+                            ) {
+                              return;
+                            }
                             setDdlModal({
-                              kind: "create-sql",
-                              objectKind,
-                              schema,
-                              name,
-                            });
-                          }
-                        }}
-                        onExportTable={(schema, table, format) => {
-                          if (active) {
-                            setDdlModal({
-                              kind: "export-table",
+                              kind: "table-action",
+                              action,
                               schema,
                               table,
-                              format,
                             });
+                          }}
+                          onShowCreateStatement={(objectKind, schema, name) => {
+                            if (active) {
+                              setDdlModal({
+                                kind: "create-sql",
+                                objectKind,
+                                schema,
+                                name,
+                              });
+                            }
+                          }}
+                          onExportTable={(schema, table, format) => {
+                            if (active) {
+                              setDdlModal({
+                                kind: "export-table",
+                                schema,
+                                table,
+                                format,
+                              });
+                            }
+                          }}
+                          onNewConnection={() => setManagerOpen(true)}
+                        />
+                      )}
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Resize sidebar"
+                        aria-valuemin={MIN_SIDEBAR_WIDTH}
+                        aria-valuemax={MAX_SIDEBAR_WIDTH}
+                        aria-valuenow={workspace.sidebarWidth}
+                        tabIndex={0}
+                        title="Drag to resize sidebar (double-click to reset)"
+                        className={`sidebar-resizer${resizingSidebar ? " active" : ""}`}
+                        onMouseDown={startSidebarResize}
+                        onDoubleClick={() =>
+                          workspace.setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)
+                        }
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowLeft") {
+                            event.preventDefault();
+                            workspace.setSidebarWidth(
+                              workspace.sidebarWidth - 16,
+                            );
+                          } else if (event.key === "ArrowRight") {
+                            event.preventDefault();
+                            workspace.setSidebarWidth(
+                              workspace.sidebarWidth + 16,
+                            );
+                          } else if (event.key === "Home") {
+                            event.preventDefault();
+                            workspace.setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
                           }
                         }}
-                        onNewConnection={() => setManagerOpen(true)}
                       />
-                    ))}
+                    </div>
+                  )}
                   <SplitWorkspace
                     slots={slots}
                     activeProfileId={active?.profileId}

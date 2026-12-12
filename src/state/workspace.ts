@@ -22,6 +22,27 @@ export interface UnsavedWork {
   openTxTabs: string[];
 }
 
+export const DEFAULT_SIDEBAR_WIDTH = 240;
+export const MIN_SIDEBAR_WIDTH = 180;
+export const MAX_SIDEBAR_WIDTH = 600;
+const SIDEBAR_WIDTH_STORAGE_KEY = 'dbtinker.sidebarWidth';
+
+export function clampSidebarWidth(width: number, maxWidth = MAX_SIDEBAR_WIDTH): number {
+  if (!Number.isFinite(width)) return DEFAULT_SIDEBAR_WIDTH;
+  const upper = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.floor(maxWidth)));
+  return Math.round(Math.min(upper, Math.max(MIN_SIDEBAR_WIDTH, width)));
+}
+
+function readStoredSidebarWidth(): number {
+  try {
+    const raw = typeof window !== 'undefined' ? window.localStorage?.getItem(SIDEBAR_WIDTH_STORAGE_KEY) : null;
+    if (!raw) return DEFAULT_SIDEBAR_WIDTH;
+    return clampSidebarWidth(Number(raw));
+  } catch {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+}
+
 interface WorkspaceState {
   layout: SplitNode;
   tabs: Record<string, WorkspaceTab>;
@@ -29,6 +50,7 @@ interface WorkspaceState {
   activeTabId: string | null;
   activeTabByProfile: Record<string, string>;
   sidebarOpen: boolean;
+  sidebarWidth: number;
   theme: ThemePreference;
   splitPane: (paneId: string, direction: SplitDirection) => string | undefined;
   resizeSplit: (branchId: string, ratio: number) => void;
@@ -42,6 +64,7 @@ interface WorkspaceState {
   setActiveTab: (paneId: string, tabId: string) => void;
   activateProfile: (profileId: string) => void;
   setSidebarOpen: (open: boolean) => void;
+  setSidebarWidth: (width: number, maxWidth?: number) => void;
   setTheme: (theme: ThemePreference) => void;
   restoreWorkspace: (snapshot: WorkspaceSnapshot) => void;
   snapshotWorkspace: () => WorkspaceSnapshot;
@@ -210,6 +233,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     activeTabId: null,
     activeTabByProfile: {},
     sidebarOpen: true,
+    sidebarWidth: readStoredSidebarWidth(),
     theme: 'system',
     snapshotWorkspace,
     flushWorkspace,
@@ -413,6 +437,15 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       );
     },
     setSidebarOpen: (sidebarOpen) => persist({ sidebarOpen }),
+    setSidebarWidth: (width, maxWidth) => {
+      const next = clampSidebarWidth(width, maxWidth);
+      set({ sidebarWidth: next });
+      try {
+        window.localStorage?.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(next));
+      } catch {
+        /* Ignore storage restrictions. */
+      }
+    },
     setTheme: (theme) => persist({ theme }),
     restoreWorkspace: (snapshot) => {
       cancelDebounce();
