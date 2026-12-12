@@ -8,47 +8,23 @@ import {
   Sun,
   Trash2,
 } from "lucide-react";
-import type {
-  ConnectionProfile,
-  Engine,
-  ResolvedSecrets,
-} from "../../lib/ipc";
+import type { ConnectionProfile, Engine } from "../../lib/ipc";
 import { resolveTheme, type ThemePreference } from "../../lib/themes";
-import {
-  ConnectionForm,
-  type ConnectionFormMode,
-  type ConnectionIntent,
-} from "../ConnectionModal/ConnectionForm";
 import { formatRelativeTime } from "./relative-time";
 import "./start-screen.css";
 
-export interface StartScreenEditing {
-  profile?: ConnectionProfile;
-  initialSecrets?: ResolvedSecrets;
-  initialMode?: ConnectionFormMode;
-  isNew?: boolean;
-}
-
 export interface StartScreenProps {
   profiles: ConnectionProfile[];
-  keychainAvailable: boolean | null;
   busy: boolean;
   theme: ThemePreference;
   notice: string;
-  modalMessage: string;
-  editing?: StartScreenEditing;
+  editingProfileId?: string;
   nowMs?: number;
   onStartNew: () => void;
   onStartImportUrl: () => void;
   onEditProfile: (profile: ConnectionProfile) => void;
-  onCancelEdit: () => void;
   onConnectProfile: (profileId: string) => void;
   onDeleteProfile: (profileId: string) => void;
-  onSubmitForm: (
-    profile: ConnectionProfile,
-    secrets: ResolvedSecrets,
-    intent: ConnectionIntent,
-  ) => void;
   onToggleTheme: () => void;
   onDismissNotice: () => void;
 }
@@ -94,20 +70,16 @@ function matchesFilter(profile: ConnectionProfile, query: string): boolean {
 
 export function StartScreen({
   profiles,
-  keychainAvailable,
   busy,
   theme,
   notice,
-  modalMessage,
-  editing,
+  editingProfileId,
   nowMs,
   onStartNew,
   onStartImportUrl,
   onEditProfile,
-  onCancelEdit,
   onConnectProfile,
   onDeleteProfile,
-  onSubmitForm,
   onToggleTheme,
   onDismissNotice,
 }: StartScreenProps) {
@@ -133,9 +105,6 @@ export function StartScreen({
   );
 
   const resolvedTheme = resolveTheme(theme);
-  const formKey = editing
-    ? `${editing.profile?.id ?? "new"}:${editing.initialMode ?? "form"}`
-    : "welcome";
 
   return (
     <div className="start-screen" aria-busy={busy}>
@@ -181,7 +150,7 @@ export function StartScreen({
             ) : (
               <ul className="start-list">
                 {savedProfiles.map((profile) => {
-                  const selected = editing?.profile?.id === profile.id;
+                  const selected = editingProfileId === profile.id;
                   return (
                     <li
                       key={profile.id}
@@ -302,7 +271,7 @@ export function StartScreen({
       </aside>
 
       <main className="start-main" aria-label="Start screen">
-        {notice && !(editing && notice === modalMessage) && (
+        {notice && (
           <div role="status" className="app-notice start-notice">
             <span>{notice}</span>
             <button onClick={onDismissNotice} aria-label="Dismiss message">
@@ -311,51 +280,30 @@ export function StartScreen({
           </div>
         )}
 
-        {editing ? (
-          <div className="start-editor-scroll">
-            <div className="start-editor-card">
-              <ConnectionForm
-                key={formKey}
-                profile={editing.profile}
-                initialSecrets={editing.initialSecrets}
-                isNew={editing.isNew}
-                keychainAvailable={keychainAvailable}
-                busy={busy}
-                message={modalMessage}
-                initialMode={editing.initialMode}
-                variant="inline"
-                onSubmit={onSubmitForm}
-                onCancel={onCancelEdit}
-                onDelete={onDeleteProfile}
-              />
-            </div>
+        <div className="start-welcome">
+          <h1>Welcome to dbtinker</h1>
+          <p>Start by adding a new connection.</p>
+          <p>Or connect from a URL.</p>
+          <div className="start-welcome-actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={onStartNew}
+            >
+              <Plus size={14} />
+              New Connection
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onStartImportUrl}
+            >
+              <Link2 size={14} />
+              Import from URL
+            </button>
           </div>
-        ) : (
-          <div className="start-welcome">
-            <h1>Welcome to dbtinker</h1>
-            <p>Start by adding a new connection.</p>
-            <p>Or connect from a URL.</p>
-            <div className="start-welcome-actions">
-              <button
-                type="button"
-                className="primary"
-                disabled={busy}
-                onClick={onStartNew}
-              >
-                <Plus size={14} />
-                New Connection
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={onStartImportUrl}
-              >
-                <Link2 size={14} />
-                Import from URL
-              </button>
-            </div>
-          </div>
-        )}
+        </div>
 
         <footer className="start-main-footer">dbtinker 0.1.0</footer>
       </main>

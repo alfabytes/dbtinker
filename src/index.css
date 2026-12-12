@@ -532,6 +532,9 @@ kbd {
   margin-top: 16px;
   border-top: 1px solid var(--border);
 }
+.modal-action-back {
+  margin-right: auto;
+}
 .form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

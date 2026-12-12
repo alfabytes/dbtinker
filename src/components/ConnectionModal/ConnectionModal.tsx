@@ -7,10 +7,7 @@ import {
 } from "./ConnectionForm";
 
 export type { ConnectionFormMode, ConnectionIntent };
-export type ConnectionModalProps = Omit<
-  ConnectionFormProps,
-  "variant" | "onDelete"
->;
+export type ConnectionModalProps = ConnectionFormProps;
 
 export function ConnectionModal(props: ConnectionModalProps) {
   const creating = props.isNew ?? !props.profile;
@@ -20,7 +17,7 @@ export function ConnectionModal(props: ConnectionModalProps) {
       onCancel={props.onCancel}
       className="connection-modal"
     >
-      <ConnectionForm {...props} variant="modal" />
+      <ConnectionForm {...props} />
     </Modal>
   );
 }

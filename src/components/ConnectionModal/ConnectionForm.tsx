@@ -20,14 +20,13 @@ export interface ConnectionFormProps {
   busy?: boolean;
   message?: string;
   initialMode?: ConnectionFormMode;
-  variant?: "modal" | "inline";
   onSubmit: (
     profile: ConnectionProfile,
     secrets: ResolvedSecrets,
     intent: ConnectionIntent,
   ) => void;
   onCancel: () => void;
-  onDelete?: (profileId: string) => void;
+  onBack?: () => void;
 }
 
 function normalizeOptional(value?: string | null): string | undefined {
@@ -55,17 +54,14 @@ function buildInitialProfile(initial?: ConnectionProfile): ConnectionProfile {
 export function ConnectionForm({
   profile: initial,
   initialSecrets,
-  isNew,
   keychainAvailable,
   busy = false,
   message,
   initialMode = "form",
-  variant = "modal",
   onSubmit,
   onCancel,
-  onDelete,
+  onBack,
 }: ConnectionFormProps) {
-  const creating = isNew ?? !initial;
   const [profile, setProfile] = useState<ConnectionProfile>(() =>
     buildInitialProfile(initial),
   );
@@ -162,47 +158,15 @@ export function ConnectionForm({
 
   return (
     <form
-      className={
-        variant === "inline" ? "connection-form inline" : "connection-form"
-      }
+      className="connection-form"
       onSubmit={(event) => {
         event.preventDefault();
         submit("connect");
       }}
     >
-      {variant === "inline" && (
-        <header className="inline-form-header">
-          <div>
-            <h2>
-              {!creating
-                ? "Edit connection"
-                : initialMode === "uri"
-                  ? "Import from URL"
-                  : "New connection"}
-            </h2>
-            <p className="muted">
-              {initialMode === "uri"
-                ? "Paste a PostgreSQL or MySQL connection URL to prefill fields."
-                : "Configure connection details, SSL, and optional SSH tunnel."}
-            </p>
-          </div>
-          {!creating && initial && onDelete && (
-            <button
-              type="button"
-              disabled={busy}
-              aria-label={`Delete ${initial.name}`}
-              onClick={() => onDelete(initial.id)}
-            >
-              Delete
-            </button>
-          )}
-        </header>
-      )}
       <fieldset disabled={busy}>
         <div className="form-grid">
-          <label
-            className={`wide ${initialMode === "uri" ? "uri-highlight" : ""}`}
-          >
+          <label className="wide">
             Connection URI
             <input
               ref={uriInputRef}
@@ -555,6 +519,16 @@ export function ConnectionForm({
         <p role="status">{message || pickerError}</p>
       )}
       <div className="modal-actions">
+        {onBack && (
+          <button
+            type="button"
+            className="modal-action-back"
+            disabled={busy}
+            onClick={onBack}
+          >
+            Back
+          </button>
+        )}
         <button type="button" disabled={busy} onClick={onCancel}>
           Cancel
         </button>

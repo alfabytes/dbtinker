@@ -79,20 +79,15 @@ it("renders Beekeeper-style StartScreen with Saved, Recent (sorted by lastConnec
   render(
     <StartScreen
       profiles={sampleProfiles}
-      keychainAvailable={true}
       busy={false}
       theme="dark"
       notice=""
-      modalMessage=""
-      editing={undefined}
       nowMs={nowSec * 1000}
       onStartNew={onStartNew}
       onStartImportUrl={onStartImportUrl}
       onEditProfile={vi.fn()}
-      onCancelEdit={vi.fn()}
       onConnectProfile={onConnectProfile}
       onDeleteProfile={vi.fn()}
-      onSubmitForm={vi.fn()}
       onToggleTheme={onToggleTheme}
       onDismissNotice={vi.fn()}
     />,
@@ -142,118 +137,46 @@ it("renders Beekeeper-style StartScreen with Saved, Recent (sorted by lastConnec
   expect(onToggleTheme).toHaveBeenCalledOnce();
 });
 
-it("swaps right panel to inline ConnectionForm for + New Connection, Import from URL (focusing URI input), and Edit", () => {
-  const onSubmitForm = vi.fn();
-  const onCancelEdit = vi.fn();
+it("always renders the Welcome view while highlighting editingProfileId and wiring Edit/Delete sidebar actions", () => {
+  const onEditProfile = vi.fn();
   const onDeleteProfile = vi.fn();
 
-  const { rerender } = render(
-    <StartScreen
-      profiles={sampleProfiles}
-      keychainAvailable={true}
-      busy={false}
-      theme="light"
-      notice=""
-      modalMessage=""
-      editing={{ initialMode: "uri" }}
-      onStartNew={vi.fn()}
-      onStartImportUrl={vi.fn()}
-      onEditProfile={vi.fn()}
-      onCancelEdit={onCancelEdit}
-      onConnectProfile={vi.fn()}
-      onDeleteProfile={onDeleteProfile}
-      onSubmitForm={onSubmitForm}
-      onToggleTheme={vi.fn()}
-      onDismissNotice={vi.fn()}
-    />,
-  );
-
-  // Right panel renders inline (not inside a modal dialog) and focuses Connection URI
-  expect(screen.queryByRole("dialog")).toBeNull();
-  const uriInput = screen.getByLabelText("Connection URI");
-  expect(document.activeElement).toBe(uriInput);
-
-  // Paste URI and submit Connect
-  fireEvent.change(uriInput, {
-    target: { value: "postgres://alice:pw@db.example.com:5432/analytics" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-  expect(onSubmitForm).toHaveBeenCalledWith(
-    expect.objectContaining({
-      engine: "postgres",
-      host: "db.example.com",
-      database: "analytics",
-      username: "alice",
-    }),
-    { dbPassword: "pw" },
-    "connect",
-  );
-
-  // Cancel returns to Welcome
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(onCancelEdit).toHaveBeenCalledOnce();
-
-  // Edit mode preserves lastConnectedAt and exposes Delete
-  rerender(
-    <StartScreen
-      profiles={sampleProfiles}
-      keychainAvailable={true}
-      busy={false}
-      theme="light"
-      notice=""
-      modalMessage=""
-      editing={{ profile: sampleProfiles[1], initialMode: "form" }}
-      onStartNew={vi.fn()}
-      onStartImportUrl={vi.fn()}
-      onEditProfile={vi.fn()}
-      onCancelEdit={onCancelEdit}
-      onConnectProfile={vi.fn()}
-      onDeleteProfile={onDeleteProfile}
-      onSubmitForm={onSubmitForm}
-      onToggleTheme={vi.fn()}
-      onDismissNotice={vi.fn()}
-    />,
-  );
-  expect(screen.getByText("Edit connection")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect(onSubmitForm).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      id: "pg-local",
-      lastConnectedAt: sampleProfiles[1]!.lastConnectedAt,
-    }),
-    {},
-    "save",
-  );
-  fireEvent.click(
-    within(screen.getByRole("main", { name: "Start screen" })).getByRole(
-      "button",
-      { name: "Delete pg local" },
-    ),
-  );
-  expect(onDeleteProfile).toHaveBeenCalledWith("pg-local");
-});
-
-it("suppresses duplicate top notice when inline ConnectionForm shows the same error message", () => {
   render(
     <StartScreen
       profiles={sampleProfiles}
-      keychainAvailable={true}
       busy={false}
-      theme="dark"
-      notice="Connection refused"
-      modalMessage="Connection refused"
-      editing={{ profile: sampleProfiles[1], initialMode: "form" }}
+      theme="light"
+      notice=""
+      editingProfileId="pg-local"
       onStartNew={vi.fn()}
       onStartImportUrl={vi.fn()}
-      onEditProfile={vi.fn()}
-      onCancelEdit={vi.fn()}
+      onEditProfile={onEditProfile}
       onConnectProfile={vi.fn()}
-      onDeleteProfile={vi.fn()}
-      onSubmitForm={vi.fn()}
+      onDeleteProfile={onDeleteProfile}
       onToggleTheme={vi.fn()}
       onDismissNotice={vi.fn()}
     />,
   );
-  expect(screen.getAllByRole("status")).toHaveLength(1);
-  expect(screen.getByRole("status").textContent).toBe("Connection refused");
+
+  // Welcome view stays visible on the right; no inline ConnectionForm is mounted
+  expect(screen.getByText("Welcome to dbtinker")).toBeTruthy();
+  expect(screen.queryByLabelText("Host")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // Sidebar highlights the profile currently being edited in the modal and wires Edit/Delete
+  const savedSection = screen.getByRole("region", { name: "Saved connections" });
+  const pgItem = within(savedSection)
+    .getByRole("button", { name: "Connect pg local" })
+    .closest("li");
+  expect(pgItem?.classList.contains("selected")).toBe(true);
+
+  fireEvent.click(
+    within(savedSection).getByRole("button", { name: "Edit pg local" }),
+  );
+  expect(onEditProfile).toHaveBeenCalledWith(sampleProfiles[1]);
+
+  fireEvent.click(
+    within(savedSection).getByRole("button", { name: "Delete pg local" }),
+  );
+  expect(onDeleteProfile).toHaveBeenCalledWith("pg-local");
 });

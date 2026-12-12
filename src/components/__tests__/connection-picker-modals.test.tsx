@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionTypeModal } from "../ConnectionModal/ConnectionTypeModal";
 import { ImportUrlModal } from "../ConnectionModal/ImportUrlModal";
-import { ConnectionForm } from "../ConnectionModal/ConnectionForm";
+import { ConnectionModal } from "../ConnectionModal/ConnectionModal";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn().mockResolvedValue("/tmp/demo.sqlite"),
@@ -86,11 +86,10 @@ it("validates URLs in ImportUrlModal and hands parsed fields plus password to on
   });
 });
 
-it("renders an unsaved draft with New connection heading, no Delete button, and initialSecrets preserved on submit", () => {
+it("renders an unsaved draft inside ConnectionModal with New connection heading, no Delete button, and initialSecrets preserved on submit", () => {
   const onSubmit = vi.fn();
-  const onDelete = vi.fn();
   render(
-    <ConnectionForm
+    <ConnectionModal
       profile={{
         id: "draft-1",
         name: "analytics",
@@ -105,15 +104,15 @@ it("renders an unsaved draft with New connection heading, no Delete button, and 
       }}
       initialSecrets={{ dbPassword: "s3cr3t" }}
       isNew={true}
-      variant="inline"
       keychainAvailable={false}
       onSubmit={onSubmit}
       onCancel={vi.fn()}
-      onDelete={onDelete}
     />,
   );
 
-  expect(screen.getByText("New connection")).toBeTruthy();
+  expect(
+    screen.getByRole("dialog", { name: "New connection" }),
+  ).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Delete/i })).toBeNull();
   expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe(
     "s3cr3t",
@@ -130,6 +129,50 @@ it("renders an unsaved draft with New connection heading, no Delete button, and 
     { dbPassword: "s3cr3t" },
     "connect",
   );
+});
+
+it("renders a Back button in ConnectionModal only when onBack is provided and disables it while busy", () => {
+  const onBack = vi.fn();
+  const { rerender } = render(
+    <ConnectionModal
+      isNew={true}
+      keychainAvailable={true}
+      onSubmit={vi.fn()}
+      onCancel={vi.fn()}
+      onBack={onBack}
+    />,
+  );
+
+  const backButton = screen.getByRole("button", {
+    name: "Back",
+  }) as HTMLButtonElement;
+  expect(backButton.disabled).toBe(false);
+  fireEvent.click(backButton);
+  expect(onBack).toHaveBeenCalledOnce();
+
+  rerender(
+    <ConnectionModal
+      isNew={true}
+      busy={true}
+      keychainAvailable={true}
+      onSubmit={vi.fn()}
+      onCancel={vi.fn()}
+      onBack={onBack}
+    />,
+  );
+  expect(
+    (screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+
+  rerender(
+    <ConnectionModal
+      isNew={false}
+      keychainAvailable={true}
+      onSubmit={vi.fn()}
+      onCancel={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 });
 
 it("supports ArrowUp/ArrowDown and Enter after clicking an option button in ConnectionTypeModal", () => {
@@ -151,7 +194,7 @@ it("supports ArrowUp/ArrowDown and Enter after clicking an option button in Conn
 it("restores default host and sslMode prefer when switching Engine away from a SQLite draft", () => {
   const onSubmit = vi.fn();
   render(
-    <ConnectionForm
+    <ConnectionModal
       profile={{
         id: "sqlite-draft",
         name: "",
@@ -163,7 +206,6 @@ it("restores default host and sslMode prefer when switching Engine away from a S
         saveSecret: true,
       }}
       isNew={true}
-      variant="inline"
       keychainAvailable={true}
       onSubmit={onSubmit}
       onCancel={vi.fn()}

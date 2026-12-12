@@ -260,50 +260,6 @@
   border-radius: 6px;
 }
 
-.start-editor-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  justify-content: center;
-  padding: 28px 24px 20px;
-}
-
-.start-editor-card {
-  width: min(560px, 100%);
-  align-self: flex-start;
-  padding: 20px 22px;
-  border-radius: 8px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-}
-
-.inline-form-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
-}
-
-.inline-form-header h2 {
-  margin: 0 0 3px;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.inline-form-header p {
-  margin: 0;
-  font-size: 11.5px;
-}
-
-.uri-highlight input {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
-}
-
 .start-main-footer {
   padding: 10px 16px;
   text-align: center;
