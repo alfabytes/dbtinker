@@ -42,6 +42,7 @@ import { useConnectionsStore } from "../../state/connections";
 import { stagedRowId, useStagedEditsStore } from "../../state/staged-edits";
 import { toast } from "../../state/toast";
 import { useWorkspaceStore } from "../../state/workspace";
+import { useMinSpin } from "../../lib/useMinSpin";
 import { Modal } from "../ConnectionModal/Modal";
 import { CellRenderer } from "./CellRenderer";
 import {
@@ -146,6 +147,9 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   });
   const [page, setPage] = useState<TablePage>();
   const [loading, setLoading] = useState(true);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const { spinning: minSpinning, trigger: triggerRefreshSpin } =
+    useMinSpin(false);
   const [localError, setError] = useState("");
   const [previewBusy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -234,7 +238,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       loadVersion.current++;
       editRequest.current++;
     };
-  }, [tab.connectionId, request, revision]);
+  }, [tab.connectionId, request, revision, refreshTick]);
   const columns = page?.columns ?? [];
   const totalRowCount = (page?.rows.length ?? 0) + (edits?.inserts.length ?? 0);
   const rowVirtualizer = useVirtualizer({
@@ -392,6 +396,14 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       return;
     }
     action();
+  }
+  function refreshTable() {
+    cancelEdit();
+    guard(() => {
+      cancelEdit();
+      triggerRefreshSpin();
+      setRefreshTick((tick) => tick + 1);
+    });
   }
   function changeRequest(next: TablePageRequest) {
     cancelEdit();
@@ -562,6 +574,8 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             primaryKey={page?.primaryKey}
             filters={request.filters ?? []}
             disabled={disabled}
+            onRefresh={refreshTable}
+            refreshing={loading || minSpinning}
             onApply={(filters) =>
               changeRequest({ ...request, filters, rawWhere: null, page: 1 })
             }

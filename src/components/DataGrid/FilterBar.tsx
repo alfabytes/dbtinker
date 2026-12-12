@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Plus, Search, X } from "lucide-react";
+import { Plus, RefreshCw, Search, X } from "lucide-react";
+import { REFRESH_SPIN_CLASS } from "../../lib/useMinSpin";
 import type {
   ColumnInfo,
   FilterCondition,
@@ -53,6 +54,8 @@ export function FilterBar({
   primaryKey,
   filters,
   onApply,
+  onRefresh,
+  refreshing,
   disabled,
   actions,
 }: {
@@ -60,6 +63,8 @@ export function FilterBar({
   primaryKey?: string[];
   filters: FilterCondition[];
   onApply: (filters: FilterCondition[]) => void;
+  onRefresh?: () => void;
+  refreshing?: boolean;
   disabled?: boolean;
   actions?: ReactNode;
 }) {
@@ -131,6 +136,23 @@ export function FilterBar({
         <div className="grid-action-bar">
           <div className="flex items-center gap-1.5">{actions}</div>
           <div className="flex items-center gap-1.5">
+            {onRefresh && (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                disabled={disabled}
+                aria-label="Refresh table"
+                title="Refresh table"
+                onClick={onRefresh}
+              >
+                <RefreshCw
+                  size={13}
+                  aria-hidden="true"
+                  className={refreshing ? REFRESH_SPIN_CLASS : undefined}
+                />
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"

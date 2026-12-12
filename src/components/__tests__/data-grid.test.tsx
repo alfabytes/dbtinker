@@ -1517,3 +1517,27 @@ it("defaults inline filter to primary key, hides Export button, and renders Data
   expect(screen.getByRole("tab", { name: "Structure" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "First page" })).toBeNull();
 });
+
+it("refreshes the active table page with spin animation and guards pending edits", async () => {
+  render(<DataGridTab tab={tab} />);
+  await screen.findByRole("gridcell", { name: "name: Alice" });
+  const callsBefore = vi.mocked(ipc.fetchTablePage).mock.calls.length;
+
+  const refreshBtn = screen.getByRole("button", { name: "Refresh table" });
+  fireEvent.click(refreshBtn);
+  expect(
+    refreshBtn.querySelector("svg")?.getAttribute("class") ?? "",
+  ).toContain("animate-refresh-spin");
+  await waitFor(() =>
+    expect(vi.mocked(ipc.fetchTablePage).mock.calls.length).toBe(
+      callsBefore + 1,
+    ),
+  );
+
+  // Guard pending edits when refreshing
+  await editName();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh table" }));
+  const dialog = screen.getByRole("dialog", { name: "Pending changes" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(vi.mocked(ipc.fetchTablePage).mock.calls.length).toBe(callsBefore + 1);
+});
