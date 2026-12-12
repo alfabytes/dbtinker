@@ -1206,10 +1206,16 @@ it("edits short varchar and numeric cells flush inline with blur-save, validatio
   page.columns[1].dataType = "varchar(64)";
   render(<DataGridTab tab={tab} />);
 
-  // 1. Short varchar edits inline (no Save/Cancel bar, no modal)
-  fireEvent.doubleClick(
-    await screen.findByRole("gridcell", { name: "name: Alice" }),
-  );
+  // 1. Single-click selects the cell with outline border without entering edit mode
+  const nameCell = await screen.findByRole("gridcell", { name: "name: Alice" });
+  expect(nameCell.className).not.toContain("selected");
+  fireEvent.click(nameCell);
+  expect(nameCell.className).toContain("selected");
+  expect(nameCell.getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByLabelText("Edit name")).toBeNull();
+
+  // Double-click enters flush inline edit mode (no Save/Cancel bar, no modal)
+  fireEvent.doubleClick(nameCell);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 

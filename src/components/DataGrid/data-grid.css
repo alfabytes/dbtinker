@@ -83,9 +83,6 @@
 .grid-row {
   border-bottom: 1px solid var(--border);
 }
-.grid-row:hover {
-  background: var(--surface);
-}
 .grid-cell {
   display: flex;
   align-items: center;
@@ -97,9 +94,19 @@
     Consolas,
     monospace;
   white-space: nowrap;
+  outline: none;
+  cursor: default;
 }
-.grid-cell:focus-visible {
-  outline-offset: -2px;
+.grid-cell:not(.row-actions):hover {
+  background: color-mix(in srgb, var(--hover) 65%, transparent);
+}
+.grid-cell.selected {
+  z-index: 2;
+  background: color-mix(in srgb, #14b8a6 10%, transparent);
+  box-shadow: inset 0 0 0 1.5px #14b8a6;
+}
+.grid-cell.selected:hover {
+  background: color-mix(in srgb, #14b8a6 14%, transparent);
 }
 .cell-value {
   display: flex;

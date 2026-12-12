@@ -85,6 +85,10 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   const [previewBusy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [editing, setEditing] = useState<Editing>();
+  const [selectedCell, setSelectedCell] = useState<{
+    row: number;
+    column: number;
+  } | null>(null);
   const [inspector, setInspector] =
     useState<Omit<CellInspectorPopoverProps, "onClose">>();
   const [peek, setPeek] = useState<Peek>();
@@ -128,6 +132,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     setLoading(true);
     setError("");
     cancelEdit();
+    setSelectedCell(null);
     if (!tab.connectionId) {
       setLoading(false);
       return;
@@ -331,6 +336,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   function focusCell(row: number, col: number) {
     if (row < 0 || row >= totalRowCount || col < 0 || col >= columns.length)
       return;
+    setSelectedCell({ row, column: col });
     rowVirtualizer.scrollToIndex(row);
     columnVirtualizer.scrollToIndex(col + 1);
     requestAnimationFrame(() =>
@@ -595,6 +601,9 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                           editing?.mode === "inline" &&
                           editing.row === rowIndex &&
                           editing.column === colIndex;
+                        const selected =
+                          selectedCell?.row === rowIndex &&
+                          selectedCell?.column === colIndex;
                         const fks = inserted
                           ? []
                           : page!.foreignKeys.filter(
@@ -626,23 +635,31 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                             data-column={colIndex}
                             aria-colindex={virtualColumn.index + 1}
                             aria-label={`${column.name}: ${cellText(value)}`}
+                            aria-selected={selected || undefined}
                             aria-readonly={
                               !editable ||
                               (!inserted && !pk.length) ||
                               !!column.isGenerated ||
                               value.kind === "binary"
                             }
-                            className={`grid-cell ${changed ? "modified" : ""} ${active ? "editing" : ""}`}
+                            className={`grid-cell ${changed ? "modified" : ""} ${selected ? "selected" : ""} ${active ? "editing" : ""}`}
                             style={style}
-                            onDoubleClick={() =>
+                            onClick={() =>
+                              setSelectedCell({ row: rowIndex, column: colIndex })
+                            }
+                            onFocus={() =>
+                              setSelectedCell({ row: rowIndex, column: colIndex })
+                            }
+                            onDoubleClick={() => {
+                              setSelectedCell({ row: rowIndex, column: colIndex });
                               void startEdit(
                                 rowIndex,
                                 colIndex,
                                 value,
                                 pk,
                                 inserted?.id,
-                              )
-                            }
+                              );
+                            }}
                             onKeyDown={(event) => {
                               if (event.key === "Escape") {
                                 cancelEdit();
