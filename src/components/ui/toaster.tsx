@@ -57,7 +57,7 @@ function ToastCard({
         item.kind === "info" && "border-primary/40",
       )}
     >
-      <span className="mt-0.5 shrink-0" aria-hidden="true">
+      <span className="flex h-5 shrink-0 items-center" aria-hidden="true">
         {isError ? (
           <AlertCircle size={15} className="text-destructive" />
         ) : isSuccess ? (
@@ -66,19 +66,21 @@ function ToastCard({
           <Info size={15} className="text-primary" />
         )}
       </span>
-      <div className="min-w-0 flex-1 space-y-0.5">
+      <div className="min-w-0 flex-1">
         {item.title && (
-          <div className="font-medium text-foreground">{item.title}</div>
+          <div className="mb-0.5 font-medium leading-5 text-foreground">
+            {item.title}
+          </div>
         )}
-        <p className="m-0 break-words leading-relaxed text-foreground/90">
+        <p className="m-0 break-words leading-5 text-foreground/90">
           {item.message}
         </p>
       </div>
-      <div className="flex shrink-0 items-center gap-0.5">
+      <div className="flex h-5 shrink-0 items-center gap-0.5">
         {isError && (
           <button
             type="button"
-            className="inline-flex size-6 min-h-6 items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="inline-flex size-5 min-h-5 items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
             aria-label="Copy error message"
             title={copied ? "Copied" : "Copy error"}
             onClick={() => void copyMessage()}
@@ -92,7 +94,7 @@ function ToastCard({
         )}
         <button
           type="button"
-          className="inline-flex size-6 min-h-6 items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="inline-flex size-5 min-h-5 items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
           aria-label="Dismiss notification"
           title="Dismiss"
           onClick={() => onDismiss(item.id)}
