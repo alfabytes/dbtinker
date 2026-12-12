@@ -1485,16 +1485,21 @@ it("opens multiple databases in one window, syncs sidebar on tab focus, and disc
     within(rail).getByRole("button", { name: "Open another connection" }),
   );
   const modal = await screen.findByRole("dialog", { name: "Connections" });
-  expect(within(modal).getByText("Connected")).toBeTruthy();
+  expect(within(modal).getByText("Active")).toBeTruthy();
   expect(
-    (within(modal).getByRole("button", { name: "Active" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
+    within(modal).getByRole("button", { name: "Disconnect Local" }),
+  ).toBeTruthy();
+  expect(within(modal).getByRole("button", { name: "Edit Local" })).toBeTruthy();
+  expect(
+    within(modal).getByRole("button", { name: "Delete Local" }),
+  ).toBeTruthy();
 
   // Connect second database alongside the first
-  fireEvent.click(
-    within(modal).getByRole("button", { name: "Connect Local MySQL" }),
-  );
+  const connectMysqlBtn = within(modal).getByRole("button", {
+    name: "Connect Local MySQL",
+  });
+  expect(connectMysqlBtn.textContent).toBe("Connect");
+  fireEvent.click(connectMysqlBtn);
   await waitFor(() =>
     expect(useConnectionsStore.getState().activeConnectionId).toBe(
       "mysql-live",

@@ -720,27 +720,35 @@ kbd {
 }
 .saved-connection {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
-.saved-connection > div {
+.saved-connection:hover {
+  background: var(--hover);
+  border-color: var(--border);
+}
+.saved-connection-info {
   flex: 1;
   min-width: 0;
 }
-.saved-connection strong {
-  display: block;
-  font-weight: 500;
+.saved-connection-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 .saved-connection small {
   display: block;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 .palette-input {
   display: flex;
