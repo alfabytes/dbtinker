@@ -1445,10 +1445,18 @@ it("defaults inline filter to primary key, hides Export button, and renders Data
     within(filterForm).getByRole("button", { name: "+ Insert Data" }),
   ).toBeTruthy();
 
-  // Default filter pre-selects the primary key column
+  // Default filter pre-selects the primary key column, and Add Filter appends another condition
   expect(
     within(filterForm).getByLabelText("Filter column 1").textContent,
   ).toContain("pk_code");
+  fireEvent.click(within(filterForm).getByRole("button", { name: "Add filter" }));
+  expect(
+    within(filterForm).getByLabelText("Filter column 2").textContent,
+  ).toContain("pk_code");
+  fireEvent.click(
+    within(filterForm).getByRole("button", { name: "Remove filter 2" }),
+  );
+  expect(within(filterForm).queryByLabelText("Filter column 2")).toBeNull();
 
   // Submitting empty value applies no filters (clears cleanly)
   fireEvent.click(

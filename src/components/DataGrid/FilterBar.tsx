@@ -120,155 +120,132 @@ export function FilterBar({
 
   return (
     <form
-      className="grid-filters"
+      className="grid-filters-wrap"
       aria-label="Table filters"
       onSubmit={(event) => {
         event.preventDefault();
         submitConditions(conditions);
       }}
     >
-      <fieldset disabled={disabled} className="space-y-1.5">
-        {conditions.map((condition, index) => {
-          const isNullOp =
-            condition.op === "is_null" || condition.op === "is_not_null";
-          return (
-            <div
-              className="filter-condition flex items-center gap-1.5"
-              key={index}
+      <fieldset disabled={disabled} className="m-0 border-0 p-0">
+        <div className="grid-action-bar">
+          <div className="flex items-center gap-1.5">{actions}</div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled || !columns.length}
+              aria-label="Add filter"
+              onClick={() =>
+                setConditions((items) => [
+                  ...items,
+                  makeDefaultCondition(defaultColumn),
+                ])
+              }
             >
-              <Select
-                value={condition.column}
-                disabled={disabled || !columns.length}
-                onValueChange={(value) => update(index, { column: value })}
+              <Plus size={13} aria-hidden="true" />
+              Add Filter
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              variant="secondary"
+              disabled={disabled || !columns.length}
+              aria-label="Apply filters"
+            >
+              <Search size={13} aria-hidden="true" />
+              Apply
+            </Button>
+          </div>
+        </div>
+        <div className="grid-filters space-y-1.5">
+          {conditions.map((condition, index) => {
+            const isNullOp =
+              condition.op === "is_null" || condition.op === "is_not_null";
+            const canRemove = conditions.length > 1 || hasClearableFirst;
+            return (
+              <div
+                className="filter-condition flex items-center gap-1.5"
+                key={index}
               >
-                <SelectTrigger
-                  size="sm"
-                  aria-label={`Filter column ${index + 1}`}
-                  className="w-36 shrink-0"
-                >
-                  <SelectValue placeholder="Column" />
-                </SelectTrigger>
-                <SelectContent>
-                  {columns.map((column) => (
-                    <SelectItem key={column.name} value={column.name}>
-                      {column.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                value={condition.op}
-                disabled={disabled || !columns.length}
-                onValueChange={(value) =>
-                  update(index, { op: value as FilterOperator })
-                }
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label={`Filter operator ${index + 1}`}
-                  className="w-28 shrink-0"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {operators.map(([value, label]) => (
-                    <SelectItem value={value} key={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {isNullOp ? (
-                <div className="flex-1" />
-              ) : (
-                <Input
-                  aria-label={`Filter value ${index + 1}`}
-                  placeholder="Enter value"
-                  className="h-7 min-h-7 flex-1 text-xs"
+                <Select
+                  value={condition.column}
                   disabled={disabled || !columns.length}
-                  value={condition.value ?? ""}
-                  onChange={(event) =>
-                    update(index, { value: event.target.value })
+                  onValueChange={(value) => update(index, { column: value })}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label={`Filter column ${index + 1}`}
+                    className="w-36 shrink-0"
+                  >
+                    <SelectValue placeholder="Column" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {columns.map((column) => (
+                      <SelectItem key={column.name} value={column.name}>
+                        {column.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select
+                  value={condition.op}
+                  disabled={disabled || !columns.length}
+                  onValueChange={(value) =>
+                    update(index, { op: value as FilterOperator })
                   }
-                />
-              )}
-              {index === 0 ? (
-                <>
-                  {hasClearableFirst && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      disabled={disabled}
-                      aria-label={
-                        conditions.length > 1
-                          ? "Remove filter 1"
-                          : "Clear filter"
-                      }
-                      title={
-                        conditions.length > 1
-                          ? "Remove filter"
-                          : "Clear filter"
-                      }
-                      onClick={() => removeOrClear(0)}
-                    >
-                      <X size={13} aria-hidden="true" />
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label={`Filter operator ${index + 1}`}
+                    className="w-28 shrink-0"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {operators.map(([value, label]) => (
+                      <SelectItem value={value} key={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {isNullOp ? (
+                  <div className="flex-1" />
+                ) : (
+                  <Input
+                    aria-label={`Filter value ${index + 1}`}
+                    placeholder="Enter value"
+                    className="h-7 min-h-7 flex-1 text-xs"
                     disabled={disabled || !columns.length}
-                    aria-label="Add filter"
-                    title="Add filter condition"
-                    onClick={() =>
-                      setConditions((items) => [
-                        ...items,
-                        makeDefaultCondition(defaultColumn),
-                      ])
+                    value={condition.value ?? ""}
+                    onChange={(event) =>
+                      update(index, { value: event.target.value })
                     }
-                  >
-                    <Plus size={14} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    type="submit"
-                    size="icon"
-                    variant="secondary"
-                    disabled={disabled || !columns.length}
-                    aria-label="Apply filters"
-                    title="Apply filters"
-                  >
-                    <Search size={13} aria-hidden="true" />
-                  </Button>
-                  {actions && (
-                    <>
-                      <span
-                        className="mx-1 h-4 w-px shrink-0 bg-border"
-                        aria-hidden="true"
-                      />
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {actions}
-                      </div>
-                    </>
-                  )}
-                </>
-              ) : (
+                  />
+                )}
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
-                  disabled={disabled}
-                  aria-label={`Remove filter ${index + 1}`}
-                  title="Remove filter"
+                  disabled={disabled || !canRemove}
+                  aria-label={
+                    conditions.length > 1
+                      ? `Remove filter ${index + 1}`
+                      : "Clear filter"
+                  }
+                  title={
+                    conditions.length > 1 ? "Remove filter" : "Clear filter"
+                  }
                   onClick={() => removeOrClear(index)}
                 >
                   <X size={13} aria-hidden="true" />
                 </Button>
-              )}
-            </div>
-          );
-        })}
+              </div>
+            );
+          })}
+        </div>
       </fieldset>
     </form>
   );

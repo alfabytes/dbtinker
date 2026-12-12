@@ -22,10 +22,22 @@
   color: var(--muted);
   font-size: 10px;
 }
-.grid-filters {
+.grid-filters-wrap {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+}
+.grid-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
+}
+.grid-filters {
+  border: 0;
+  margin: 0;
+  padding: 6px 10px;
   max-height: 180px;
   overflow: auto;
 }
