@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Database, FileCode2, Server } from "lucide-react";
+import { Database, FileCode2, Layers, Server } from "lucide-react";
 import type { Engine } from "../../lib/ipc";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "./Modal";
 
 export interface ConnectionTypeOption {
-  id: "postgres" | "mysql" | "mariadb" | "sqlite";
+  id: "postgres" | "mysql" | "mariadb" | "sqlite" | "redis";
   label: string;
   subtitle: string;
   engine: Engine;
@@ -41,11 +41,19 @@ export const CONNECTION_TYPE_OPTIONS: ConnectionTypeOption[] = [
     subtitle: "Local database file",
     engine: "sqlite",
   },
+  {
+    id: "redis",
+    label: "Redis",
+    subtitle: "Default port 6379",
+    engine: "redis",
+    defaultPort: 6379,
+  },
 ];
 
 function TypeIcon({ id }: { id: ConnectionTypeOption["id"] }) {
   if (id === "sqlite") return <FileCode2 size={15} />;
   if (id === "postgres") return <Database size={15} />;
+  if (id === "redis") return <Layers size={15} />;
   return <Server size={15} />;
 }
 

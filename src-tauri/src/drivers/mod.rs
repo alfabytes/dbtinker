@@ -1,6 +1,7 @@
 pub mod mysql;
 mod network;
 pub mod postgres;
+pub mod redis;
 pub mod sqlite;
 
 use std::collections::HashMap;
@@ -91,6 +92,9 @@ pub async fn connect_profile_with_fingerprint(
         )),
         Engine::Mysql => Ok(Arc::new(
             mysql::MysqlDriver::connect(profile, pwd, tunnel).await?,
+        )),
+        Engine::Redis => Ok(Arc::new(
+            redis::RedisDriver::connect(profile, pwd, tunnel).await?,
         )),
         Engine::Sqlite => unreachable!(),
     }
@@ -183,6 +187,9 @@ pub fn truncate_cell_for_page(cell: &CellValue) -> CellValue {
 pub trait DatabaseDriver: Send + Sync {
     fn engine(&self) -> Engine;
     fn is_read_only(&self) -> bool;
+    fn as_redis(&self) -> Option<&crate::drivers::redis::RedisDriver> {
+        None
+    }
     async fn current_database(&self) -> Result<Option<String>, AppError>;
     async fn server_version(&self) -> Result<Option<String>, AppError> {
         Ok(None)

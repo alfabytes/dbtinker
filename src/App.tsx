@@ -44,6 +44,8 @@ import {
   openSavedQuery,
   openSchemaObject,
 } from "./components/SchemaSidebar/SchemaSidebar";
+import { RedisSidebar } from "./components/Redis/RedisSidebar";
+import { openRedisConsoleTab } from "./components/Redis/redis-tree";
 import {
   SplitWorkspace,
   type WorkspaceSlots,
@@ -212,7 +214,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         database: undefined,
         username: undefined,
         filePath: undefined,
-        sslMode: option.engine === "sqlite" ? "disable" : "prefer",
+        sslMode:
+          option.engine === "sqlite" || option.engine === "redis"
+            ? "disable"
+            : "prefer",
         readOnly: false,
         saveSecret: true,
       },
@@ -235,10 +240,13 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         name: draft.profile.name ?? draft.profile.database ?? "",
         engine,
         host: draft.profile.host ?? "localhost",
-        port: draft.profile.port ?? (engine === "mysql" ? 3306 : 5432),
+        port:
+          draft.profile.port ??
+          (engine === "mysql" ? 3306 : engine === "redis" ? 6379 : 5432),
         database: draft.profile.database,
         username: draft.profile.username,
-        sslMode: draft.profile.sslMode ?? "prefer",
+        sslMode:
+          draft.profile.sslMode ?? (engine === "redis" ? "disable" : "prefer"),
         readOnly: false,
         saveSecret: true,
       },
@@ -790,6 +798,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       setManagerOpen(true);
       return;
     }
+    if (connection.engine === "redis") {
+      openRedisConsoleTab(connection, "", paneId);
+      return;
+    }
     useWorkspaceStore
       .getState()
       .openTab(
@@ -853,6 +865,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             sessionId: undefined,
             inTransaction: false,
           });
+        } else if (tab.type === "redis_console") {
+          // Keep Redis console tabs open across DB index switches
         } else {
           useStagedEditsStore.getState().clearTab(tab.id);
           const paneId = findPaneIdForTab(
@@ -1079,98 +1093,110 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                   </div>
                 )}
                 <div className="app-body">
-                  {workspace.sidebarOpen && (
-                    <SchemaSidebar
-                      connection={active}
-                      schema={
-                        active
-                          ? connections.schemaCache[active.connectionId]
-                          : undefined
-                      }
-                      databases={
-                        active
-                          ? connections.databasesCache[active.connectionId]
-                          : undefined
-                      }
-                      switchingDatabase={switchingDatabase}
-                      refreshing={refreshing}
-                      savedQueries={connections.savedQueries}
-                      onRefresh={() => void refresh()}
-                      onSwitchDatabase={(database) => {
-                        if (active)
+                  {workspace.sidebarOpen &&
+                    (active?.engine === "redis" ? (
+                      <RedisSidebar
+                        connection={active}
+                        databases={
+                          connections.databasesCache[active.connectionId]
+                        }
+                        switchingDatabase={switchingDatabase}
+                        onSwitchDatabase={(database) => {
                           void switchDatabase(active.connectionId, database);
-                      }}
-                      onCreateDatabase={() => {
-                        if (active && !active.readOnly) {
-                          setDdlModal({ kind: "create-db" });
+                        }}
+                      />
+                    ) : (
+                      <SchemaSidebar
+                        connection={active}
+                        schema={
+                          active
+                            ? connections.schemaCache[active.connectionId]
+                            : undefined
                         }
-                      }}
-                      onCreateTable={() => {
-                        if (active && !active.readOnly) {
-                          setDdlModal({ kind: "create-table" });
+                        databases={
+                          active
+                            ? connections.databasesCache[active.connectionId]
+                            : undefined
                         }
-                      }}
-                      onTableAction={(action, schema, table) => {
-                        if (!active || active.readOnly) return;
-                        const matchingTabs = Object.values(
-                          useWorkspaceStore.getState().tabs,
-                        ).filter(
-                          (tab) =>
-                            tab.type === "table" &&
-                            tab.connectionId === active.connectionId &&
-                            tab.table === table &&
-                            (!schema || !tab.schema || tab.schema === schema),
-                        );
-                        const commits = useStagedEditsStore.getState().commits;
-                        if (matchingTabs.some((t) => commits[t.id]?.pending)) {
-                          setNotice(
-                            "A table commit is in progress. Wait for it to finish, then retry.",
+                        switchingDatabase={switchingDatabase}
+                        refreshing={refreshing}
+                        savedQueries={connections.savedQueries}
+                        onRefresh={() => void refresh()}
+                        onSwitchDatabase={(database) => {
+                          if (active)
+                            void switchDatabase(active.connectionId, database);
+                        }}
+                        onCreateDatabase={() => {
+                          if (active && !active.readOnly) {
+                            setDdlModal({ kind: "create-db" });
+                          }
+                        }}
+                        onCreateTable={() => {
+                          if (active && !active.readOnly) {
+                            setDdlModal({ kind: "create-table" });
+                          }
+                        }}
+                        onTableAction={(action, schema, table) => {
+                          if (!active || active.readOnly) return;
+                          const matchingTabs = Object.values(
+                            useWorkspaceStore.getState().tabs,
+                          ).filter(
+                            (tab) =>
+                              tab.type === "table" &&
+                              tab.connectionId === active.connectionId &&
+                              tab.table === table &&
+                              (!schema || !tab.schema || tab.schema === schema),
                           );
-                          return;
-                        }
-                        const hasDirty = matchingTabs.some(
-                          (t) =>
-                            useStagedEditsStore.getState().pendingCount(t.id) >
-                            0,
-                        );
-                        if (
-                          hasDirty &&
-                          !window.confirm(
-                            `Continue? Staged row edits on “${table}” will be discarded.`,
-                          )
-                        ) {
-                          return;
-                        }
-                        setDdlModal({
-                          kind: "table-action",
-                          action,
-                          schema,
-                          table,
-                        });
-                      }}
-                      onShowCreateStatement={(objectKind, schema, name) => {
-                        if (active) {
+                          const commits = useStagedEditsStore.getState().commits;
+                          if (matchingTabs.some((t) => commits[t.id]?.pending)) {
+                            setNotice(
+                              "A table commit is in progress. Wait for it to finish, then retry.",
+                            );
+                            return;
+                          }
+                          const hasDirty = matchingTabs.some(
+                            (t) =>
+                              useStagedEditsStore.getState().pendingCount(t.id) >
+                              0,
+                          );
+                          if (
+                            hasDirty &&
+                            !window.confirm(
+                              `Continue? Staged row edits on “${table}” will be discarded.`,
+                            )
+                          ) {
+                            return;
+                          }
                           setDdlModal({
-                            kind: "create-sql",
-                            objectKind,
-                            schema,
-                            name,
-                          });
-                        }
-                      }}
-                      onExportTable={(schema, table, format) => {
-                        if (active) {
-                          setDdlModal({
-                            kind: "export-table",
+                            kind: "table-action",
+                            action,
                             schema,
                             table,
-                            format,
                           });
-                        }
-                      }}
-                      onNewConnection={() => setManagerOpen(true)}
-                    />
-                  )}
+                        }}
+                        onShowCreateStatement={(objectKind, schema, name) => {
+                          if (active) {
+                            setDdlModal({
+                              kind: "create-sql",
+                              objectKind,
+                              schema,
+                              name,
+                            });
+                          }
+                        }}
+                        onExportTable={(schema, table, format) => {
+                          if (active) {
+                            setDdlModal({
+                              kind: "export-table",
+                              schema,
+                              table,
+                              format,
+                            });
+                          }
+                        }}
+                        onNewConnection={() => setManagerOpen(true)}
+                      />
+                    ))}
                   <SplitWorkspace
                     slots={slots}
                     activeProfileId={active?.profileId}
@@ -1189,6 +1215,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                         connectionId
                       ] ?? active;
                     if (!target) return;
+                    if (target.engine === "redis") {
+                      openRedisConsoleTab(target, sql);
+                      return;
+                    }
                     useWorkspaceStore.getState().openTab({
                       id: crypto.randomUUID(),
                       type: "sql",

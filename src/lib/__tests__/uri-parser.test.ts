@@ -24,6 +24,15 @@ describe('connection URI prefill', () => {
     });
   });
 
+  it('parses redis:// and rediss:// URIs with default port 6379 and TLS mapping', () => {
+    expect(parseConnectionUri('redis://:secret@127.0.0.1/2')).toEqual({
+      engine: 'redis', host: '127.0.0.1', port: 6379, password: 'secret', database: '2', sslMode: 'disable',
+    });
+    expect(parseConnectionUri('rediss://alice:pw@cache.example.com:6380/0')).toEqual({
+      engine: 'redis', host: 'cache.example.com', port: 6380, username: 'alice', password: 'pw', database: '0', sslMode: 'require',
+    });
+  });
+
   it('rejects unsupported schemes, malformed escapes and empty hosts', () => {
     expect(parseConnectionUri('sqlite:///data.db')).toBeNull();
     expect(parseConnectionUri('postgres://me:%QX@host/db')).toBeNull();

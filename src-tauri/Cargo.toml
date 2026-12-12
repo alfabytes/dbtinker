@@ -23,6 +23,7 @@ futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "native-tls-tls", "client_ed25519"] }
+redis = { version = "0.29", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure", "keep-alive"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"

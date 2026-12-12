@@ -2,6 +2,8 @@ import { useRef, type ReactNode } from "react";
 import { Database } from "lucide-react";
 import type {
   DefinitionTab,
+  RedisConsoleTab as RedisConsoleTabModel,
+  RedisKeyTab as RedisKeyTabModel,
   SplitNode,
   SqlTab,
   TableTab,
@@ -13,11 +15,15 @@ import { PaneTabBar } from "./PaneTabBar";
 import { DataGridTab } from "../DataGrid/DataGridTab";
 import { DefinitionView } from "../DefinitionView/DefinitionView";
 import { SqlEditorTab } from "../SqlEditor/SqlEditorTab";
+import { RedisKeyTab } from "../Redis/RedisKeyTab";
+import { RedisConsoleTab } from "../Redis/RedisConsoleTab";
 
 export interface WorkspaceSlots {
   table?: (tab: TableTab) => ReactNode;
   definition?: (tab: DefinitionTab) => ReactNode;
   sql?: (tab: SqlTab) => ReactNode;
+  redisKey?: (tab: RedisKeyTabModel) => ReactNode;
+  redisConsole?: (tab: RedisConsoleTabModel) => ReactNode;
 }
 export interface SplitWorkspaceProps {
   slots?: WorkspaceSlots;
@@ -175,6 +181,18 @@ function WorkspaceNode({
         ) : (
           <SqlEditorTab key={tab.id} tab={tab} />
         )
+      ) : tab.type === "redis_key" ? (
+        props.slots?.redisKey ? (
+          props.slots.redisKey(tab)
+        ) : (
+          <RedisKeyTab key={tab.id} tab={tab} />
+        )
+      ) : tab.type === "redis_console" ? (
+        props.slots?.redisConsole ? (
+          props.slots.redisConsole(tab)
+        ) : (
+          <RedisConsoleTab key={tab.id} tab={tab} />
+        )
       ) : props.slots?.definition ? (
         props.slots.definition(tab)
       ) : (
@@ -242,15 +260,29 @@ function WorkspaceNode({
         {tab ? (
           content(tab)
         ) : (
-          <div className="pane-placeholder">
-            <Database size={28} strokeWidth={1.2} />
-            <strong>Open a table or start a query</strong>
-            <p>Use the sidebar or search to begin.</p>
-            <button onClick={() => props.onNewQuery(node.id)}>
-              New Query Tab
-            </button>
-            <kbd>⌘ / Ctrl K to search</kbd>
-          </div>
+          (() => {
+            const activeConn = props.activeProfileId
+              ? Object.values(openConnections).find(
+                  (c) => c.profileId === props.activeProfileId,
+                )
+              : undefined;
+            const isRedis = activeConn?.engine === "redis";
+            return (
+              <div className="pane-placeholder">
+                <Database size={28} strokeWidth={1.2} />
+                <strong>
+                  {isRedis
+                    ? "Select a key or open Redis Console"
+                    : "Open a table or start a query"}
+                </strong>
+                <p>Use the sidebar or search to begin.</p>
+                <button onClick={() => props.onNewQuery(node.id)}>
+                  {isRedis ? "New Redis Console" : "New Query Tab"}
+                </button>
+                <kbd>⌘ / Ctrl K to search</kbd>
+              </div>
+            );
+          })()
         )}
       </div>
     </section>

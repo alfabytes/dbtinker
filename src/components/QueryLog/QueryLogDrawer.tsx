@@ -49,6 +49,10 @@ const SOURCE_STYLE: Record<
     label: "DDL",
     className: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
   },
+  redis: {
+    label: "REDIS",
+    className: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
+  },
 };
 
 export function QueryLogDrawer({

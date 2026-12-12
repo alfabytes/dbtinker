@@ -234,11 +234,14 @@ export function ConnectionForm({
                         ? undefined
                         : engine === "postgres"
                           ? 5432
-                          : 3306,
+                          : engine === "redis"
+                            ? 6379
+                            : 3306,
                     sslMode:
-                      engine === "sqlite"
+                      engine === "sqlite" || engine === "redis"
                         ? "disable"
-                        : profile.engine === "sqlite"
+                        : profile.engine === "sqlite" ||
+                            profile.engine === "redis"
                           ? "prefer"
                           : profile.sslMode,
                     ssh: null,
@@ -252,6 +255,7 @@ export function ConnectionForm({
                   <SelectItem value="postgres">PostgreSQL</SelectItem>
                   <SelectItem value="mysql">MySQL / MariaDB</SelectItem>
                   <SelectItem value="sqlite">SQLite</SelectItem>
+                  <SelectItem value="redis">Redis</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -285,7 +289,11 @@ export function ConnectionForm({
                     ref={uriInputRef}
                     type="text"
                     value={uri}
-                    placeholder="postgres://user:password@host:5432/database"
+                    placeholder={
+                      profile.engine === "redis"
+                        ? "redis://:password@host:6379/0"
+                        : "postgres://user:password@host:5432/database"
+                    }
                     autoComplete="off"
                     aria-invalid={uriInvalid || undefined}
                     onChange={(event) => {
@@ -306,7 +314,8 @@ export function ConnectionForm({
                   />
                   {uriInvalid && (
                     <p className="text-[11px] text-destructive">
-                      Enter a valid postgres://, postgresql://, or mysql:// URI.
+                      Enter a valid postgres://, postgresql://, mysql://, or
+                      redis:// URI.
                     </p>
                   )}
                 </div>
@@ -338,7 +347,12 @@ export function ConnectionForm({
                     min="1"
                     max="65535"
                     value={
-                      profile.port ?? (profile.engine === "mysql" ? 3306 : 5432)
+                      profile.port ??
+                      (profile.engine === "mysql"
+                        ? 3306
+                        : profile.engine === "redis"
+                          ? 6379
+                          : 5432)
                     }
                     onChange={(event) =>
                       patch({ port: Number(event.target.value) })
@@ -350,6 +364,9 @@ export function ConnectionForm({
                   <Input
                     id={fieldId("username")}
                     value={profile.username ?? ""}
+                    placeholder={
+                      profile.engine === "redis" ? "Optional (ACL)" : undefined
+                    }
                     onChange={(event) =>
                       patch({ username: event.target.value })
                     }
@@ -357,10 +374,13 @@ export function ConnectionForm({
                   />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={fieldId("database")}>Database</Label>
+                  <Label htmlFor={fieldId("database")}>
+                    {profile.engine === "redis" ? "Database Index" : "Database"}
+                  </Label>
                   <Input
                     id={fieldId("database")}
                     value={profile.database ?? ""}
+                    placeholder={profile.engine === "redis" ? "0" : undefined}
                     onChange={(event) =>
                       patch({ database: event.target.value })
                     }

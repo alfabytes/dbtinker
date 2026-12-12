@@ -32,7 +32,7 @@ export function ImportUrlModal({
     const parsed = parseConnectionUri(url.trim());
     if (!parsed) {
       setError(
-        "Enter a valid postgres://, postgresql://, or mysql:// connection URL.",
+        "Enter a valid postgres://, postgresql://, mysql://, or redis:// connection URL.",
       );
       return;
     }
@@ -57,7 +57,7 @@ export function ImportUrlModal({
               type="text"
               value={url}
               autoComplete="off"
-              placeholder="postgres://user:password@host:5432/database"
+              placeholder="postgres://user:password@host:5432/database or redis://..."
               aria-invalid={error ? true : undefined}
               onChange={(event) => {
                 setUrl(event.target.value);

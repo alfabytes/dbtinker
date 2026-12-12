@@ -133,7 +133,7 @@ impl Drop for ExportWork<'_> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    use commands::{connections, ddl, export, query, schema, table, workspace};
+    use commands::{connections, ddl, export, query, redis, schema, table, workspace};
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -197,6 +197,13 @@ pub fn run() {
             workspace::load_workspace,
             workspace::save_workspace,
             workspace::confirm_app_close,
+            redis::redis_scan_keys,
+            redis::redis_get_key,
+            redis::redis_set_key,
+            redis::redis_set_ttl,
+            redis::redis_rename_key,
+            redis::redis_delete_keys,
+            redis::redis_execute_command,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

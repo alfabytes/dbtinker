@@ -17,6 +17,7 @@ function connectionTileColor(connection: ActiveConnection): string {
   if (connection.envTag?.color) return connection.envTag.color;
   if (connection.engine === "mysql") return "#d97706";
   if (connection.engine === "sqlite") return "#6366f1";
+  if (connection.engine === "redis") return "#dc2626";
   return "#8c0dce";
 }
 

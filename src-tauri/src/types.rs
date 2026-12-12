@@ -25,6 +25,7 @@ pub enum Engine {
     Postgres,
     Mysql,
     Sqlite,
+    Redis,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -716,6 +717,172 @@ pub enum QueryLogSource {
     Sql,
     Edit,
     Ddl,
+    Redis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisKeySummary {
+    pub key: String,
+    pub key_type: String,
+    pub ttl_seconds: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisScanResult {
+    pub cursor: u64,
+    pub keys: Vec<RedisKeySummary>,
+    #[serde(default)]
+    pub total_db_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisHashEntry {
+    pub field: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisZSetEntry {
+    pub member: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisStreamEntry {
+    pub id: String,
+    pub fields: Vec<RedisHashEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RedisKeyValue {
+    String {
+        value: String,
+        is_binary: bool,
+        byte_len: usize,
+        truncated: bool,
+    },
+    Hash {
+        entries: Vec<RedisHashEntry>,
+        cursor: u64,
+        total_len: u64,
+    },
+    List {
+        items: Vec<String>,
+        start: usize,
+        total_len: u64,
+    },
+    Set {
+        members: Vec<String>,
+        cursor: u64,
+        total_len: u64,
+    },
+    Zset {
+        entries: Vec<RedisZSetEntry>,
+        cursor: u64,
+        total_len: u64,
+    },
+    Stream {
+        entries: Vec<RedisStreamEntry>,
+        total_len: u64,
+    },
+    Other {
+        raw_type: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisKeyDetail {
+    pub key: String,
+    pub key_type: String,
+    pub ttl_seconds: i64,
+    #[serde(default)]
+    pub memory_bytes: Option<u64>,
+    pub value: RedisKeyValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum RedisSetKeyRequest {
+    #[serde(rename_all = "camelCase")]
+    SetString {
+        key: String,
+        value: String,
+        #[serde(default)]
+        ttl_seconds: Option<i64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    HashSet {
+        key: String,
+        field: String,
+        value: String,
+        #[serde(default)]
+        old_field: Option<String>,
+        #[serde(default)]
+        ttl_seconds: Option<i64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    HashDelete { key: String, field: String },
+    #[serde(rename_all = "camelCase")]
+    ListPush {
+        key: String,
+        value: String,
+        #[serde(default)]
+        head: bool,
+        #[serde(default)]
+        ttl_seconds: Option<i64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListSet {
+        key: String,
+        index: i64,
+        value: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListRemove { key: String, index: usize },
+    #[serde(rename_all = "camelCase")]
+    SetAdd {
+        key: String,
+        member: String,
+        #[serde(default)]
+        ttl_seconds: Option<i64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetRemove { key: String, member: String },
+    #[serde(rename_all = "camelCase")]
+    ZsetAdd {
+        key: String,
+        member: String,
+        score: f64,
+        #[serde(default)]
+        old_member: Option<String>,
+        #[serde(default)]
+        ttl_seconds: Option<i64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ZsetRemove { key: String, member: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisCommandLineResult {
+    pub command: String,
+    pub output: String,
+    pub is_error: bool,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisCommandBatchResult {
+    pub results: Vec<RedisCommandLineResult>,
+    pub total_elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

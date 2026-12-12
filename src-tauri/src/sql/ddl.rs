@@ -179,6 +179,9 @@ pub fn render_create_database(
         Engine::Sqlite => Err(AppError::Validation(
             "SQLite databases are single files; create a new SQLite connection instead".into(),
         )),
+        Engine::Redis => Err(AppError::Validation(
+            "Redis uses numeric database indexes (db0-db15) rather than CREATE DATABASE".into(),
+        )),
         Engine::Postgres => {
             let mut sql = format!("CREATE DATABASE {}", quote_ident(engine, name));
             if let Some(enc) = trim_non_empty(req.encoding.as_deref()) {
@@ -211,6 +214,9 @@ pub fn render_drop_database(engine: Engine, name: &str) -> Result<Vec<String>, A
     match engine {
         Engine::Sqlite => Err(AppError::Validation(
             "SQLite databases are single files and cannot be dropped via SQL".into(),
+        )),
+        Engine::Redis => Err(AppError::Validation(
+            "Redis databases cannot be dropped via SQL".into(),
         )),
         Engine::Postgres | Engine::Mysql => {
             Ok(vec![format!("DROP DATABASE {}", quote_ident(engine, name))])
@@ -300,6 +306,11 @@ pub fn render_rename_table(
             old_qualified,
             quote_qualified(engine, schema, new_name)
         ),
+        Engine::Redis => {
+            return Err(AppError::Validation(
+                "SQL table DDL is not supported for Redis connections".into(),
+            ))
+        }
     };
     Ok(vec![sql])
 }
@@ -316,6 +327,11 @@ pub fn render_truncate_table(
     let sql = match engine {
         Engine::Postgres | Engine::Mysql => format!("TRUNCATE TABLE {qualified}"),
         Engine::Sqlite => format!("DELETE FROM {qualified}"),
+        Engine::Redis => {
+            return Err(AppError::Validation(
+                "SQL table DDL is not supported for Redis connections".into(),
+            ))
+        }
     };
     Ok(vec![sql])
 }
@@ -514,6 +530,11 @@ pub fn render_table_ddl(
                             ));
                         }
                     }
+                    Engine::Redis => {
+                        return Err(AppError::Validation(
+                            "SQL table DDL is not supported for Redis connections".into(),
+                        ))
+                    }
                 }
             }
             TableDdlOp::DropColumn { name } => {
@@ -561,6 +582,11 @@ pub fn render_table_ddl(
                         quote_ident(engine, name),
                         quoted_cols.join(", ")
                     ),
+                    Engine::Redis => {
+                        return Err(AppError::Validation(
+                            "SQL table DDL is not supported for Redis connections".into(),
+                        ))
+                    }
                 };
                 statements.push(sql);
             }
@@ -583,6 +609,11 @@ pub fn render_table_ddl(
                         "DROP INDEX {} ON {qualified}",
                         quote_ident(engine, name)
                     ),
+                    Engine::Redis => {
+                        return Err(AppError::Validation(
+                            "SQL table DDL is not supported for Redis connections".into(),
+                        ))
+                    }
                 };
                 statements.push(sql);
             }
@@ -654,6 +685,11 @@ pub fn render_table_ddl(
                         return Err(AppError::Validation(
                             "SQLite does not support dropping foreign keys after table creation"
                                 .into(),
+                        ))
+                    }
+                    Engine::Redis => {
+                        return Err(AppError::Validation(
+                            "SQL table DDL is not supported for Redis connections".into(),
                         ))
                     }
                 }

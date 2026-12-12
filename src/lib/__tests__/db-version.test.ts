@@ -67,6 +67,21 @@ describe("formatDbEngineInfo", () => {
     });
   });
 
+  it("formats Redis and Valkey versions cleanly", () => {
+    expect(formatDbEngineInfo("redis", "Redis 7.4.1")).toEqual({
+      engineName: "Redis",
+      version: "7.4.1",
+      label: "Redis 7.4.1",
+      tooltip: "Redis 7.4.1",
+    });
+    expect(formatDbEngineInfo("redis", "Valkey 8.0.1")).toEqual({
+      engineName: "Valkey",
+      version: "8.0.1",
+      label: "Valkey 8.0.1",
+      tooltip: "Valkey 8.0.1",
+    });
+  });
+
   it("falls back cleanly to engine name when serverVersion is missing or blank", () => {
     expect(formatDbEngineInfo("postgres", null)).toEqual({
       engineName: "PostgreSQL",

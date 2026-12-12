@@ -33,6 +33,8 @@ function defaultIdType(engine: Engine): string {
       return "bigint";
     case "sqlite":
       return "INTEGER";
+    case "redis":
+      return "bigint";
   }
 }
 
@@ -44,6 +46,8 @@ function defaultTextType(engine: Engine): string {
       return "varchar(255)";
     case "sqlite":
       return "TEXT";
+    case "redis":
+      return "text";
   }
 }
 

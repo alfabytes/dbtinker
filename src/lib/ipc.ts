@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ThemePreference } from './themes';
 
-export type Engine = 'postgres' | 'mysql' | 'sqlite';
+export type Engine = 'postgres' | 'mysql' | 'sqlite' | 'redis';
 export type SslMode = 'disable' | 'prefer' | 'require' | 'verify-ca' | 'verify-full';
 export type HostKeyPolicy = 'strict' | 'trust_once' | 'trust_and_save';
 export type SecretKind = 'db_password' | 'ssh_password' | 'ssh_passphrase';
@@ -257,7 +257,75 @@ export interface TableExportRequest extends TablePageRequest { format: ExportFor
 export interface ExportSummary { rowsExported: number; bytesWritten: number; destPath: string; elapsedMs: number }
 export interface ExportProgress { exportId: string; rowsExported: number }
 
-export type QueryLogSource = 'grid' | 'sql' | 'edit' | 'ddl';
+export type QueryLogSource = 'grid' | 'sql' | 'edit' | 'ddl' | 'redis';
+
+export interface RedisKeySummary {
+  key: string;
+  keyType: string;
+  ttlSeconds: number;
+}
+
+export interface RedisScanResult {
+  cursor: number;
+  keys: RedisKeySummary[];
+  totalDbSize?: number | null;
+}
+
+export interface RedisHashEntry {
+  field: string;
+  value: string;
+}
+
+export interface RedisZSetEntry {
+  member: string;
+  score: number;
+}
+
+export interface RedisStreamEntry {
+  id: string;
+  fields: RedisHashEntry[];
+}
+
+export type RedisKeyValue =
+  | { kind: 'string'; value: string; isBinary: boolean; byteLen: number; truncated: boolean }
+  | { kind: 'hash'; entries: RedisHashEntry[]; cursor: number; totalLen: number }
+  | { kind: 'list'; items: string[]; start: number; totalLen: number }
+  | { kind: 'set'; members: string[]; cursor: number; totalLen: number }
+  | { kind: 'zset'; entries: RedisZSetEntry[]; cursor: number; totalLen: number }
+  | { kind: 'stream'; entries: RedisStreamEntry[]; totalLen: number }
+  | { kind: 'other'; rawType: string };
+
+export interface RedisKeyDetail {
+  key: string;
+  keyType: string;
+  ttlSeconds: number;
+  memoryBytes?: number | null;
+  value: RedisKeyValue;
+}
+
+export type RedisSetKeyRequest =
+  | { op: 'set_string'; key: string; value: string; ttlSeconds?: number | null }
+  | { op: 'hash_set'; key: string; field: string; value: string; oldField?: string | null; ttlSeconds?: number | null }
+  | { op: 'hash_delete'; key: string; field: string }
+  | { op: 'list_push'; key: string; value: string; head?: boolean; ttlSeconds?: number | null }
+  | { op: 'list_set'; key: string; index: number; value: string }
+  | { op: 'list_remove'; key: string; index: number }
+  | { op: 'set_add'; key: string; member: string; ttlSeconds?: number | null }
+  | { op: 'set_remove'; key: string; member: string }
+  | { op: 'zset_add'; key: string; member: string; score: number; oldMember?: string | null; ttlSeconds?: number | null }
+  | { op: 'zset_remove'; key: string; member: string };
+
+export interface RedisCommandLineResult {
+  command: string;
+  output: string;
+  isError: boolean;
+  elapsedMs: number;
+}
+
+export interface RedisCommandBatchResult {
+  results: RedisCommandLineResult[];
+  totalElapsedMs: number;
+}
 export interface QueryLogEntry {
   id: string;
   timestampMs: number;
@@ -310,7 +378,23 @@ export interface SqlTab extends BaseTab {
   inTransaction?: boolean;
 }
 
-export type WorkspaceTab = TableTab | DefinitionTab | SqlTab;
+export interface RedisKeyTab extends BaseTab {
+  type: 'redis_key';
+  key: string;
+  database?: string | null;
+}
+
+export interface RedisConsoleTab extends BaseTab {
+  type: 'redis_console';
+  commandText: string;
+}
+
+export type WorkspaceTab =
+  | TableTab
+  | DefinitionTab
+  | SqlTab
+  | RedisKeyTab
+  | RedisConsoleTab;
 export type SplitDirection = 'horizontal' | 'vertical';
 export interface LeafPane { type: 'pane'; id: string; tabIds: string[]; activeTabId: string | null }
 export interface SplitBranch {
@@ -430,4 +514,19 @@ export const ipc = {
   onAppCloseRequested: (onClose: (request: AppCloseRequest) => void) =>
     listen<AppCloseRequest>('app-close-requested', ({ payload }) => onClose(payload)),
   onCloseTabRequested: (onClose: () => void) => listen('close-tab-requested', onClose),
+
+  redisScanKeys: (connectionId: string, pattern?: string, cursor = 0, count = 200) =>
+    invoke<RedisScanResult>('redis_scan_keys', { connectionId, pattern, cursor, count }),
+  redisGetKey: (connectionId: string, key: string, cursor = 0, count = 200) =>
+    invoke<RedisKeyDetail>('redis_get_key', { connectionId, key, cursor, count }),
+  redisSetKey: (connectionId: string, request: RedisSetKeyRequest) =>
+    invoke<void>('redis_set_key', { connectionId, request }),
+  redisSetTtl: (connectionId: string, key: string, ttlSeconds: number | null) =>
+    invoke<void>('redis_set_ttl', { connectionId, key, ttlSeconds }),
+  redisRenameKey: (connectionId: string, oldKey: string, newKey: string) =>
+    invoke<void>('redis_rename_key', { connectionId, oldKey, newKey }),
+  redisDeleteKeys: (connectionId: string, keys: string[]) =>
+    invoke<number>('redis_delete_keys', { connectionId, keys }),
+  redisExecuteCommand: (connectionId: string, command: string) =>
+    invoke<RedisCommandBatchResult>('redis_execute_command', { connectionId, command }),
 };

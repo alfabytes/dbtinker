@@ -11,12 +11,13 @@ const DEFAULT_ENGINE_NAME: Record<Engine, string> = {
   postgres: "PostgreSQL",
   mysql: "MySQL",
   sqlite: "SQLite",
+  redis: "Redis",
 };
 
 function extractShortVersion(raw: string): string | null {
   const normalized = raw.replace(/^5\.5\.5-(?=\d+\.\d+.*mariadb)/i, "");
   const leading = normalized.match(
-    /^(?:PostgreSQL\s+)?v?(\d+(?:\.\d+){0,2}(?:(?:alpha|beta|rc)\d+)?)/i,
+    /^(?:(?:PostgreSQL|Redis|Valkey)\s+)?v?(\d+(?:\.\d+){0,2}(?:(?:alpha|beta|rc)\d+)?)/i,
   );
   if (leading?.[1]) return leading[1];
   const fallback = normalized.match(/\bv?(\d+(?:\.\d+){1,2})\b/i);
@@ -29,7 +30,12 @@ export function formatDbEngineInfo(
 ): DbEngineInfo {
   const raw = serverVersion?.trim() ?? "";
   const isMariaDb = engine === "mysql" && /mariadb/i.test(raw);
-  const engineName = isMariaDb ? "MariaDB" : DEFAULT_ENGINE_NAME[engine];
+  const isValkey = engine === "redis" && /valkey/i.test(raw);
+  const engineName = isMariaDb
+    ? "MariaDB"
+    : isValkey
+      ? "Valkey"
+      : DEFAULT_ENGINE_NAME[engine];
 
   if (!raw) {
     return {

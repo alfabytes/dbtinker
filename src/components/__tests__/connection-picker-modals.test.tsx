@@ -23,6 +23,7 @@ it("filters connection types, navigates with arrow keys, disables Next on empty 
   expect(screen.getByRole("option", { name: /MySQL/i })).toBeTruthy();
   expect(screen.getByRole("option", { name: /MariaDB/i })).toBeTruthy();
   expect(screen.getByRole("option", { name: /SQLite/i })).toBeTruthy();
+  expect(screen.getByRole("option", { name: /Redis/i })).toBeTruthy();
   expect(screen.queryByRole("option", { name: /SQL Server/i })).toBeNull();
 
   // ArrowDown moves selection from PostgreSQL -> MySQL -> MariaDB, Enter confirms
@@ -35,11 +36,18 @@ it("filters connection types, navigates with arrow keys, disables Next on empty 
 
   // Empty search disables Next and ignores Enter
   onSelect.mockClear();
-  fireEvent.change(search, { target: { value: "redis" } });
+  fireEvent.change(search, { target: { value: "oracle" } });
   const nextBtn = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
   expect(nextBtn.disabled).toBe(true);
   fireEvent.keyDown(search, { key: "Enter" });
   expect(onSelect).not.toHaveBeenCalled();
+
+  // Searching redis selects Redis with default port 6379
+  fireEvent.change(search, { target: { value: "redis" } });
+  fireEvent.doubleClick(screen.getByRole("option", { name: /Redis/i }));
+  expect(onSelect).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "redis", engine: "redis", defaultPort: 6379 }),
+  );
 
   // Searching sqlite and double-clicking selects SQLite
   fireEvent.change(search, { target: { value: "sql" } });

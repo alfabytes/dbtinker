@@ -37,6 +37,7 @@ const MAX_RECENT = 6;
 function engineBadge(engine: Engine): string {
   if (engine === "postgres") return "postgresql";
   if (engine === "mysql") return "mysql";
+  if (engine === "redis") return "redis";
   return "sqlite";
 }
 
@@ -47,7 +48,13 @@ function profileSubtitle(profile: ConnectionProfile): string {
     return parts[parts.length - 1] ?? (path || "SQLite file");
   }
   const host = profile.host ?? "localhost";
-  const port = profile.port ?? (profile.engine === "mysql" ? 3306 : 5432);
+  const port =
+    profile.port ??
+    (profile.engine === "mysql"
+      ? 3306
+      : profile.engine === "redis"
+        ? 6379
+        : 5432);
   return profile.database
     ? `${host}:${port}/${profile.database}`
     : `${host}:${port}`;

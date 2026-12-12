@@ -1,14 +1,21 @@
 import { create } from 'zustand';
 import {
   ipc,
-  type DefinitionTab, type LeafPane, type SplitBranch, type SplitDirection, type SplitNode, type SqlTab,
+  type DefinitionTab, type LeafPane, type RedisConsoleTab, type RedisKeyTab,
+  type SplitBranch, type SplitDirection, type SplitNode, type SqlTab,
   type TableTab, type WorkspaceSnapshot, type WorkspaceTab,
 } from '../lib/ipc';
 import type { ThemePreference } from '../lib/themes';
 import type { StagedEditsState } from './staged-edits';
 
-export type { DefinitionTab, LeafPane, SplitBranch, SplitDirection, SplitNode, SqlTab, TableTab, WorkspaceTab };
-type TabPatch = Partial<Omit<TableTab, 'id' | 'type'> & Omit<DefinitionTab, 'id' | 'type'> & Omit<SqlTab, 'id' | 'type'>>;
+export type { DefinitionTab, LeafPane, RedisConsoleTab, RedisKeyTab, SplitBranch, SplitDirection, SplitNode, SqlTab, TableTab, WorkspaceTab };
+type TabPatch = Partial<
+  Omit<TableTab, 'id' | 'type'> &
+  Omit<DefinitionTab, 'id' | 'type'> &
+  Omit<SqlTab, 'id' | 'type'> &
+  Omit<RedisKeyTab, 'id' | 'type'> &
+  Omit<RedisConsoleTab, 'id' | 'type'>
+>;
 
 export interface UnsavedWork {
   dirtyTabs: string[];

@@ -1,0 +1,202 @@
+import type { ActiveConnection, RedisKeySummary } from "../../lib/ipc";
+import { useWorkspaceStore } from "../../state/workspace";
+
+export interface RedisTreeFolder {
+  kind: "folder";
+  id: string;
+  name: string;
+  keyCount: number;
+  children: RedisTreeNode[];
+}
+
+export interface RedisTreeLeaf {
+  kind: "key";
+  id: string;
+  name: string;
+  entry: RedisKeySummary;
+}
+
+export type RedisTreeNode = RedisTreeFolder | RedisTreeLeaf;
+
+export const REDIS_TYPE_BADGE: Record<
+  string,
+  { label: string; className: string }
+> = {
+  string: {
+    label: "STR",
+    className: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+  },
+  hash: {
+    label: "HASH",
+    className: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+  },
+  list: {
+    label: "LIST",
+    className: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+  },
+  set: {
+    label: "SET",
+    className: "bg-violet-500/15 text-violet-600 dark:text-violet-400",
+  },
+  zset: {
+    label: "ZSET",
+    className: "bg-fuchsia-500/15 text-fuchsia-600 dark:text-fuchsia-400",
+  },
+  stream: {
+    label: "STRM",
+    className: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
+  },
+};
+
+export function redisTypeBadge(keyType: string): {
+  label: string;
+  className: string;
+} {
+  const normalized = keyType.toLowerCase();
+  return (
+    REDIS_TYPE_BADGE[normalized] ?? {
+      label: normalized.slice(0, 4).toUpperCase() || "KEY",
+      className: "bg-muted text-muted-foreground",
+    }
+  );
+}
+
+export function formatTtl(ttlSeconds: number): string {
+  if (ttlSeconds === -1) return "No expiry";
+  if (ttlSeconds <= -2) return "Expired";
+  if (ttlSeconds < 60) return `${ttlSeconds}s`;
+  const mins = Math.floor(ttlSeconds / 60);
+  const secs = ttlSeconds % 60;
+  if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+export function formatBytes(bytes?: number | null): string | null {
+  if (bytes == null || !Number.isFinite(bytes)) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+interface MutableFolder {
+  id: string;
+  name: string;
+  folders: Map<string, MutableFolder>;
+  leaves: RedisTreeLeaf[];
+}
+
+function finalizeFolder(folder: MutableFolder): RedisTreeNode[] {
+  const folderNodes: RedisTreeFolder[] = Array.from(folder.folders.values())
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((child) => {
+      const children = finalizeFolder(child);
+      const keyCount = children.reduce(
+        (sum, node) => sum + (node.kind === "folder" ? node.keyCount : 1),
+        0,
+      );
+      return {
+        kind: "folder",
+        id: child.id,
+        name: child.name,
+        keyCount,
+        children,
+      };
+    });
+
+  const leafNodes = [...folder.leaves].sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  return [...folderNodes, ...leafNodes];
+}
+
+export function buildRedisKeyTree(
+  keys: RedisKeySummary[],
+  delimiter = ":",
+): RedisTreeNode[] {
+  const root: MutableFolder = {
+    id: "",
+    name: "",
+    folders: new Map(),
+    leaves: [],
+  };
+
+  for (const entry of keys) {
+    const parts = delimiter ? entry.key.split(delimiter) : [entry.key];
+    if (parts.length <= 1) {
+      root.leaves.push({
+        kind: "key",
+        id: `key:${entry.key}`,
+        name: entry.key,
+        entry,
+      });
+      continue;
+    }
+
+    let current = root;
+    const prefixParts: string[] = [];
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const seg = parts[i] || "(empty)";
+      prefixParts.push(seg);
+      const folderId = `folder:${prefixParts.join(delimiter)}`;
+      let next = current.folders.get(seg);
+      if (!next) {
+        next = { id: folderId, name: seg, folders: new Map(), leaves: [] };
+        current.folders.set(seg, next);
+      }
+      current = next;
+    }
+
+    const leafName = parts[parts.length - 1] || entry.key;
+    current.leaves.push({
+      kind: "key",
+      id: `key:${entry.key}`,
+      name: leafName,
+      entry,
+    });
+  }
+
+  return finalizeFolder(root);
+}
+
+export function openRedisKeyTab(connection: ActiveConnection, key: string) {
+  const id = JSON.stringify([
+    connection.profileId,
+    "redis_key",
+    connection.database ?? "db0",
+    key,
+  ]);
+  useWorkspaceStore.getState().openTab({
+    id,
+    type: "redis_key",
+    title: key,
+    profileId: connection.profileId,
+    connectionId: connection.connectionId,
+    disconnected: false,
+    key,
+    database: connection.database ?? "db0",
+  });
+}
+
+export function openRedisConsoleTab(
+  connection: ActiveConnection,
+  commandText = "",
+  paneId?: string,
+) {
+  useWorkspaceStore.getState().openTab(
+    {
+      id: crypto.randomUUID(),
+      type: "redis_console",
+      title: "Redis Console",
+      profileId: connection.profileId,
+      connectionId: connection.connectionId,
+      disconnected: false,
+      commandText,
+    },
+    paneId,
+  );
+}

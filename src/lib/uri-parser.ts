@@ -1,7 +1,7 @@
 import type { SslMode } from './ipc';
 
 export interface ParsedConnectionUri {
-  engine: 'postgres' | 'mysql';
+  engine: 'postgres' | 'mysql' | 'redis';
   host: string;
   port: number;
   username?: string;
@@ -31,11 +31,13 @@ export function parseConnectionUri(uri: string): ParsedConnectionUri | null {
     if (!authority) return null;
     const url = new URL(value);
     const engine = url.protocol === 'postgres:' || url.protocol === 'postgresql:' ? 'postgres'
-      : url.protocol === 'mysql:' || url.protocol === 'mariadb:' ? 'mysql' : undefined;
+      : url.protocol === 'mysql:' || url.protocol === 'mariadb:' ? 'mysql'
+      : url.protocol === 'redis:' || url.protocol === 'rediss:' ? 'redis' : undefined;
     if (!engine || !url.hostname || url.hash) return null;
 
     const host = decodeURIComponent(url.hostname).replace(/^\[|\]$/g, '');
-    const port = url.port ? Number(url.port) : engine === 'postgres' ? 5432 : 3306;
+    const defaultPort = engine === 'postgres' ? 5432 : engine === 'mysql' ? 3306 : 6379;
+    const port = url.port ? Number(url.port) : defaultPort;
     if (!host || port < 1) return null;
     const parsed: ParsedConnectionUri = { engine, host, port };
     if (url.username) parsed.username = decodeURIComponent(url.username);
@@ -45,7 +47,8 @@ export function parseConnectionUri(uri: string): ParsedConnectionUri | null {
     }
     const database = url.pathname.slice(1);
     if (database) parsed.database = decodeURIComponent(database);
-    const sslMode = parseSslMode(url.searchParams.get('sslmode') ?? url.searchParams.get('ssl-mode'));
+    const sslMode = parseSslMode(url.searchParams.get('sslmode') ?? url.searchParams.get('ssl-mode'))
+      ?? (url.protocol === 'rediss:' ? 'require' : url.protocol === 'redis:' ? 'disable' : undefined);
     if (sslMode) parsed.sslMode = sslMode;
     return parsed;
   } catch {
