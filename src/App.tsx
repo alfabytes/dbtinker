@@ -14,6 +14,7 @@ import { useConnectionsStore } from "./state/connections";
 import { useWorkspaceStore } from "./state/workspace";
 import { useStagedEditsStore } from "./state/staged-edits";
 import { ConnectionBar } from "./components/ConnectionBar/ConnectionBar";
+import { ConnectionRail } from "./components/ConnectionRail/ConnectionRail";
 import {
   ConnectionModal,
   type ConnectionFormMode,
@@ -128,6 +129,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [busy, setBusy] = useState(false);
   const [switchingDatabase, setSwitchingDatabase] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [showHome, setShowHome] = useState(false);
   const [modalMessage, setModalMessage] = useState("");
   const [prompt, setPrompt] = useState<Prompt>();
   const attempt = useRef<Attempt | null>(null);
@@ -327,6 +329,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
               .refreshDatabases(connection.connectionId)
               .catch(report);
           }
+          setShowHome(false);
         }
         setEditor(undefined);
         closeManager();
@@ -684,6 +687,12 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                 : {}),
             });
         }
+        if (
+          Object.keys(useConnectionsStore.getState().openConnections).length ===
+          0
+        ) {
+          setShowHome(false);
+        }
         await useWorkspaceStore.getState().flushWorkspace();
       }
       return true;
@@ -898,161 +907,198 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           });
       }
     }
-  const hasOpenConnections =
-    Object.keys(connections.openConnections).length > 0;
+  const openConnectionList = Object.values(connections.openConnections);
+  const hasOpenConnections = openConnectionList.length > 0;
+  const connectedProfileIds = new Set(
+    openConnectionList.map((entry) => entry.profileId),
+  );
+  const startScreenElement = (
+    <StartScreen
+      profiles={connections.profiles}
+      connectedProfileIds={connectedProfileIds}
+      busy={busy}
+      theme={workspace.theme}
+      notice={editor && notice === modalMessage ? "" : notice}
+      editingProfileId={editor?.isNew ? undefined : editor?.profile?.id}
+      onStartNew={() => setPickerModal("type")}
+      onStartImportUrl={() => setPickerModal("url")}
+      onEditProfile={(profile) => {
+        cancelAttempt();
+        setModalMessage("");
+        setEditor({ profile, initialMode: "form" });
+      }}
+      onConnectProfile={(profileId) => {
+        const live = openConnectionList.find(
+          (entry) => entry.profileId === profileId,
+        );
+        if (live) {
+          connections.setActiveConnection(live.connectionId);
+          setShowHome(false);
+          return;
+        }
+        reconnect(profileId);
+      }}
+      onDeleteProfile={(profileId) => {
+        const target = connections.profiles.find(
+          (entry) => entry.id === profileId,
+        );
+        if (target) void deleteProfile(target);
+      }}
+      onToggleTheme={toggleTheme}
+      onDismissNotice={() => setNotice("")}
+    />
+  );
   return (
     <div className="app-shell" aria-busy={!ready || busy}>
       {!ready ? (
         <div className="loading-state">Opening workspace…</div>
       ) : !hasOpenConnections ? (
-        <StartScreen
-          profiles={connections.profiles}
-          busy={busy}
-          theme={workspace.theme}
-          notice={editor && notice === modalMessage ? "" : notice}
-          editingProfileId={editor?.isNew ? undefined : editor?.profile?.id}
-          onStartNew={() => setPickerModal("type")}
-          onStartImportUrl={() => setPickerModal("url")}
-          onEditProfile={(profile) => {
-            cancelAttempt();
-            setModalMessage("");
-            setEditor({ profile, initialMode: "form" });
-          }}
-          onConnectProfile={(profileId) => reconnect(profileId)}
-          onDeleteProfile={(profileId) => {
-            const target = connections.profiles.find(
-              (entry) => entry.id === profileId,
-            );
-            if (target) void deleteProfile(target);
-          }}
-          onToggleTheme={toggleTheme}
-          onDismissNotice={() => setNotice("")}
-        />
+        startScreenElement
       ) : (
         <>
-          <ConnectionBar
-            connections={Object.values(connections.openConnections)}
-            activeId={connections.activeConnectionId}
-            sidebarOpen={workspace.sidebarOpen}
-            onActivate={connections.setActiveConnection}
-            onConnect={() => setManagerOpen(true)}
-            onEdit={() => {
-              const profile = connections.profiles.find(
-                (profile) => profile.id === active?.profileId,
-              );
-              if (profile) {
-                setEditor({ profile });
-                setModalMessage("");
-              }
-            }}
-            onDropDatabase={() => {
-              if (active && !active.readOnly) {
-                setDdlModal({ kind: "drop-db" });
-              }
-            }}
-            onDisconnect={() => {
-              if (active) {
-                setDdlModal(null);
-                void disconnect(active.connectionId);
-              }
-            }}
-            onDisconnectConnection={(id) => {
-              if (active?.connectionId === id) setDdlModal(null);
-              void disconnect(id);
-            }}
-            onSearch={() => setPaletteOpen(true)}
-            onToggleTheme={toggleTheme}
-            onToggleSidebar={toggleSidebar}
-          />
-          {notice && (
-            <div role="status" className="app-notice">
-              <span>{notice}</span>
-              <button
-                onClick={() => setNotice("")}
-                aria-label="Dismiss message"
-              >
-                ×
-              </button>
-            </div>
-          )}
-          <div className="app-body">
-            {workspace.sidebarOpen && (
-              <SchemaSidebar
-                connection={active}
-                schema={
-                  active
-                    ? connections.schemaCache[active.connectionId]
-                    : undefined
-                }
-                databases={
-                  active
-                    ? connections.databasesCache[active.connectionId]
-                    : undefined
-                }
-                switchingDatabase={switchingDatabase}
-                refreshing={refreshing}
-                savedQueries={connections.savedQueries}
-                onRefresh={() => void refresh()}
-                onSwitchDatabase={(database) => {
-                  if (active) void switchDatabase(active.connectionId, database);
-                }}
-                onCreateDatabase={() => {
-                  if (active && !active.readOnly) {
-                    setDdlModal({ kind: "create-db" });
-                  }
-                }}
-                onCreateTable={() => {
-                  if (active && !active.readOnly) {
-                    setDdlModal({ kind: "create-table" });
-                  }
-                }}
-                onTableAction={(action, schema, table) => {
-                  if (!active || active.readOnly) return;
-                  const matchingTabs = Object.values(
-                    useWorkspaceStore.getState().tabs,
-                  ).filter(
-                    (tab) =>
-                      tab.type === "table" &&
-                      tab.connectionId === active.connectionId &&
-                      tab.table === table &&
-                      (!schema || !tab.schema || tab.schema === schema),
-                  );
-                  const commits = useStagedEditsStore.getState().commits;
-                  if (matchingTabs.some((t) => commits[t.id]?.pending)) {
-                    setNotice(
-                      "A table commit is in progress. Wait for it to finish, then retry.",
-                    );
-                    return;
-                  }
-                  const hasDirty = matchingTabs.some(
-                    (t) => useStagedEditsStore.getState().pendingCount(t.id) > 0,
-                  );
-                  if (
-                    hasDirty &&
-                    !window.confirm(
-                      `Continue? Staged row edits on “${table}” will be discarded.`,
-                    )
-                  ) {
-                    return;
-                  }
-                  setDdlModal({
-                    kind: "table-action",
-                    action,
-                    schema,
-                    table,
-                  });
-                }}
-                onNewConnection={() => setManagerOpen(true)}
-              />
-            )}
-            <SplitWorkspace
-              slots={slots}
-              onReconnect={reconnect}
-              onCloseTab={(paneId, tabId) => void closeTab(paneId, tabId)}
-              onClosePane={(paneId) => void closePane(paneId)}
-              onNewQuery={newQuery}
-              onActivateConnection={connections.setActiveConnection}
+          <div className="app-frame">
+            <ConnectionRail
+              connections={openConnectionList}
+              activeId={connections.activeConnectionId}
+              showingHome={showHome}
+              onShowHome={() => setShowHome(true)}
+              onSelectConnection={(id) => {
+                connections.setActiveConnection(id);
+                setShowHome(false);
+              }}
+              onAddConnection={() => setManagerOpen(true)}
+              onDisconnectConnection={(id) => {
+                if (active?.connectionId === id) setDdlModal(null);
+                void disconnect(id);
+              }}
             />
+            {showHome ? (
+              startScreenElement
+            ) : (
+              <div className="app-workspace">
+                <ConnectionBar
+                  active={active}
+                  sidebarOpen={workspace.sidebarOpen}
+                  onConnect={() => setManagerOpen(true)}
+                  onEdit={() => {
+                    const profile = connections.profiles.find(
+                      (profile) => profile.id === active?.profileId,
+                    );
+                    if (profile) {
+                      setEditor({ profile });
+                      setModalMessage("");
+                    }
+                  }}
+                  onDropDatabase={() => {
+                    if (active && !active.readOnly) {
+                      setDdlModal({ kind: "drop-db" });
+                    }
+                  }}
+                  onDisconnect={() => {
+                    if (active) {
+                      setDdlModal(null);
+                      void disconnect(active.connectionId);
+                    }
+                  }}
+                  onSearch={() => setPaletteOpen(true)}
+                  onToggleTheme={toggleTheme}
+                  onToggleSidebar={toggleSidebar}
+                />
+                {notice && (
+                  <div role="status" className="app-notice">
+                    <span>{notice}</span>
+                    <button
+                      onClick={() => setNotice("")}
+                      aria-label="Dismiss message"
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+                <div className="app-body">
+                  {workspace.sidebarOpen && (
+                    <SchemaSidebar
+                      connection={active}
+                      schema={
+                        active
+                          ? connections.schemaCache[active.connectionId]
+                          : undefined
+                      }
+                      databases={
+                        active
+                          ? connections.databasesCache[active.connectionId]
+                          : undefined
+                      }
+                      switchingDatabase={switchingDatabase}
+                      refreshing={refreshing}
+                      savedQueries={connections.savedQueries}
+                      onRefresh={() => void refresh()}
+                      onSwitchDatabase={(database) => {
+                        if (active)
+                          void switchDatabase(active.connectionId, database);
+                      }}
+                      onCreateDatabase={() => {
+                        if (active && !active.readOnly) {
+                          setDdlModal({ kind: "create-db" });
+                        }
+                      }}
+                      onCreateTable={() => {
+                        if (active && !active.readOnly) {
+                          setDdlModal({ kind: "create-table" });
+                        }
+                      }}
+                      onTableAction={(action, schema, table) => {
+                        if (!active || active.readOnly) return;
+                        const matchingTabs = Object.values(
+                          useWorkspaceStore.getState().tabs,
+                        ).filter(
+                          (tab) =>
+                            tab.type === "table" &&
+                            tab.connectionId === active.connectionId &&
+                            tab.table === table &&
+                            (!schema || !tab.schema || tab.schema === schema),
+                        );
+                        const commits = useStagedEditsStore.getState().commits;
+                        if (matchingTabs.some((t) => commits[t.id]?.pending)) {
+                          setNotice(
+                            "A table commit is in progress. Wait for it to finish, then retry.",
+                          );
+                          return;
+                        }
+                        const hasDirty = matchingTabs.some(
+                          (t) =>
+                            useStagedEditsStore.getState().pendingCount(t.id) >
+                            0,
+                        );
+                        if (
+                          hasDirty &&
+                          !window.confirm(
+                            `Continue? Staged row edits on “${table}” will be discarded.`,
+                          )
+                        ) {
+                          return;
+                        }
+                        setDdlModal({
+                          kind: "table-action",
+                          action,
+                          schema,
+                          table,
+                        });
+                      }}
+                      onNewConnection={() => setManagerOpen(true)}
+                    />
+                  )}
+                  <SplitWorkspace
+                    slots={slots}
+                    onReconnect={reconnect}
+                    onCloseTab={(paneId, tabId) => void closeTab(paneId, tabId)}
+                    onClosePane={(paneId) => void closePane(paneId)}
+                    onNewQuery={newQuery}
+                    onActivateConnection={connections.setActiveConnection}
+                  />
+                </div>
+              </div>
+            )}
           </div>
           {managerOpen && !editor && !prompt && !pickerModal && (
             <Modal title="Connections" onCancel={closeManager} flushBody>
@@ -1093,15 +1139,16 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={busy || isActive}
+                            disabled={busy || (isActive && !showHome)}
                             onClick={() => {
                               connections.setActiveConnection(
                                 live.connectionId,
                               );
+                              setShowHome(false);
                               closeManager();
                             }}
                           >
-                            {isActive ? "Active" : "Switch"}
+                            {isActive && !showHome ? "Active" : "Switch"}
                           </Button>
                           <Button
                             size="sm"

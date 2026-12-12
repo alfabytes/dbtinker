@@ -1460,10 +1460,29 @@ it("opens multiple databases in one window, syncs sidebar on tab focus, and disc
   });
   fireEvent.click(await within(sidebar).findByRole("button", { name: "users" }));
 
-  // Open Connections modal via compact '+' button in ConnectionBar
+  // Open Home from the top of the left ConnectionRail without disconnecting Local PG
+  const rail = screen.getByRole("navigation", { name: "Open connections" });
+  expect(within(rail).getByText("L")).toBeTruthy();
+  fireEvent.click(within(rail).getByRole("button", { name: "Home" }));
+  expect(await screen.findByText("Welcome to dbtinker")).toBeTruthy();
+  expect(
+    within(rail).getByRole("button", { name: "Home" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(
+    within(screen.getByRole("region", { name: "Saved connections" })).getByText(
+      "Connected",
+    ),
+  ).toBeTruthy();
+
+  // Clicking the open Local tile in the rail returns directly to the live workspace
+  fireEvent.click(within(rail).getByRole("button", { name: "Local (pg_demo)" }));
+  expect(screen.queryByText("Welcome to dbtinker")).toBeNull();
   const banner = screen.getByRole("banner");
+  expect(within(banner).getByText("/ pg_demo")).toBeTruthy();
+
+  // Open Connections modal via '+' button in the left rail
   fireEvent.click(
-    within(banner).getByRole("button", { name: "Open another connection" }),
+    within(rail).getByRole("button", { name: "Open another connection" }),
   );
   const modal = await screen.findByRole("dialog", { name: "Connections" });
   expect(within(modal).getByText("Connected")).toBeTruthy();
@@ -1481,29 +1500,34 @@ it("opens multiple databases in one window, syncs sidebar on tab focus, and disc
       "mysql-live",
     ),
   );
-  expect(within(banner).getByText("/ pg_demo")).toBeTruthy();
+  expect(within(rail).getByText("LM")).toBeTruthy();
   expect(within(banner).getByText("/ shop_db")).toBeTruthy();
 
   // Open a table from Local MySQL; both tabs display their connection origin
+  const liveSidebar = await screen.findByRole("complementary", {
+    name: "Schema browser",
+  });
   fireEvent.click(
-    await within(sidebar).findByRole("button", { name: "orders" }),
+    await within(liveSidebar).findByRole("button", { name: "orders" }),
   );
   const pgTab = screen.getByRole("tab", { name: /users.*Local/ });
   const mysqlTab = screen.getByRole("tab", { name: /orders.*Local MySQL/ });
   expect(pgTab).toBeTruthy();
   expect(mysqlTab).toBeTruthy();
 
-  // Clicking the Postgres tab auto-syncs the sidebar back to Local PG
+  // Clicking the Postgres tab auto-syncs the sidebar & rail back to Local PG
   fireEvent.click(pgTab);
   await waitFor(() =>
     expect(useConnectionsStore.getState().activeConnectionId).toBe("live"),
   );
   expect(
-    await within(sidebar).findByRole("button", { name: "users" }),
+    await within(liveSidebar).findByRole("button", { name: "users" }),
   ).toBeTruthy();
 
-  // Clicking Local MySQL pill switches sidebar without closing/changing active tab
-  fireEvent.click(within(banner).getByRole("button", { name: /^Local MySQL/ }));
+  // Clicking Local MySQL tile in rail switches sidebar without closing/changing active tab
+  fireEvent.click(
+    within(rail).getByRole("button", { name: "Local MySQL (shop_db)" }),
+  );
   expect(useConnectionsStore.getState().activeConnectionId).toBe("mysql-live");
   expect(pgTab.getAttribute("aria-selected")).toBe("true");
 
@@ -1511,9 +1535,9 @@ it("opens multiple databases in one window, syncs sidebar on tab focus, and disc
   fireEvent.click(pgTab);
   expect(useConnectionsStore.getState().activeConnectionId).toBe("live");
 
-  // Disconnect Local MySQL directly via its pill '×' while Local PG stays connected
+  // Disconnect Local MySQL directly via its rail tile '×' while Local PG stays connected
   fireEvent.click(
-    within(banner).getByRole("button", { name: "Disconnect Local MySQL" }),
+    within(rail).getByRole("button", { name: "Disconnect Local MySQL" }),
   );
   await waitFor(() =>
     expect(disconnectSpy).toHaveBeenCalledWith("mysql-live"),

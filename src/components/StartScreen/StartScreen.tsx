@@ -17,6 +17,7 @@ import "./start-screen.css";
 
 export interface StartScreenProps {
   profiles: ConnectionProfile[];
+  connectedProfileIds?: ReadonlySet<string>;
   busy: boolean;
   theme: ThemePreference;
   notice: string;
@@ -72,6 +73,7 @@ function matchesFilter(profile: ConnectionProfile, query: string): boolean {
 
 export function StartScreen({
   profiles,
+  connectedProfileIds,
   busy,
   theme,
   notice,
@@ -174,7 +176,16 @@ export function StartScreen({
                           }}
                         />
                         <span className="start-item-copy">
-                          <span className="start-item-name">{profile.name}</span>
+                          <span className="flex items-center gap-1.5">
+                            <span className="start-item-name">
+                              {profile.name}
+                            </span>
+                            {connectedProfileIds?.has(profile.id) && (
+                              <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
+                                Connected
+                              </span>
+                            )}
+                          </span>
                           <span className="start-item-sub">
                             {profileSubtitle(profile)}
                           </span>
@@ -245,7 +256,16 @@ export function StartScreen({
                         }}
                       />
                       <span className="start-item-copy">
-                        <span className="start-item-name">{profile.name}</span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="start-item-name">
+                            {profile.name}
+                          </span>
+                          {connectedProfileIds?.has(profile.id) && (
+                            <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
+                              Connected
+                            </span>
+                          )}
+                        </span>
                         <span className="start-item-sub">
                           {formatRelativeTime(
                             profile.lastConnectedAt!,

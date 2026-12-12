@@ -1,6 +1,10 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConnectionBar } from "../ConnectionBar/ConnectionBar";
+import {
+  ConnectionRail,
+  connectionInitials,
+} from "../ConnectionRail/ConnectionRail";
 import { ConnectionModal } from "../ConnectionModal/ConnectionModal";
 import { SshHostKeyModal } from "../ConnectionModal/SshHostKeyModal";
 import { SchemaSidebar } from "../SchemaSidebar/SchemaSidebar";
@@ -585,50 +589,69 @@ it("animates the sidebar refresh button for at least one rotation across Postgre
   }
 });
 
-it("renders multi-connection pills with active DB labels, quick disconnect, and '+' add button in ConnectionBar", () => {
-  const onActivate = vi.fn();
-  const onConnect = vi.fn();
+it("renders ConnectionRail with Home at top, monogram tiles, '+' add button, and minimal ConnectionBar header", () => {
+  expect(connectionInitials("Local")).toBe("L");
+  expect(connectionInitials("Local MySQL")).toBe("LM");
+  expect(connectionInitials("prod_db_main")).toBe("PD");
+  expect(connectionInitials("   ")).toBe("?");
+
+  const onShowHome = vi.fn();
+  const onSelectConnection = vi.fn();
+  const onAddConnection = vi.fn();
   const onDisconnectConnection = vi.fn();
 
+  const pgConn = {
+    connectionId: "pg-1",
+    profileId: "p1",
+    name: "Local",
+    engine: "postgres" as const,
+    database: "app_db",
+    readOnly: false,
+    envTag: { label: "Dev", color: "#34a873" },
+  };
+  const sqConn = {
+    connectionId: "sq-1",
+    profileId: "p2",
+    name: "Cache SQLite",
+    engine: "sqlite" as const,
+    database: "/tmp/cache.db",
+    readOnly: true,
+  };
+
   render(
-    <ConnectionBar
-      connections={[
-        {
-          connectionId: "pg-1",
-          profileId: "p1",
-          name: "Local PG",
-          engine: "postgres",
-          database: "app_db",
-          readOnly: false,
-          envTag: { label: "Dev", color: "#34a873" },
-        },
-        {
-          connectionId: "sq-1",
-          profileId: "p2",
-          name: "Cache SQLite",
-          engine: "sqlite",
-          database: "/tmp/cache.db",
-          readOnly: true,
-        },
-      ]}
-      activeId="pg-1"
-      sidebarOpen={true}
-      onActivate={onActivate}
-      onConnect={onConnect}
-      onEdit={vi.fn()}
-      onDisconnect={vi.fn()}
-      onDisconnectConnection={onDisconnectConnection}
-      onSearch={vi.fn()}
-      onToggleTheme={vi.fn()}
-      onToggleSidebar={vi.fn()}
-    />,
+    <div>
+      <ConnectionRail
+        connections={[pgConn, sqConn]}
+        activeId="pg-1"
+        showingHome={false}
+        onShowHome={onShowHome}
+        onSelectConnection={onSelectConnection}
+        onAddConnection={onAddConnection}
+        onDisconnectConnection={onDisconnectConnection}
+      />
+      <ConnectionBar
+        active={pgConn}
+        sidebarOpen={true}
+        onConnect={vi.fn()}
+        onEdit={vi.fn()}
+        onDisconnect={vi.fn()}
+        onSearch={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onToggleSidebar={vi.fn()}
+      />
+    </div>,
   );
 
+  expect(screen.getByText("L")).toBeTruthy();
+  expect(screen.getByText("CS")).toBeTruthy();
   expect(screen.getByText("/ app_db")).toBeTruthy();
   expect(screen.queryByText("/ /tmp/cache.db")).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: /^Cache SQLite/ }));
-  expect(onActivate).toHaveBeenCalledWith("sq-1");
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  expect(onShowHome).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("button", { name: "Cache SQLite" }));
+  expect(onSelectConnection).toHaveBeenCalledWith("sq-1");
 
   fireEvent.click(
     screen.getByRole("button", { name: "Disconnect Cache SQLite" }),
@@ -638,7 +661,7 @@ it("renders multi-connection pills with active DB labels, quick disconnect, and 
   fireEvent.click(
     screen.getByRole("button", { name: "Open another connection" }),
   );
-  expect(onConnect).toHaveBeenCalledOnce();
+  expect(onAddConnection).toHaveBeenCalledOnce();
 });
 
 it("shows tab connection origin badges only when multiple connections exist and syncs active connection on tab click", () => {

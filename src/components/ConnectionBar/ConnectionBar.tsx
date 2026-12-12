@@ -1,36 +1,33 @@
-import { LockKeyhole, PanelLeft, Plus, Search, SunMoon, X } from "lucide-react";
+import { LockKeyhole, PanelLeft, Search, SunMoon } from "lucide-react";
 import type { ActiveConnection } from "../../lib/ipc";
 import { Button } from "@/components/ui/button";
+
 export function ConnectionBar({
-  connections,
-  activeId,
+  active,
   sidebarOpen,
-  onActivate,
   onConnect,
   onEdit,
   onDropDatabase,
   onDisconnect,
-  onDisconnectConnection,
   onSearch,
   onToggleTheme,
   onToggleSidebar,
 }: {
-  connections: ActiveConnection[];
-  activeId: string | null;
+  active?: ActiveConnection;
   sidebarOpen: boolean;
-  onActivate: (id: string) => void;
   onConnect: () => void;
   onEdit: () => void;
   onDropDatabase?: () => void;
   onDisconnect: () => void;
-  onDisconnectConnection?: (id: string) => void;
   onSearch: () => void;
   onToggleTheme: () => void;
   onToggleSidebar: () => void;
 }) {
-  const active = connections.find(
-    (connection) => connection.connectionId === activeId,
-  );
+  const dbLabel =
+    active && active.engine !== "sqlite" && active.database
+      ? active.database
+      : undefined;
+
   return (
     <header
       className="connection-bar"
@@ -47,69 +44,24 @@ export function ConnectionBar({
       >
         <PanelLeft size={16} />
       </Button>
-      <div className="connection-list" aria-label="Open connections">
-        {connections.map((connection) => {
-          const isActive = activeId === connection.connectionId;
-          const dbLabel =
-            connection.engine !== "sqlite" && connection.database
-              ? connection.database
-              : undefined;
-          return (
-            <div
-              key={connection.connectionId}
-              className={`connection-pill-group ${isActive ? "active" : ""}`}
-            >
-              <button
-                type="button"
-                className={`connection-pill ${isActive ? "active" : ""}`}
-                aria-pressed={isActive}
-                title={
-                  dbLabel
-                    ? `${connection.name} / ${dbLabel}`
-                    : connection.name
-                }
-                onClick={() => onActivate(connection.connectionId)}
-              >
-                <span
-                  className="env-dot"
-                  style={{
-                    backgroundColor: connection.envTag?.color ?? "var(--muted)",
-                  }}
-                />
-                <span className="connection-pill-name">{connection.name}</span>
-                {dbLabel && (
-                  <span className="connection-pill-db">/ {dbLabel}</span>
-                )}
-                {connection.readOnly && (
-                  <LockKeyhole size={12} aria-label="Read-only" />
-                )}
-              </button>
-              {onDisconnectConnection && (
-                <button
-                  type="button"
-                  className="connection-pill-close"
-                  aria-label={`Disconnect ${connection.name}`}
-                  title={`Disconnect ${connection.name}`}
-                  onClick={() => onDisconnectConnection(connection.connectionId)}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="icon-button connection-add"
-        aria-label="Open another connection"
-        title="Open another connection"
-        onClick={onConnect}
-      >
-        <Plus size={14} aria-hidden="true" />
-      </Button>
+      {active && (
+        <div
+          className="connection-active-badge"
+          title={dbLabel ? `${active.name} / ${dbLabel}` : active.name}
+        >
+          <span
+            className="env-dot"
+            style={{
+              backgroundColor: active.envTag?.color ?? "var(--muted)",
+            }}
+          />
+          <span className="connection-pill-name">{active.name}</span>
+          {dbLabel && <span className="connection-pill-db">/ {dbLabel}</span>}
+          {active.readOnly && (
+            <LockKeyhole size={12} aria-label="Read-only" />
+          )}
+        </div>
+      )}
       {active && (
         <details className="connection-menu">
           <summary aria-label="Connection actions">•••</summary>
