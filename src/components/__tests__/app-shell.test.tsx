@@ -18,6 +18,7 @@ import {
 import { useWorkspaceStore } from "../../state/workspace";
 import { useConnectionsStore } from "../../state/connections";
 import { useStagedEditsStore } from "../../state/staged-edits";
+import { toast } from "../../state/toast";
 import App from "../../App";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -53,6 +54,7 @@ beforeEach(() => {
     .getState()
     .restoreWorkspace({ tabs: [], sidebarOpen: true });
   useStagedEditsStore.setState({ tabs: {}, commits: {}, closingTabs: {} });
+  toast.clear();
   vi.spyOn(ipc, "listProfiles").mockResolvedValue([profile]);
   vi.spyOn(ipc, "keychainStatus").mockResolvedValue({ available: false });
   vi.spyOn(ipc, "listSavedQueries").mockResolvedValue([]);

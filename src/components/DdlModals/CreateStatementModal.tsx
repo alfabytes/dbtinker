@@ -3,6 +3,7 @@ import { Check, Code2, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Modal } from "../ConnectionModal/Modal";
 import { ipc, type ActiveConnection } from "../../lib/ipc";
+import { toast } from "../../state/toast";
 import { errorText } from "../DataGrid/cells";
 
 export function CreateStatementModal({
@@ -73,6 +74,7 @@ export function CreateStatementModal({
       .writeText(sql)
       .then(() => {
         setCopied(true);
+        toast.success("CREATE statement copied to clipboard");
         if (copyTimer.current !== null) {
           window.clearTimeout(copyTimer.current);
         }

@@ -33,6 +33,7 @@ import {
 import { resolveTheme, watchTheme, type Theme } from "../../lib/themes";
 import { useConnectionsStore } from "../../state/connections";
 import { useWorkspaceStore } from "../../state/workspace";
+import { toast } from "../../state/toast";
 import { errorText } from "../DataGrid/cells";
 import { ResultPane } from "./ResultPane";
 import { SaveQueryModal } from "./SaveQueryModal";
@@ -957,6 +958,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
               .updateTab(tab.id, { title: saved.title, sql: saved.sql });
             notifyRuntime(runtime);
             setSaveOpen(false);
+            toast.success(`Saved query "${saved.title}"`);
           }}
         />
       )}

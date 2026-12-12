@@ -4,6 +4,7 @@ import type { CellValue, ColumnInfo } from "../../lib/ipc";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Modal } from "../ConnectionModal/Modal";
+import { toast } from "../../state/toast";
 import { cellText, errorText, parseCellInput } from "./cells";
 
 export function CellEditorModal({
@@ -68,6 +69,7 @@ export function CellEditorModal({
       .writeText(input)
       .then(() => {
         setCopied(true);
+        toast.success("Copied to clipboard");
         if (copyTimer.current !== null) {
           window.clearTimeout(copyTimer.current);
         }

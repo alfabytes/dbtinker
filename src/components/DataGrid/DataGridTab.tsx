@@ -30,6 +30,7 @@ import {
   ipc,
   type CellValue,
   type ColumnInfo,
+  type CommitSummary,
   type ForeignKeyInfo,
   type RowKey,
   type SortSpec,
@@ -39,6 +40,7 @@ import {
 } from "../../lib/ipc";
 import { useConnectionsStore } from "../../state/connections";
 import { stagedRowId, useStagedEditsStore } from "../../state/staged-edits";
+import { toast } from "../../state/toast";
 import { useWorkspaceStore } from "../../state/workspace";
 import { Modal } from "../ConnectionModal/Modal";
 import { CellRenderer } from "./CellRenderer";
@@ -115,6 +117,18 @@ function ColumnTypeIcon({ dataType }: { dataType: string }) {
   }
   return <Type {...props} />;
 }
+function formatCommitSummary(summary?: CommitSummary): string {
+  if (!summary) return "Changes committed";
+  const parts: string[] = [];
+  if (summary.inserted > 0) parts.push(`${summary.inserted} inserted`);
+  if (summary.updated > 0) parts.push(`${summary.updated} updated`);
+  if (summary.deleted > 0) parts.push(`${summary.deleted} deleted`);
+  const detail = parts.length ? `Committed ${parts.join(", ")}` : "Changes committed";
+  return typeof summary.elapsedMs === "number"
+    ? `${detail} (${summary.elapsedMs}ms)`
+    : detail;
+}
+
 export function DataGridTab({ tab }: { tab: TableTab }) {
   const pageSizeId = useId();
   const [view, setView] = useState<"data" | "structure">(
@@ -207,7 +221,9 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       .catch((reason) => {
         if (version === loadVersion.current && mounted.current) {
           setPage(undefined);
-          setError(errorText(reason));
+          const message = errorText(reason);
+          setError(message);
+          toast.error(message);
         }
       })
       .finally(() => {
@@ -335,11 +351,24 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       return false;
     setError("");
     cancelEdit();
-    return useStagedEditsStore
+    let summary: CommitSummary | undefined;
+    const ok = await useStagedEditsStore
       .getState()
-      .commitTab(tab.id, (ops) =>
-        ipc.commitStagedChanges(tab.connectionId!, tab.schema, tab.table, ops),
-      );
+      .commitTab(tab.id, async (ops) => {
+        summary = await ipc.commitStagedChanges(
+          tab.connectionId!,
+          tab.schema,
+          tab.table,
+          ops,
+        );
+      });
+    if (ok) {
+      toast.success(formatCommitSummary(summary));
+    } else {
+      const commitErr = useStagedEditsStore.getState().commits[tab.id]?.error;
+      if (commitErr) toast.error(errorText(commitErr));
+    }
+    return ok;
   }
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -388,7 +417,9 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       );
       if (mounted.current) setPreview(sql);
     } catch (reason) {
-      if (mounted.current) setError(errorText(reason));
+      const message = errorText(reason);
+      if (mounted.current) setError(message);
+      toast.error(message);
     } finally {
       busyRef.current = false;
       if (mounted.current) setBusy(false);
@@ -444,8 +475,11 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
           mode: shouldUseTextModal(column, full) ? "modal" : "inline",
         });
     } catch (reason) {
-      if (mounted.current && requestId === editRequest.current)
-        setError(errorText(reason));
+      if (mounted.current && requestId === editRequest.current) {
+        const message = errorText(reason);
+        setError(message);
+        toast.error(message);
+      }
     }
   }
   function saveCell(value: CellValue, move?: "next" | "prev") {
@@ -518,11 +552,6 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       role="region"
       aria-label={`${tab.table} data`}
     >
-      {error && !transition && (
-        <div className="grid-error" role="alert">
-          {error}
-        </div>
-      )}
       {view === "structure" ? (
         <StructureView tab={tab} onDirtyChange={setStructureDirty} />
       ) : (

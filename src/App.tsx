@@ -15,6 +15,8 @@ import { resolveTheme, watchTheme } from "./lib/themes";
 import { useConnectionsStore } from "./state/connections";
 import { useWorkspaceStore } from "./state/workspace";
 import { useStagedEditsStore } from "./state/staged-edits";
+import { toast } from "./state/toast";
+import { Toaster } from "@/components/ui/toaster";
 import { ConnectionBar } from "./components/ConnectionBar/ConnectionBar";
 import { ConnectionRail } from "./components/ConnectionRail/ConnectionRail";
 import {
@@ -1351,6 +1353,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           connection={active}
           onCreated={async (database, switchAfter) => {
             setDdlModal(null);
+            toast.success(`Database "${database}" created`);
             try {
               await useConnectionsStore
                 .getState()
@@ -1371,6 +1374,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           databases={connections.databasesCache[active.connectionId] ?? []}
           onDropped={async () => {
             setDdlModal(null);
+            toast.success("Database dropped");
             try {
               await useConnectionsStore
                 .getState()
@@ -1390,6 +1394,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           ).map((s) => s.name)}
           onCreated={async (schemaName, tableName) => {
             setDdlModal(null);
+            toast.success(`Table "${tableName}" created`);
             try {
               await useConnectionsStore
                 .getState()
@@ -1421,6 +1426,13 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           onCompleted={async (newName) => {
             const target = ddlModal;
             setDdlModal(null);
+            if (target.action === "rename" && newName) {
+              toast.success(`Renamed table "${target.table}" to "${newName}"`);
+            } else if (target.action === "truncate") {
+              toast.success(`Truncated table "${target.table}"`);
+            } else if (target.action === "drop") {
+              toast.success(`Dropped table "${target.table}"`);
+            }
             try {
               const matchingTabs = Object.values(
                 useWorkspaceStore.getState().tabs,
@@ -1506,6 +1518,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           onClose={() => setDdlModal(null)}
         />
       )}
+      <Toaster />
     </div>
   );
 }

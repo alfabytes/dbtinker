@@ -16,6 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Modal } from "../ConnectionModal/Modal";
+import { toast } from "../../state/toast";
 import { errorText } from "./cells";
 
 export function ExportModal({
@@ -95,6 +96,9 @@ export function ExportModal({
       if (alive.current) {
         setRows(result.rowsExported);
         setStatus(`Saved to ${result.destPath}`);
+        toast.success(
+          `Exported ${result.rowsExported.toLocaleString()} rows`,
+        );
       }
     } catch (reason) {
       if (alive.current) {

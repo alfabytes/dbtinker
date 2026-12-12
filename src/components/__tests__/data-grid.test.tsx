@@ -22,6 +22,8 @@ import {
 import { useStagedEditsStore } from "../../state/staged-edits";
 import { useConnectionsStore } from "../../state/connections";
 import { useWorkspaceStore } from "../../state/workspace";
+import { toast } from "../../state/toast";
+import { Toaster } from "../ui/toaster";
 import { save } from "@tauri-apps/plugin-dialog";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -58,6 +60,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1400);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
   useStagedEditsStore.setState({ tabs: {}, commits: {}, closingTabs: {} });
+  toast.clear();
   useWorkspaceStore
     .getState()
     .restoreWorkspace({ tabs: [], sidebarOpen: true });
@@ -166,7 +169,12 @@ it("stages, previews and retains edits on commit failure, then commits with Cmd+
     kind: "sql",
     data: { message: "constraint failed" },
   });
-  render(<DataGridTab tab={tab} />);
+  render(
+    <>
+      <DataGridTab tab={tab} />
+      <Toaster />
+    </>,
+  );
   await editName();
   expect(screen.getByText("1 pending change")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Preview SQL" }));
@@ -186,6 +194,7 @@ it("stages, previews and retains edits on commit failure, then commits with Cmd+
   await waitFor(() =>
     expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(0),
   );
+  expect(await screen.findByText(/Committed 1 updated/i)).toBeTruthy();
   expect(ipc.commitStagedChanges).toHaveBeenLastCalledWith(
     "live",
     "public",
@@ -838,7 +847,12 @@ it.each(["success", "failure"])(
     await editName();
     fireEvent.click(screen.getByRole("button", { name: "Commit ⌘S" }));
     first.unmount();
-    render(<DataGridTab tab={tab} />);
+    render(
+      <>
+        <DataGridTab tab={tab} />
+        <Toaster />
+      </>,
+    );
     await screen.findByRole("gridcell", { name: "name: Bob" });
     fireEvent.doubleClick(screen.getByRole("gridcell", { name: "name: Bob" }));
     expect(screen.queryByLabelText("Edit name")).toBeNull();

@@ -32,6 +32,7 @@ import {
 } from "../../lib/ipc";
 import { useConnectionsStore } from "../../state/connections";
 import { useStagedEditsStore } from "../../state/staged-edits";
+import { toast } from "../../state/toast";
 import { Modal } from "../ConnectionModal/Modal";
 import { errorText } from "./cells";
 import { REFRESH_SPIN_CLASS, useMinSpin } from "../../lib/useMinSpin";
@@ -194,7 +195,11 @@ export function StructureView({
         if (active) setStructure(value);
       })
       .catch((reason) => {
-        if (active) setError(errorText(reason));
+        if (active) {
+          const message = errorText(reason);
+          setError(message);
+          toast.error(message);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -337,10 +342,15 @@ export function StructureView({
       .writeText(structure.ddl)
       .then(() => {
         setCopied(true);
+        toast.success("DDL copied to clipboard");
         clearTimeout(copyTimer.current);
         copyTimer.current = setTimeout(() => setCopied(false), 1500);
       })
-      .catch((reason) => setError(errorText(reason)));
+      .catch((reason) => {
+        const message = errorText(reason);
+        setError(message);
+        toast.error(message);
+      });
   }
 
   function handleRefresh() {
@@ -449,7 +459,9 @@ export function StructureView({
       }
     } catch (reason) {
       if (mountedRef.current && generationRef.current === gen) {
-        setError(errorText(reason));
+        const message = errorText(reason);
+        setError(message);
+        toast.error(message);
       }
     } finally {
       previewingRef.current = false;
@@ -476,16 +488,21 @@ export function StructureView({
         clearDrafts();
         setRefreshTick((tick) => tick + 1);
       }
+      toast.success(`Updated structure for ${tab.table}`);
       useStagedEditsStore.getState().bumpRevision(tab.id);
       void useConnectionsStore
         .getState()
         .refreshSchema(connectionId)
         .catch((reason) => {
-          if (mountedRef.current) setError(errorText(reason));
+          const message = errorText(reason);
+          if (mountedRef.current) setError(message);
+          toast.error(message);
         });
     } catch (reason) {
       if (mountedRef.current && generationRef.current === gen) {
-        setError(errorText(reason));
+        const message = errorText(reason);
+        setError(message);
+        toast.error(message);
       }
     } finally {
       busyRef.current = false;
@@ -532,16 +549,20 @@ export function StructureView({
 
   return (
     <div className="structure-view flex min-h-0 flex-1 flex-col overflow-hidden">
-      {error && (
-        <div
-          role="alert"
-          className="border-b border-destructive/30 bg-destructive/10 px-6 py-2 text-xs text-destructive"
-        >
-          {error}
-        </div>
-      )}
       {!structure ? (
-        !error && (
+        error ? (
+          <div className="flex flex-col items-start gap-2 px-6 py-6 text-xs text-muted-foreground">
+            <p className="text-destructive">{error}</p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setRefreshTick((tick) => tick + 1)}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : (
           <p role="status" className="px-6 py-6 text-xs text-muted-foreground">
             Loading structure…
           </p>
