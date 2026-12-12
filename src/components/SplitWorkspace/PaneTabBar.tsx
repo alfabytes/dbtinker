@@ -12,6 +12,8 @@ export function PaneTabBar({
   tabs,
   profiles,
   openConnections = {},
+  activeProfileId,
+  activeTabId,
   canClosePane = false,
   onCloseTab,
   onClosePane,
@@ -22,6 +24,8 @@ export function PaneTabBar({
   tabs: Record<string, WorkspaceTab>;
   profiles: ConnectionProfile[];
   openConnections?: Record<string, ActiveConnection>;
+  activeProfileId?: string;
+  activeTabId?: string | null;
   canClosePane?: boolean;
   onCloseTab: (paneId: string, tabId: string) => void;
   onClosePane?: (paneId: string) => void;
@@ -30,20 +34,27 @@ export function PaneTabBar({
 }) {
   const workspace = useWorkspaceStore();
   const staged = useStagedEditsStore();
+  const visibleTabIds = activeProfileId
+    ? pane.tabIds.filter((id) => {
+        const entry = tabs[id];
+        return entry && (!entry.profileId || entry.profileId === activeProfileId);
+      })
+    : pane.tabIds;
+  const effectiveActiveTabId =
+    activeTabId !== undefined ? activeTabId : pane.activeTabId;
   const distinctProfiles = new Set(
-    Object.values(tabs)
-      .map((entry) => entry.profileId)
-      .filter(Boolean),
+    visibleTabIds.map((id) => tabs[id]?.profileId).filter(Boolean),
   );
   const showOrigin =
-    Object.keys(openConnections).length > 1 || distinctProfiles.size > 1;
-  function drop(event: React.DragEvent, index: number) {
+    !activeProfileId &&
+    (Object.keys(openConnections).length > 1 || distinctProfiles.size > 1);
+  function drop(event: React.DragEvent, fullIndex: number) {
     event.preventDefault();
     try {
       const value = JSON.parse(
         event.dataTransfer.getData("application/x-dbtinker-tab"),
       ) as { paneId: string; tabId: string };
-      workspace.moveTab(value.paneId, pane.id, value.tabId, index);
+      workspace.moveTab(value.paneId, pane.id, value.tabId, fullIndex);
     } catch {
       /* Ignore external drags. */
     }
@@ -55,9 +66,10 @@ export function PaneTabBar({
       onDrop={(event) => drop(event, pane.tabIds.length)}
     >
       <div className="pane-tabs" role="tablist" aria-label="Workspace tabs">
-        {pane.tabIds.map((id, index) => {
+        {visibleTabIds.map((id) => {
           const tab = tabs[id];
           if (!tab) return null;
+          const fullIndex = pane.tabIds.indexOf(id);
           const liveConnection =
             !tab.disconnected && tab.connectionId
               ? openConnections[tab.connectionId]
@@ -76,7 +88,7 @@ export function PaneTabBar({
           return (
             <div
               key={id}
-              className={`pane-tab ${pane.activeTabId === id ? "active" : ""}`}
+              className={`pane-tab ${effectiveActiveTabId === id ? "active" : ""}`}
               draggable
               onDragStart={(event) =>
                 event.dataTransfer.setData(
@@ -87,12 +99,12 @@ export function PaneTabBar({
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => {
                 event.stopPropagation();
-                drop(event, index);
+                drop(event, fullIndex);
               }}
             >
               <button
                 role="tab"
-                aria-selected={pane.activeTabId === id}
+                aria-selected={effectiveActiveTabId === id}
                 aria-controls={`content-${pane.id}`}
                 id={`tab-${id}`}
                 title={tooltip}

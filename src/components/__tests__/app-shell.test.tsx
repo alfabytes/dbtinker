@@ -178,7 +178,7 @@ it("reconnects with the edited profile when Connect is chosen for an open databa
   );
 });
 
-it("keeps SplitWorkspace Reconnect overlay for tabs on a disconnected profile while another connection is open", async () => {
+it("isolates restored tabs per profile so connecting Local does not show Other's tabs until Other connects", async () => {
   const secondProfile: ConnectionProfile = {
     id: "other",
     name: "Other",
@@ -223,8 +223,18 @@ it("keeps SplitWorkspace Reconnect overlay for tabs on a disconnected profile wh
   });
   fireEvent.click(within(saved).getByRole("button", { name: "Connect Local" }));
 
-  // Workspace opens for Local while the restored tab for Other stays on the Reconnect overlay
-  fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  // Local workspace shows empty state (does NOT show Other's restored tab)
+  expect(await screen.findByText("Open a table or start a query")).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: /Other query/ })).toBeNull();
+
+  // Connecting Other binds and reveals Other's restored tab inside Other's workspace
+  fireEvent.click(
+    screen.getByRole("button", { name: "Open another connection" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Connections" });
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "Connect Other" }),
+  );
   await waitFor(() =>
     expect(useWorkspaceStore.getState().tabs["sql-other"]).toMatchObject({
       profileId: "other",
@@ -233,6 +243,7 @@ it("keeps SplitWorkspace Reconnect overlay for tabs on a disconnected profile wh
       sql: "SELECT 5",
     }),
   );
+  expect(await screen.findByRole("tab", { name: /Other query/ })).toBeTruthy();
 });
 
 it("retains a supplied database password across missing SSH secrets and fingerprint approval without writing it to a profile", async () => {
@@ -443,7 +454,7 @@ it("guards disconnect using backend SQL activity and returns to Start Screen wit
   fireEvent.click(screen.getByLabelText("Connection actions"));
   fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
   await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql.disconnected).toBe(true),
+    expect(useWorkspaceStore.getState().tabs.sql).toBeUndefined(),
   );
   expect(useConnectionsStore.getState().openConnections.live).toBeUndefined();
   expect(await screen.findByText("Welcome to dbtinker")).toBeTruthy();
@@ -688,7 +699,7 @@ it("proceeds with tab close, disconnect, and app quit even when closeSqlSession 
   fireEvent.click(screen.getByLabelText("Connection actions"));
   fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
   await waitFor(() =>
-    expect(useWorkspaceStore.getState().tabs.sql2.disconnected).toBe(true),
+    expect(useWorkspaceStore.getState().tabs.sql2).toBeUndefined(),
   );
   expect(ipc.disconnectProfile).toHaveBeenCalledWith("live");
 
@@ -1551,39 +1562,40 @@ it("opens multiple databases in one window, syncs sidebar on tab focus, and disc
   expect(within(rail).getByText("LM")).toBeTruthy();
   expect(within(banner).getByText("/ shop_db")).toBeTruthy();
 
-  // Open a table from Local MySQL; both tabs display their connection origin
+  // Open a table from Local MySQL; tabs are isolated per profile (no Local PG tab visible)
   const liveSidebar = await screen.findByRole("complementary", {
     name: "Schema browser",
   });
   fireEvent.click(
     await within(liveSidebar).findByRole("button", { name: "orders" }),
   );
-  const pgTab = screen.getByRole("tab", { name: /users.*Local/ });
-  const mysqlTab = screen.getByRole("tab", { name: /orders.*Local MySQL/ });
-  expect(pgTab).toBeTruthy();
-  expect(mysqlTab).toBeTruthy();
+  expect(screen.getByRole("tab", { name: /orders/ })).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: /users/ })).toBeNull();
 
-  // Clicking the Postgres tab auto-syncs the sidebar & rail back to Local PG
-  fireEvent.click(pgTab);
+  // Switching to Local PG tile in rail switches workspace tabs to Local PG only
+  fireEvent.click(
+    within(rail).getByRole("button", { name: "Local (pg_demo)" }),
+  );
   await waitFor(() =>
     expect(useConnectionsStore.getState().activeConnectionId).toBe("live"),
   );
+  expect(screen.getByRole("tab", { name: /users/ })).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: /orders/ })).toBeNull();
   expect(
     await within(liveSidebar).findByRole("button", { name: "users" }),
   ).toBeTruthy();
 
-  // Clicking Local MySQL tile in rail switches sidebar without closing/changing active tab
+  // Switching back to Local MySQL restores its remembered active tab
   fireEvent.click(
     within(rail).getByRole("button", { name: "Local MySQL (shop_db)" }),
   );
   expect(useConnectionsStore.getState().activeConnectionId).toBe("mysql-live");
-  expect(pgTab.getAttribute("aria-selected")).toBe("true");
+  expect(
+    screen.getByRole("tab", { name: /orders/ }).getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(screen.queryByRole("tab", { name: /users/ })).toBeNull();
 
-  // Re-clicking the already-active Postgres tab still re-syncs the sidebar
-  fireEvent.click(pgTab);
-  expect(useConnectionsStore.getState().activeConnectionId).toBe("live");
-
-  // Disconnect Local MySQL directly via its rail tile '×' while Local PG stays connected
+  // Disconnect Local MySQL via rail '×' -> closes MySQL's tabs and returns to Local PG with its tabs intact
   fireEvent.click(
     within(rail).getByRole("button", { name: "Disconnect Local MySQL" }),
   );
@@ -1594,9 +1606,15 @@ it("opens multiple databases in one window, syncs sidebar on tab focus, and disc
     useConnectionsStore.getState().openConnections["mysql-live"],
   ).toBeUndefined();
   expect(
+    Object.values(useWorkspaceStore.getState().tabs).some(
+      (t) => t.profileId === "mysql-local",
+    ),
+  ).toBe(false);
+  expect(
     useConnectionsStore.getState().openConnections.live,
   ).toBeDefined();
   expect(useConnectionsStore.getState().activeConnectionId).toBe("live");
+  expect(screen.getByRole("tab", { name: /users/ })).toBeTruthy();
 });
 
 it("shows CREATE Statement modal and pre-selected Export modal from sidebar right-click menu", async () => {

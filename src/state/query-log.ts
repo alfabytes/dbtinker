@@ -11,7 +11,7 @@ interface QueryLogState {
   open: boolean;
   height: number;
   push: (entry: QueryLogEntry) => void;
-  clear: () => void;
+  clear: (connectionId?: string) => void;
   setOpen: (open: boolean) => void;
   toggle: () => void;
   setHeight: (height: number) => void;
@@ -28,7 +28,12 @@ export const useQueryLogStore = create<QueryLogState>((set) => ({
         entries: next.length > MAX_ENTRIES ? next.slice(0, MAX_ENTRIES) : next,
       };
     }),
-  clear: () => set({ entries: [] }),
+  clear: (connectionId) =>
+    set((state) => ({
+      entries: connectionId
+        ? state.entries.filter((entry) => entry.connectionId !== connectionId)
+        : [],
+    })),
   setOpen: (open) => set({ open }),
   toggle: () => set((state) => ({ open: !state.open })),
   setHeight: (height) =>

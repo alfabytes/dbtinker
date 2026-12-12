@@ -21,6 +21,7 @@ export interface WorkspaceSlots {
 }
 export interface SplitWorkspaceProps {
   slots?: WorkspaceSlots;
+  activeProfileId?: string;
   onReconnect: (profileId: string, tabId: string) => void;
   onCloseTab: (paneId: string, tabId: string) => void;
   onClosePane?: (paneId: string) => void;
@@ -117,7 +118,27 @@ function WorkspaceNode({
       </div>
     );
   }
-  const tab = node.activeTabId ? workspace.tabs[node.activeTabId] : undefined;
+  const visibleTabIds = props.activeProfileId
+    ? node.tabIds.filter((id) => {
+        const entry = workspace.tabs[id];
+        return (
+          entry && (!entry.profileId || entry.profileId === props.activeProfileId)
+        );
+      })
+    : node.tabIds;
+  const effectiveActiveTabId = props.activeProfileId
+    ? node.activeTabId && visibleTabIds.includes(node.activeTabId)
+      ? node.activeTabId
+      : workspace.activeTabByProfile[props.activeProfileId] &&
+          visibleTabIds.includes(
+            workspace.activeTabByProfile[props.activeProfileId]!,
+          )
+        ? workspace.activeTabByProfile[props.activeProfileId]!
+        : (visibleTabIds[0] ?? null)
+    : node.activeTabId;
+  const tab = effectiveActiveTabId
+    ? workspace.tabs[effectiveActiveTabId]
+    : undefined;
   const connected =
     tab &&
     !tab.disconnected &&
@@ -204,6 +225,8 @@ function WorkspaceNode({
         tabs={workspace.tabs}
         profiles={profiles}
         openConnections={openConnections}
+        activeProfileId={props.activeProfileId}
+        activeTabId={effectiveActiveTabId}
         canClosePane={rootIsSplit}
         onCloseTab={props.onCloseTab}
         onClosePane={props.onClosePane}

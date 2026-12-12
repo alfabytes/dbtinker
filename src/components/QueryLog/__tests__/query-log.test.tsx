@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QueryLogDrawer } from "../QueryLogDrawer";
 import { useQueryLogStore } from "@/state/query-log";
@@ -29,7 +29,7 @@ afterEach(() => {
   toast.clear();
 });
 
-it("starts collapsed, toggles open, filters by search, expands SQL, copies, opens in SQL, and clears", () => {
+it("starts collapsed, toggles open, filters by search, expands SQL, copies, opens in SQL, and clears", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -79,7 +79,9 @@ it("starts collapsed, toggles open, filters by search, expands SQL, copies, open
   expect(screen.getByText(/SELECT \* FROM/)).toBeTruthy();
 
   // Copy & Open in SQL
-  fireEvent.click(screen.getByRole("button", { name: "Copy SQL" }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Copy SQL" }));
+  });
   expect(writeText).toHaveBeenCalledWith(
     'SELECT * FROM "public"."orders" LIMIT 50 OFFSET 0',
   );
@@ -97,4 +99,33 @@ it("starts collapsed, toggles open, filters by search, expands SQL, copies, open
   // Clear log
   fireEvent.click(screen.getByRole("button", { name: "Clear log" }));
   expect(screen.getByText("No queries logged yet.")).toBeTruthy();
+});
+
+it("scopes visible entries and Clear log to the active connection", () => {
+  useQueryLogStore.getState().push(
+    makeEntry({
+      id: "pg-1",
+      connectionId: "pg-conn",
+      sql: 'SELECT * FROM "public"."users"',
+    }),
+  );
+  useQueryLogStore.getState().push(
+    makeEntry({
+      id: "mysql-1",
+      connectionId: "mysql-conn",
+      sql: "SELECT * FROM `shop`.`orders`",
+    }),
+  );
+
+  const { rerender } = render(<QueryLogDrawer activeConnectionId="pg-conn" />);
+  fireEvent.click(screen.getByRole("button", { name: "Toggle query log" }));
+  expect(screen.getByText(/users/)).toBeTruthy();
+  expect(screen.queryByText(/orders/)).toBeNull();
+
+  // Clearing pg-conn leaves mysql-conn's log intact
+  fireEvent.click(screen.getByRole("button", { name: "Clear log" }));
+  expect(screen.getByText("No queries logged yet.")).toBeTruthy();
+
+  rerender(<QueryLogDrawer activeConnectionId="mysql-conn" />);
+  expect(screen.getByText(/orders/)).toBeTruthy();
 });

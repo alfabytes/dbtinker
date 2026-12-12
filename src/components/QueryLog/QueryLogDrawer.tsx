@@ -52,11 +52,13 @@ const SOURCE_STYLE: Record<
 };
 
 export function QueryLogDrawer({
+  activeConnectionId,
   onOpenInSql,
 }: {
+  activeConnectionId?: string;
   onOpenInSql?: (sql: string, connectionId: string) => void;
 }) {
-  const entries = useQueryLogStore((state) => state.entries);
+  const allEntries = useQueryLogStore((state) => state.entries);
   const open = useQueryLogStore((state) => state.open);
   const height = useQueryLogStore((state) => state.height);
   const setOpen = useQueryLogStore((state) => state.setOpen);
@@ -68,6 +70,14 @@ export function QueryLogDrawer({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
+
+  const entries = useMemo(
+    () =>
+      activeConnectionId
+        ? allEntries.filter((entry) => entry.connectionId === activeConnectionId)
+        : allEntries,
+    [allEntries, activeConnectionId],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -173,7 +183,7 @@ export function QueryLogDrawer({
                 title="Clear query log"
                 disabled={entries.length === 0}
                 onClick={() => {
-                  clear();
+                  clear(activeConnectionId);
                   setExpandedId(null);
                 }}
                 className="inline-flex size-6 min-h-6 items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"

@@ -20,6 +20,7 @@ interface WorkspaceState {
   tabs: Record<string, WorkspaceTab>;
   activePaneId: string;
   activeTabId: string | null;
+  activeTabByProfile: Record<string, string>;
   sidebarOpen: boolean;
   theme: ThemePreference;
   splitPane: (paneId: string, direction: SplitDirection) => string | undefined;
@@ -27,10 +28,12 @@ interface WorkspaceState {
   openTab: (tab: WorkspaceTab, paneId?: string) => void;
   updateTab: (tabId: string, patch: TabPatch) => void;
   closeTab: (paneId: string, tabId: string) => void;
+  closeProfileTabs: (profileId: string) => void;
   closePane: (paneId: string) => void;
   moveTab: (fromPane: string, toPane: string, tabId: string, targetIndex: number) => void;
   setActivePane: (paneId: string) => void;
   setActiveTab: (paneId: string, tabId: string) => void;
+  activateProfile: (profileId: string) => void;
   setSidebarOpen: (open: boolean) => void;
   setTheme: (theme: ThemePreference) => void;
   restoreWorkspace: (snapshot: WorkspaceSnapshot) => void;
@@ -68,11 +71,49 @@ function removePane(node: SplitNode, id: string): SplitNode {
   return first === node.first && second === node.second ? node : { ...node, first, second };
 }
 
-function withoutTab(pane: LeafPane, tabId: string): LeafPane {
-  const index = pane.tabIds.indexOf(tabId);
+function withoutTab(
+  pane: LeafPane,
+  tabId: string,
+  tabs?: Record<string, WorkspaceTab>,
+): LeafPane {
+  const closedProfile = tabs?.[tabId]?.profileId;
   const tabIds = pane.tabIds.filter((id) => id !== tabId);
-  const activeTabId = pane.activeTabId === tabId ? tabIds[index] ?? tabIds[index - 1] ?? null : pane.activeTabId;
+  if (pane.activeTabId !== tabId) {
+    return { ...pane, tabIds };
+  }
+  if (tabs && closedProfile) {
+    const sameProfileBefore = pane.tabIds.filter(
+      (id) => !tabs[id]?.profileId || tabs[id]?.profileId === closedProfile,
+    );
+    const sameProfileAfter = sameProfileBefore.filter((id) => id !== tabId);
+    const closedIdx = sameProfileBefore.indexOf(tabId);
+    const activeTabId =
+      sameProfileAfter[closedIdx] ?? sameProfileAfter[closedIdx - 1] ?? null;
+    return { ...pane, tabIds, activeTabId };
+  }
+  const index = pane.tabIds.indexOf(tabId);
+  const activeTabId = tabIds[index] ?? tabIds[index - 1] ?? null;
   return { ...pane, tabIds, activeTabId };
+}
+
+function removeTabsFromLayout(
+  node: SplitNode,
+  removeIds: Set<string>,
+): SplitNode | undefined {
+  if (node.type === 'pane') {
+    const tabIds = node.tabIds.filter((id) => !removeIds.has(id));
+    const activeTabId =
+      node.activeTabId && tabIds.includes(node.activeTabId)
+        ? node.activeTabId
+        : tabIds[0] ?? null;
+    return { ...node, tabIds, activeTabId };
+  }
+  const first = removeTabsFromLayout(node.first, removeIds);
+  const second = removeTabsFromLayout(node.second, removeIds);
+  if (!first || !second) return first ?? second;
+  if (first.type === 'pane' && first.tabIds.length === 0) return second;
+  if (second.type === 'pane' && second.tabIds.length === 0) return first;
+  return { ...node, first, second };
 }
 
 function restoreLayout(snapshot: WorkspaceSnapshot, tabs: Record<string, WorkspaceTab>) {
@@ -160,6 +201,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     tabs: {},
     activePaneId: 'main',
     activeTabId: null,
+    activeTabByProfile: {},
     sidebarOpen: true,
     theme: 'system',
     snapshotWorkspace,
@@ -179,7 +221,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       if (next !== layout) persist({ layout: next });
     },
     openTab: (tab, paneId) => {
-      const { layout, tabs, activePaneId, setActiveTab } = get();
+      const { layout, tabs, activePaneId, activeTabByProfile, setActiveTab } = get();
       const existing = findPane(layout, (pane) => pane.tabIds.includes(tab.id));
       if (existing) {
         setActiveTab(existing.id, tab.id);
@@ -187,27 +229,75 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       }
       const target = findPane(layout, (pane) => pane.id === (paneId ?? activePaneId)) ?? firstPane(layout);
       const pane = { ...target, tabIds: [...target.tabIds, tab.id], activeTabId: tab.id };
+      const nextByProfile = tab.profileId
+        ? { ...activeTabByProfile, [tab.profileId]: tab.id }
+        : activeTabByProfile;
       persist({
         ...selectPane(updateNode(layout, target.id, () => pane), pane),
         tabs: { ...tabs, [tab.id]: tab },
+        activeTabByProfile: nextByProfile,
       });
     },
     updateTab: (tabId, patch) => {
-      const { tabs } = get();
-      if (Object.hasOwn(tabs, tabId)) persist({ tabs: { ...tabs, [tabId]: { ...tabs[tabId], ...patch } } });
+      const { tabs, activeTabByProfile } = get();
+      if (!Object.hasOwn(tabs, tabId)) return;
+      const updated = { ...tabs[tabId], ...patch };
+      const nextByProfile =
+        patch.profileId && updated.profileId
+          ? { ...activeTabByProfile, [updated.profileId]: tabId }
+          : activeTabByProfile;
+      persist({
+        tabs: { ...tabs, [tabId]: updated },
+        activeTabByProfile: nextByProfile,
+      });
     },
     closeTab: (paneId, tabId) => {
-      const { layout, tabs, activePaneId } = get();
+      const { layout, tabs, activePaneId, activeTabByProfile } = get();
       const pane = findPane(layout, (leaf) => leaf.id === paneId && leaf.tabIds.includes(tabId));
       if (!pane) return;
-      const remaining = withoutTab(pane, tabId);
+      const closedProfile = tabs[tabId]?.profileId;
+      const remaining = withoutTab(pane, tabId, tabs);
       const next = remaining.tabIds.length === 0 && layout.type === 'split'
         ? removePane(layout, paneId)
         : updateNode(layout, paneId, () => remaining);
       const active = findPane(next, (leaf) => leaf.id === activePaneId) ?? firstPane(next);
       const remainingTabs = { ...tabs };
       delete remainingTabs[tabId];
-      persist({ ...selectPane(next, active), tabs: remainingTabs });
+      const nextByProfile = { ...activeTabByProfile };
+      if (closedProfile && nextByProfile[closedProfile] === tabId) {
+        const replacement =
+          remaining.activeTabId && remainingTabs[remaining.activeTabId]?.profileId === closedProfile
+            ? remaining.activeTabId
+            : Object.values(remainingTabs).find((t) => t.profileId === closedProfile)?.id;
+        if (replacement) nextByProfile[closedProfile] = replacement;
+        else delete nextByProfile[closedProfile];
+      }
+      persist({
+        ...selectPane(next, active),
+        tabs: remainingTabs,
+        activeTabByProfile: nextByProfile,
+      });
+    },
+    closeProfileTabs: (profileId) => {
+      const { layout, tabs, activePaneId, activeTabByProfile } = get();
+      const removeIds = new Set(
+        Object.values(tabs)
+          .filter((tab) => tab.profileId === profileId)
+          .map((tab) => tab.id),
+      );
+      if (removeIds.size === 0) return;
+      const nextLayout = removeTabsFromLayout(layout, removeIds) ?? makePane('main');
+      const remainingTabs = { ...tabs };
+      for (const id of removeIds) delete remainingTabs[id];
+      const nextByProfile = { ...activeTabByProfile };
+      delete nextByProfile[profileId];
+      const active =
+        findPane(nextLayout, (leaf) => leaf.id === activePaneId) ?? firstPane(nextLayout);
+      persist({
+        ...selectPane(nextLayout, active),
+        tabs: remainingTabs,
+        activeTabByProfile: nextByProfile,
+      });
     },
     closePane: (paneId) => {
       const { layout, tabs, activePaneId } = get();
@@ -242,9 +332,78 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       if (pane) persist(selectPane(layout, pane));
     },
     setActiveTab: (paneId, tabId) => {
-      const { layout } = get();
+      const { layout, tabs, activeTabByProfile } = get();
       const pane = findPane(layout, (leaf) => leaf.id === paneId && leaf.tabIds.includes(tabId));
-      if (pane) persist(selectPane(updateNode(layout, paneId, () => ({ ...pane, activeTabId: tabId })), pane, tabId));
+      if (!pane) return;
+      const profileId = tabs[tabId]?.profileId;
+      const nextByProfile = profileId
+        ? { ...activeTabByProfile, [profileId]: tabId }
+        : activeTabByProfile;
+      persist({
+        ...selectPane(updateNode(layout, paneId, () => ({ ...pane, activeTabId: tabId })), pane, tabId),
+        activeTabByProfile: nextByProfile,
+      });
+    },
+    activateProfile: (profileId) => {
+      const { layout, tabs, activePaneId, activeTabByProfile } = get();
+      const rememberedId = activeTabByProfile[profileId];
+      const matchesProfile = (id: string) => {
+        const t = tabs[id];
+        return Boolean(t && (t.profileId === profileId || !t.profileId));
+      };
+      const preferredId =
+        rememberedId && matchesProfile(rememberedId) ? rememberedId : undefined;
+      const targetPane =
+        (preferredId
+          ? findPane(layout, (leaf) => leaf.tabIds.includes(preferredId))
+          : undefined) ??
+        findPane(layout, (leaf) => leaf.id === activePaneId && leaf.tabIds.some(matchesProfile)) ??
+        findPane(layout, (leaf) => leaf.tabIds.some(matchesProfile));
+      if (targetPane) {
+        const nextTabId =
+          preferredId ??
+          (targetPane.activeTabId && matchesProfile(targetPane.activeTabId)
+            ? targetPane.activeTabId
+            : targetPane.tabIds.find(matchesProfile) ?? null);
+        if (
+          targetPane.id === activePaneId &&
+          targetPane.activeTabId === nextTabId &&
+          get().activeTabId === nextTabId
+        ) {
+          return;
+        }
+        const nextByProfile =
+          nextTabId && tabs[nextTabId]?.profileId === profileId
+            ? { ...activeTabByProfile, [profileId]: nextTabId }
+            : activeTabByProfile;
+        set({
+          ...selectPane(
+            updateNode(layout, targetPane.id, () => ({
+              ...targetPane,
+              activeTabId: nextTabId,
+            })),
+            targetPane,
+            nextTabId,
+          ),
+          activeTabByProfile: nextByProfile,
+        });
+        return;
+      }
+      const fallbackPane =
+        findPane(layout, (leaf) => leaf.id === activePaneId) ?? firstPane(layout);
+      if (fallbackPane.activeTabId === null && get().activeTabId === null) {
+        return;
+      }
+      set(
+        selectPane(
+          updateNode(layout, fallbackPane.id, () => ({
+            ...fallbackPane,
+            activeTabId: null,
+          })),
+          fallbackPane,
+          null,
+        ),
+      );
     },
     setSidebarOpen: (sidebarOpen) => persist({ sidebarOpen }),
     setTheme: (theme) => persist({ theme }),
@@ -260,9 +419,19 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
         ?? findPane(layout, (leaf) => leaf.tabIds.some((id) => id === snapshot.activeTabId))
         ?? firstPane(layout);
       const activeTabId = activePane.tabIds.find((id) => id === snapshot.activeTabId) ?? activePane.activeTabId;
+      const activeTabByProfile: Record<string, string> = {};
+      if (activeTabId && tabs[activeTabId]?.profileId) {
+        activeTabByProfile[tabs[activeTabId].profileId] = activeTabId;
+      }
+      for (const tab of Object.values(tabs)) {
+        if (tab.profileId && !activeTabByProfile[tab.profileId]) {
+          activeTabByProfile[tab.profileId] = tab.id;
+        }
+      }
       set({
         ...selectPane(updateNode(layout, activePane.id, () => ({ ...activePane, activeTabId })), activePane, activeTabId),
         tabs,
+        activeTabByProfile,
         sidebarOpen: snapshot.sidebarOpen,
         theme: snapshot.theme === 'dark' || snapshot.theme === 'light' ? snapshot.theme : 'system',
       });

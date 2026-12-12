@@ -156,7 +156,6 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const unboundQueryTab = useRef<string | undefined>(undefined);
   const lifecycleBusy = useRef(false);
   const refreshingRef = useRef(false);
-  const prevActiveTabId = useRef<string | null>(null);
   const active = connections.activeConnectionId
     ? connections.openConnections[connections.activeConnectionId]
     : undefined;
@@ -278,7 +277,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           if (
             previous &&
             current.intent === "connect" &&
-            !(await disconnect(previous.connectionId))
+            !(await disconnect(previous.connectionId, { keepTabs: true }))
           ) {
             cancelAttempt();
             return;
@@ -609,15 +608,25 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         .catch(report);
     };
     const closeActive = () => {
-      if (
-        Object.keys(useConnectionsStore.getState().openConnections).length === 0
-      )
-        return;
+      const connState = useConnectionsStore.getState();
+      if (Object.keys(connState.openConnections).length === 0) return;
+      const activeConn = connState.activeConnectionId
+        ? connState.openConnections[connState.activeConnectionId]
+        : undefined;
       const state = useWorkspaceStore.getState();
-      if (state.activeTabId)
+      const activeTab = state.activeTabId
+        ? state.tabs[state.activeTabId]
+        : undefined;
+      if (
+        state.activeTabId &&
+        (!activeConn ||
+          !activeTab?.profileId ||
+          activeTab.profileId === activeConn.profileId)
+      ) {
         void closeTab(state.activePaneId, state.activeTabId);
-      else if (state.layout.type === "split")
+      } else if (state.layout.type === "split") {
         void closePane(state.activePaneId);
+      }
     };
     register(
       ipc.onAppCloseRequested((request) => {
@@ -658,13 +667,20 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     };
   }, [ready, closeApp, closePane, closeTab, report]);
 
-  async function disconnect(connectionId: string) {
+  async function disconnect(
+    connectionId: string,
+    options?: { keepTabs?: boolean },
+  ) {
     if (lifecycleBusy.current) return false;
     lifecycleBusy.current = true;
     let release: (() => void) | undefined;
     try {
+      const targetConn =
+        useConnectionsStore.getState().openConnections[connectionId];
       const tabs = Object.values(useWorkspaceStore.getState().tabs).filter(
-        (tab) => tab.connectionId === connectionId,
+        (tab) =>
+          tab.connectionId === connectionId ||
+          (targetConn && tab.profileId === targetConn.profileId),
       );
       release = useStagedEditsStore
         .getState()
@@ -706,15 +722,34 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       } finally {
         for (const tab of tabs) {
           useStagedEditsStore.getState().clearTab(tab.id);
-          useWorkspaceStore
-            .getState()
-            .updateTab(tab.id, {
+        }
+        if (options?.keepTabs) {
+          for (const tab of tabs) {
+            useWorkspaceStore.getState().updateTab(tab.id, {
               connectionId: undefined,
               disconnected: true,
               ...(tab.type === "sql"
                 ? { sessionId: undefined, inTransaction: false }
                 : {}),
             });
+          }
+        } else {
+          if (targetConn) {
+            useWorkspaceStore
+              .getState()
+              .closeProfileTabs(targetConn.profileId);
+          } else {
+            for (const tab of tabs) {
+              const paneId = findPaneIdForTab(
+                useWorkspaceStore.getState().layout,
+                tab.id,
+              );
+              if (paneId) {
+                useWorkspaceStore.getState().closeTab(paneId, tab.id);
+              }
+            }
+          }
+          useQueryLogStore.getState().clear(connectionId);
         }
         if (
           Object.keys(useConnectionsStore.getState().openConnections).length ===
@@ -859,20 +894,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     }
   }
   useEffect(() => {
-    const tabId = workspace.activeTabId;
-    if (tabId === prevActiveTabId.current) return;
-    prevActiveTabId.current = tabId;
-    if (!tabId) return;
-    const tab = useWorkspaceStore.getState().tabs[tabId];
-    if (!tab || tab.disconnected || !tab.connectionId) return;
-    const connState = useConnectionsStore.getState();
-    if (
-      connState.openConnections[tab.connectionId] &&
-      connState.activeConnectionId !== tab.connectionId
-    ) {
-      connState.setActiveConnection(tab.connectionId);
+    if (active?.profileId) {
+      useWorkspaceStore.getState().activateProfile(active.profileId);
     }
-  }, [workspace.activeTabId]);
+  }, [active?.profileId]);
   useEffect(() => {
     if (paletteOpen)
       void useConnectionsStore.getState().loadSavedQueries().catch(report);
@@ -920,7 +945,11 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             connection.profileId === query.connectionId ||
             connection.connectionId === query.connectionId,
         );
-        openSavedQuery(query, query.connectionId ? scope : active);
+        const target = query.connectionId ? scope : active;
+        if (target && target.connectionId !== active?.connectionId) {
+          connections.setActiveConnection(target.connectionId);
+        }
+        openSavedQuery(query, target);
       },
     })),
   ];
@@ -1144,6 +1173,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                   )}
                   <SplitWorkspace
                     slots={slots}
+                    activeProfileId={active?.profileId}
                     onReconnect={reconnect}
                     onCloseTab={(paneId, tabId) => void closeTab(paneId, tabId)}
                     onClosePane={(paneId) => void closePane(paneId)}
@@ -1152,6 +1182,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                   />
                 </div>
                 <QueryLogDrawer
+                  activeConnectionId={active?.connectionId}
                   onOpenInSql={(sql, connectionId) => {
                     const target =
                       useConnectionsStore.getState().openConnections[
