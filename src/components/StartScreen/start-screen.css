@@ -21,14 +21,6 @@
   padding: 14px 12px 10px;
 }
 
-.start-new-btn {
-  width: 100%;
-  min-height: 32px;
-  font-weight: 500;
-  background: var(--raised);
-  border-color: var(--border);
-}
-
 .start-filter-wrap {
   position: relative;
   display: flex;
@@ -40,12 +32,6 @@
   left: 9px;
   color: var(--muted);
   pointer-events: none;
-}
-
-.start-filter-input {
-  width: 100%;
-  padding: 6px 8px 6px 28px;
-  border-radius: 5px;
 }
 
 .start-lists {
@@ -251,13 +237,6 @@
   align-items: center;
   gap: 10px;
   margin-top: 16px;
-}
-
-.start-welcome-actions button {
-  min-height: 34px;
-  padding: 6px 14px;
-  font-weight: 500;
-  border-radius: 6px;
 }
 
 .start-main-footer {

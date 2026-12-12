@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import type { ConnectionProfile, Engine } from "../../lib/ipc";
 import { resolveTheme, type ThemePreference } from "../../lib/themes";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { formatRelativeTime } from "./relative-time";
 import "./start-screen.css";
 
@@ -110,20 +112,21 @@ export function StartScreen({
     <div className="start-screen" aria-busy={busy}>
       <aside className="start-sidebar" aria-label="Connections">
         <div className="start-sidebar-top">
-          <button
+          <Button
             type="button"
-            className="start-new-btn"
+            variant="outline"
+            className="start-new-btn w-full justify-center"
             disabled={busy}
             onClick={onStartNew}
           >
             <Plus size={14} />
             New Connection
-          </button>
+          </Button>
           <div className="start-filter-wrap">
             <Search size={13} className="start-filter-icon" />
-            <input
+            <Input
               type="search"
-              className="start-filter-input"
+              className="start-filter-input h-8 pl-7 text-xs"
               placeholder="Filter"
               aria-label="Filter connections"
               value={filter}
@@ -258,15 +261,17 @@ export function StartScreen({
         </div>
 
         <footer className="start-sidebar-footer">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon"
             className="icon-button"
             aria-label="Toggle theme"
             title="Toggle theme"
             onClick={onToggleTheme}
           >
             {resolvedTheme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
+          </Button>
         </footer>
       </aside>
 
@@ -274,9 +279,15 @@ export function StartScreen({
         {notice && (
           <div role="status" className="app-notice start-notice">
             <span>{notice}</span>
-            <button onClick={onDismissNotice} aria-label="Dismiss message">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={onDismissNotice}
+              aria-label="Dismiss message"
+            >
               ×
-            </button>
+            </Button>
           </div>
         )}
 
@@ -285,23 +296,23 @@ export function StartScreen({
           <p>Start by adding a new connection.</p>
           <p>Or connect from a URL.</p>
           <div className="start-welcome-actions">
-            <button
+            <Button
               type="button"
-              className="primary"
               disabled={busy}
               onClick={onStartNew}
             >
               <Plus size={14} />
               New Connection
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
               disabled={busy}
               onClick={onStartImportUrl}
             >
               <Link2 size={14} />
               Import from URL
-            </button>
+            </Button>
           </div>
         </div>
 

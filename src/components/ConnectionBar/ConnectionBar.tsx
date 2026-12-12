@@ -1,5 +1,6 @@
 import { LockKeyhole, PanelLeft, Plus, Search, SunMoon } from "lucide-react";
 import type { ActiveConnection } from "../../lib/ipc";
+import { Button } from "@/components/ui/button";
 export function ConnectionBar({
   connections,
   activeId,
@@ -31,14 +32,17 @@ export function ConnectionBar({
       className="connection-bar"
       style={{ borderBottomColor: active?.envTag?.color ?? "var(--border)" }}
     >
-      <button
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
         className="icon-button"
         aria-label="Toggle sidebar"
         aria-expanded={sidebarOpen}
         onClick={onToggleSidebar}
       >
         <PanelLeft size={16} />
-      </button>
+      </Button>
       <div className="connection-list" aria-label="Open connections">
         {connections.map((connection) => (
           <button
@@ -60,10 +64,16 @@ export function ConnectionBar({
           </button>
         ))}
       </div>
-      <button className="connect-button" onClick={onConnect}>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="connect-button"
+        onClick={onConnect}
+      >
         <Plus size={14} />
         Connect
-      </button>
+      </Button>
       {active && (
         <details className="connection-menu">
           <summary aria-label="Connection actions">•••</summary>
@@ -74,18 +84,27 @@ export function ConnectionBar({
         </details>
       )}
       <div className="bar-spacer" />
-      <button className="search-button" onClick={onSearch}>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="search-button"
+        onClick={onSearch}
+      >
         <Search size={14} />
         <span>Search</span>
         <kbd>⌘ / Ctrl K</kbd>
-      </button>
-      <button
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
         className="icon-button"
         onClick={onToggleTheme}
         aria-label="Toggle theme"
       >
         <SunMoon size={16} />
-      </button>
+      </Button>
     </header>
   );
 }

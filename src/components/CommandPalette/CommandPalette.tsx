@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Search } from "lucide-react";
+import { Input } from "@/components/ui/input";
 import { Modal } from "../ConnectionModal/Modal";
 export interface PaletteItem {
   id: string;
@@ -76,8 +77,8 @@ export function CommandPalette({
       className="command-palette"
     >
       <div className="palette-input">
-        <Search size={17} />
-        <input
+        <Search size={15} className="text-muted-foreground" />
+        <Input
           role="combobox"
           aria-label="Search commands"
           aria-expanded="true"
@@ -88,6 +89,7 @@ export function CommandPalette({
           autoComplete="off"
           value={query}
           placeholder="Tables, queries, connections, actions…"
+          className="border-0 bg-transparent shadow-none focus-visible:ring-0"
           onChange={(event) => {
             setQuery(event.target.value);
             setSelected(0);

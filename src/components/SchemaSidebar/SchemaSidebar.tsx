@@ -13,6 +13,8 @@ import type {
   SchemaTree,
 } from "../../lib/ipc";
 import { useWorkspaceStore } from "../../state/workspace";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 export function openSchemaObject(
   connection: ActiveConnection,
@@ -81,8 +83,9 @@ export function SchemaSidebar({
   return (
     <aside className="schema-sidebar" aria-label="Schema browser">
       <div className="sidebar-search">
-        <input
+        <Input
           type="search"
+          className="h-7 min-h-7 text-xs"
           aria-label="Filter schema"
           placeholder="Filter objects…"
           value={filter}
@@ -93,7 +96,14 @@ export function SchemaSidebar({
         {!connection && (
           <div className="sidebar-empty">
             <p>Choose a connection to browse.</p>
-            <button onClick={onNewConnection}>Connect</button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onNewConnection}
+            >
+              Connect
+            </Button>
           </div>
         )}
         {schema?.schemas.map((node) => {
