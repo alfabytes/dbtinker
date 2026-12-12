@@ -118,6 +118,24 @@ function ColumnTypeIcon({ dataType }: { dataType: string }) {
   }
   return <Type {...props} />;
 }
+const inFlightTablePages = new Map<string, Promise<TablePage>>();
+
+function fetchTablePageDeduped(
+  key: string,
+  connectionId: string,
+  request: TablePageRequest,
+): Promise<TablePage> {
+  const existing = inFlightTablePages.get(key);
+  if (existing) return existing;
+  const promise = ipc.fetchTablePage(connectionId, request).finally(() => {
+    if (inFlightTablePages.get(key) === promise) {
+      inFlightTablePages.delete(key);
+    }
+  });
+  inFlightTablePages.set(key, promise);
+  return promise;
+}
+
 function formatCommitSummary(summary?: CommitSummary): string {
   if (!summary) return "Changes committed";
   const parts: string[] = [];
@@ -214,8 +232,8 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       setLoading(false);
       return;
     }
-    void ipc
-      .fetchTablePage(tab.connectionId, request)
+    const fetchKey = `${tab.id}:${tab.connectionId}:${revision}:${refreshTick}:${JSON.stringify(request)}`;
+    void fetchTablePageDeduped(fetchKey, tab.connectionId, request)
       .then((result) => {
         if (version === loadVersion.current && mounted.current) {
           setPage(result);

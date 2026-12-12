@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import {
   act,
   cleanup,
@@ -1540,4 +1541,14 @@ it("refreshes the active table page with spin animation and guards pending edits
   const dialog = screen.getByRole("dialog", { name: "Pending changes" });
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(vi.mocked(ipc.fetchTablePage).mock.calls.length).toBe(callsBefore + 1);
+});
+
+it("deduplicates concurrent identical table page fetches under React StrictMode", async () => {
+  render(
+    <StrictMode>
+      <DataGridTab tab={tab} />
+    </StrictMode>,
+  );
+  await screen.findByRole("gridcell", { name: "name: Alice" });
+  expect(ipc.fetchTablePage).toHaveBeenCalledTimes(1);
 });
