@@ -700,6 +700,7 @@ async fn stateful_sql_session_persists_transaction_stops_on_error_and_caps_rows(
             read_only: false,
             env_tag: None,
             database: None,
+            server_version: None,
         },
         driver.clone(),
     );

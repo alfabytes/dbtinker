@@ -174,6 +174,8 @@ pub struct ActiveConnection {
     pub env_tag: Option<EnvTag>,
     #[serde(default)]
     pub database: Option<String>,
+    #[serde(default)]
+    pub server_version: Option<String>,
 }
 
 /// Lossless cell representation crossing the Tauri IPC boundary.

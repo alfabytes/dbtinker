@@ -469,6 +469,17 @@ impl DatabaseDriver for MysqlDriver {
             .filter(|value| !value.is_empty()))
     }
 
+    async fn server_version(&self) -> Result<Option<String>, AppError> {
+        let mut conn = self.browsing().await?;
+        Ok(conn
+            .query_first::<Option<String>, _>("SELECT VERSION()")
+            .await
+            .map_err(map_error)?
+            .flatten()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()))
+    }
+
     async fn list_databases(&self) -> Result<Vec<String>, AppError> {
         let mut conn = self.browsing().await?;
         let names: Vec<String> = conn

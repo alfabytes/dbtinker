@@ -946,6 +946,18 @@ impl DatabaseDriver for SqliteDriver {
         Ok(None)
     }
 
+    async fn server_version(&self) -> Result<Option<String>, AppError> {
+        self.worker
+            .call(|conn| {
+                let version: String = conn
+                    .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+                    .map_err(map_sqlite_err)?;
+                let trimmed = version.trim().to_owned();
+                Ok((!trimmed.is_empty()).then_some(trimmed))
+            })
+            .await
+    }
+
     async fn list_databases(&self) -> Result<Vec<String>, AppError> {
         Ok(Vec::new())
     }
@@ -2121,6 +2133,13 @@ mod tests {
         let path = tmp.path().join("single.db");
         let driver = SqliteDriver::connect(&path, false).unwrap();
         assert_eq!(driver.current_database().await.unwrap(), None);
+        let version = driver.server_version().await.unwrap();
+        assert!(
+            version
+                .as_deref()
+                .is_some_and(|v| v.starts_with("3.")),
+            "expected SQLite 3.x version, got {version:?}"
+        );
         assert!(driver.list_databases().await.unwrap().is_empty());
         assert!(matches!(
             driver.switch_database("other").await,

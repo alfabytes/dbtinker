@@ -7,6 +7,7 @@ import {
   SunMoon,
 } from "lucide-react";
 import type { ActiveConnection } from "../../lib/ipc";
+import { formatDbEngineInfo } from "../../lib/db-version";
 import { Button } from "@/components/ui/button";
 
 export function ConnectionBar({
@@ -36,6 +37,9 @@ export function ConnectionBar({
     active && active.engine !== "sqlite" && active.database
       ? active.database
       : undefined;
+  const dbInfo = active
+    ? formatDbEngineInfo(active.engine, active.serverVersion)
+    : undefined;
 
   useEffect(() => {
     setMenuOpen(false);
@@ -104,6 +108,11 @@ export function ConnectionBar({
             <LockKeyhole size={12} aria-label="Read-only" />
           )}
         </div>
+      )}
+      {dbInfo && (
+        <span className="connection-engine-pill" title={dbInfo.tooltip}>
+          {dbInfo.label}
+        </span>
       )}
       {active && (
         <div className="connection-menu" ref={menuRef}>

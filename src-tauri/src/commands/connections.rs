@@ -366,6 +366,7 @@ pub(crate) async fn connect_profile(
         .ok()
         .flatten()
         .or(profile_database);
+    let server_version = driver.server_version().await.ok().flatten();
     let connection = ActiveConnection {
         connection_id: Uuid::new_v4().to_string(),
         profile_id: profile.id.clone(),
@@ -374,6 +375,7 @@ pub(crate) async fn connect_profile(
         read_only: profile.read_only,
         env_tag: profile.env_tag.clone(),
         database,
+        server_version,
     };
     let register = (|| {
         let _lock = state.storage_lock()?;

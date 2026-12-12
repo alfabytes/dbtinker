@@ -682,12 +682,15 @@ it("renders ConnectionRail with Home at top, monogram tiles, '+' add button, and
   const onAddConnection = vi.fn();
   const onDisconnectConnection = vi.fn();
 
+  const pgFullVersion =
+    "PostgreSQL 16.4 (Debian 16.4-1.pgdg120+2) on aarch64-unknown-linux-gnu";
   const pgConn = {
     connectionId: "pg-1",
     profileId: "p1",
     name: "Local",
     engine: "postgres" as const,
     database: "app_db",
+    serverVersion: pgFullVersion,
     readOnly: false,
     envTag: { label: "Dev", color: "#34a873" },
   };
@@ -697,6 +700,7 @@ it("renders ConnectionRail with Home at top, monogram tiles, '+' add button, and
     name: "Cache SQLite",
     engine: "sqlite" as const,
     database: "/tmp/cache.db",
+    serverVersion: "3.46.1",
     readOnly: true,
   };
 
@@ -727,6 +731,13 @@ it("renders ConnectionRail with Home at top, monogram tiles, '+' add button, and
   expect(screen.getByText("L")).toBeTruthy();
   expect(screen.getByText("CS")).toBeTruthy();
   expect(screen.getByText("/ app_db")).toBeTruthy();
+  const enginePill = screen.getByText("PostgreSQL 16.4");
+  expect(enginePill.getAttribute("title")).toBe(pgFullVersion);
+  expect(
+    screen
+      .getByRole("button", { name: "Cache SQLite" })
+      .getAttribute("title"),
+  ).toBe("Cache SQLite · SQLite 3.46.1 (read-only)");
   expect(screen.queryByText("/ /tmp/cache.db")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Home" }));

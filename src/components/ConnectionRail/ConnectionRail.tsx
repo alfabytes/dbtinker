@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { Home, LockKeyhole, Plus, X } from "lucide-react";
 import type { ActiveConnection } from "../../lib/ipc";
+import { formatDbEngineInfo } from "../../lib/db-version";
 
 export function connectionInitials(name: string): string {
   const parts = name
@@ -61,7 +62,11 @@ export function ConnectionRail({
             connection.engine !== "sqlite" && connection.database
               ? connection.database
               : undefined;
-          const tooltip = `${connection.name}${dbLabel ? ` / ${dbLabel}` : ""}${connection.readOnly ? " (read-only)" : ""}`;
+          const dbInfo = formatDbEngineInfo(
+            connection.engine,
+            connection.serverVersion,
+          );
+          const tooltip = `${connection.name}${dbLabel ? ` / ${dbLabel}` : ""} · ${dbInfo.label}${connection.readOnly ? " (read-only)" : ""}`;
           const tileStyle = {
             "--tile-color": connectionTileColor(connection),
           } as CSSProperties;

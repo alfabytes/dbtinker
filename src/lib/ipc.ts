@@ -50,6 +50,7 @@ export interface ActiveConnection {
   readOnly: boolean;
   envTag?: EnvTag | null;
   database?: string | null;
+  serverVersion?: string | null;
 }
 
 export type AppError =

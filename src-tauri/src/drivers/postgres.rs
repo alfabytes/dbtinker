@@ -481,6 +481,19 @@ impl DatabaseDriver for PostgresDriver {
         Ok(name.filter(|value| !value.is_empty()))
     }
 
+    async fn server_version(&self) -> Result<Option<String>, AppError> {
+        let client = self.browsing().await?;
+        let version: Option<String> = client
+            .query_one("SELECT version()::text", &[])
+            .await
+            .map_err(map_error)?
+            .try_get(0)
+            .map_err(map_error)?;
+        Ok(version
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()))
+    }
+
     async fn list_databases(&self) -> Result<Vec<String>, AppError> {
         let client = self.browsing().await?;
         let rows = client

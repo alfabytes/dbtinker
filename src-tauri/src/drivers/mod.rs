@@ -184,6 +184,9 @@ pub trait DatabaseDriver: Send + Sync {
     fn engine(&self) -> Engine;
     fn is_read_only(&self) -> bool;
     async fn current_database(&self) -> Result<Option<String>, AppError>;
+    async fn server_version(&self) -> Result<Option<String>, AppError> {
+        Ok(None)
+    }
     async fn list_databases(&self) -> Result<Vec<String>, AppError>;
     async fn switch_database(&self, database: &str) -> Result<Option<String>, AppError>;
     async fn introspect_schema(&self) -> Result<SchemaTree, AppError>;
@@ -1030,6 +1033,7 @@ mod tests {
             read_only: false,
             env_tag: None,
             database: Some("postgres".into()),
+            server_version: Some("PostgreSQL 16.4".into()),
         };
 
         // Failed switch keeps metadata and existing sessions intact
@@ -1057,6 +1061,7 @@ mod tests {
         reg.register_session(Some("c1".into()), "sql-2".into(), s_ok.clone());
         let updated = reg.switch_database("c1", " dbtinker_demo ").await.unwrap();
         assert_eq!(updated.database.as_deref(), Some("dbtinker_demo"));
+        assert_eq!(updated.server_version.as_deref(), Some("PostgreSQL 16.4"));
         assert!(s_ok.closed.load(Ordering::SeqCst));
         assert!(reg.get_session("sql-2").is_err());
         assert_eq!(
