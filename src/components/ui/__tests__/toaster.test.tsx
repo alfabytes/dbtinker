@@ -36,10 +36,14 @@ it("auto-dismisses success toasts after 4s and pauses countdown on hover", () =>
   });
   expect(screen.getByRole("status")).toBeTruthy();
 
-  // Leaving resumes the remaining ~1500ms
+  // Leaving resumes the remaining ~1500ms, then runs the 180ms exit transition
   fireEvent.mouseLeave(status);
   act(() => {
-    vi.advanceTimersByTime(1600);
+    vi.advanceTimersByTime(1550);
+  });
+  expect(screen.getByRole("status").getAttribute("data-state")).toBe("closing");
+  act(() => {
+    vi.advanceTimersByTime(200);
   });
   expect(screen.queryByRole("status")).toBeNull();
 });
@@ -59,6 +63,7 @@ it("shows error toasts for 8s with Copy and Dismiss controls and dedupes identic
 
   const alerts = screen.getAllByRole("alert");
   expect(alerts).toHaveLength(1);
+  expect(alerts[0]!.getAttribute("data-state")).toBe("open");
   expect(alerts[0]!.textContent).toContain('violates not-null constraint');
 
   fireEvent.click(screen.getByRole("button", { name: "Copy error message" }));
@@ -66,12 +71,16 @@ it("shows error toasts for 8s with Copy and Dismiss controls and dedupes identic
     'null value in column "id" violates not-null constraint',
   );
 
-  // Still visible at 5s, gone after 8s
+  // Still visible at 5s
   act(() => {
     vi.advanceTimersByTime(5000);
   });
   expect(screen.getByRole("alert")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+  expect(screen.getByRole("alert").getAttribute("data-state")).toBe("closing");
+  act(() => {
+    vi.advanceTimersByTime(200);
+  });
   expect(screen.queryByRole("alert")).toBeNull();
 });

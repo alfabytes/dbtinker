@@ -3,6 +3,8 @@ import { AlertCircle, Check, CheckCircle2, Copy, Info, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useToastStore, type ToastItem } from "@/state/toast";
 
+const EXIT_ANIMATION_MS = 180;
+
 function ToastCard({
   item,
   onDismiss,
@@ -12,24 +14,50 @@ function ToastCard({
 }) {
   const [copied, setCopied] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [closing, setClosing] = useState(false);
   const remainingRef = useRef(item.durationMs);
   const startedAtRef = useRef(Date.now());
+  const exitTimerRef = useRef<number | null>(null);
+
+  function startClose() {
+    if (closing) return;
+    setClosing(true);
+    exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null;
+      onDismiss(item.id);
+    }, EXIT_ANIMATION_MS);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     remainingRef.current = item.durationMs;
+    if (closing) {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+      setClosing(false);
+    }
   }, [item.durationMs, item.updatedAt]);
 
   useEffect(() => {
-    if (paused || item.durationMs <= 0) return;
+    if (paused || closing || item.durationMs <= 0) return;
     startedAtRef.current = Date.now();
     const delay = Math.max(0, remainingRef.current);
-    const timer = window.setTimeout(() => onDismiss(item.id), delay);
+    const timer = window.setTimeout(() => startClose(), delay);
     return () => {
       window.clearTimeout(timer);
       const elapsed = Date.now() - startedAtRef.current;
       remainingRef.current = Math.max(0, remainingRef.current - elapsed);
     };
-  }, [item.id, item.durationMs, item.updatedAt, paused, onDismiss]);
+  }, [item.id, item.durationMs, item.updatedAt, paused, closing]);
 
   async function copyMessage() {
     try {
@@ -48,6 +76,7 @@ function ToastCard({
     <div
       role={isError ? "alert" : "status"}
       aria-live={isError ? "assertive" : "polite"}
+      data-state={closing ? "closing" : "open"}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       className={cn(
@@ -97,7 +126,7 @@ function ToastCard({
           className="inline-flex size-5 min-h-5 items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
           aria-label="Dismiss notification"
           title="Dismiss"
-          onClick={() => onDismiss(item.id)}
+          onClick={startClose}
         >
           <X size={13} aria-hidden="true" />
         </button>
