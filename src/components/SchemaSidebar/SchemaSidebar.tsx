@@ -8,6 +8,8 @@ import {
   Folder,
   Grid3x3,
   KeyRound,
+  MoreHorizontal,
+  Plus,
   RefreshCw,
   Sigma,
   X,
@@ -116,6 +118,13 @@ export interface SchemaSidebarProps {
   savedQueries: SavedQuery[];
   onRefresh?: () => void;
   onSwitchDatabase?: (database: string) => void;
+  onCreateDatabase?: () => void;
+  onCreateTable?: () => void;
+  onTableAction?: (
+    action: "rename" | "truncate" | "drop",
+    schema: string,
+    table: string,
+  ) => void;
   onNewConnection?: () => void;
 }
 export function SchemaSidebar({
@@ -126,6 +135,9 @@ export function SchemaSidebar({
   savedQueries,
   onRefresh,
   onSwitchDatabase,
+  onCreateDatabase,
+  onCreateTable,
+  onTableAction,
   onNewConnection,
 }: SchemaSidebarProps) {
   const [filter, setFilter] = useState("");
@@ -135,6 +147,7 @@ export function SchemaSidebar({
   const [expandedEntities, setExpandedEntities] = useState<
     Record<string, boolean>
   >({});
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const activeTab = useWorkspaceStore((state) =>
     state.activeTabId ? state.tabs[state.activeTabId] : undefined,
   );
@@ -142,7 +155,24 @@ export function SchemaSidebar({
   useEffect(() => {
     setCollapsedSchemas({});
     setExpandedEntities({});
+    setOpenMenuKey(null);
   }, [connection?.connectionId, connection?.database]);
+
+  useEffect(() => {
+    if (!openMenuKey) return;
+    function closeOnOutside() {
+      setOpenMenuKey(null);
+    }
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpenMenuKey(null);
+    }
+    document.addEventListener("click", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("click", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [openMenuKey]);
 
   const normalizedFilter = filter.trim().toLowerCase();
   const matches = (name: string) =>
@@ -250,6 +280,23 @@ export function SchemaSidebar({
                 className={switchingDatabase ? "animate-spin" : undefined}
               />
             </Button>
+            {onCreateDatabase && (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                disabled={!connection || connection.readOnly || switchingDatabase}
+                aria-label="Create database"
+                title={
+                  connection?.readOnly
+                    ? "Read-only connection"
+                    : "Create database"
+                }
+                onClick={onCreateDatabase}
+              >
+                <Plus size={13} aria-hidden="true" />
+              </Button>
+            )}
           </div>
         )}
         <div className="flex items-center gap-1.5">
@@ -308,15 +355,43 @@ export function SchemaSidebar({
             </Button>
           </div>
         )}
-        {connection && schema && objectCount > 0 && (
+        {connection &&
+          schema &&
+          (objectCount > 0 ||
+            (!normalizedFilter &&
+              (connection.engine !== "mysql" || Boolean(connection.database)))) && (
           <section aria-label="Entities" className="space-y-1">
-            <div className="flex items-center gap-2 px-1.5 pt-1 pb-0.5">
-              <span className="text-[11px] font-semibold tracking-wider text-foreground uppercase">
-                Entities
-              </span>
-              <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] leading-none font-medium tabular-nums text-muted-foreground">
-                {objectCount}
-              </span>
+            <div className="flex items-center justify-between gap-2 px-1.5 pt-1 pb-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold tracking-wider text-foreground uppercase">
+                  Entities
+                </span>
+                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] leading-none font-medium tabular-nums text-muted-foreground">
+                  {objectCount}
+                </span>
+              </div>
+              {onCreateTable && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-5 min-h-5"
+                  disabled={
+                    connection.readOnly ||
+                    switchingDatabase ||
+                    (connection.engine === "mysql" && !connection.database)
+                  }
+                  aria-label="Create table"
+                  title={
+                    connection.readOnly
+                      ? "Read-only connection"
+                      : "Create table"
+                  }
+                  onClick={onCreateTable}
+                >
+                  <Plus size={12} aria-hidden="true" />
+                </Button>
+              )}
             </div>
             {visibleSchemas.map((group) => {
               const isCollapsed =
@@ -373,12 +448,17 @@ export function SchemaSidebar({
                         const expandable = item.kind !== "function";
                         const expanded =
                           expandable && !!expandedEntities[entityKey];
+                        const hasTableMenu =
+                          item.kind === "table" &&
+                          !connection.readOnly &&
+                          Boolean(onTableAction);
+                        const menuOpen = openMenuKey === entityKey;
 
                         return (
-                          <div key={entityKey}>
+                          <div key={entityKey} className="relative">
                             <div
                               className={cn(
-                                "flex items-center rounded-md transition-colors",
+                                "group/row flex items-center rounded-md transition-colors",
                                 active
                                   ? "bg-zinc-200/80 font-medium text-foreground dark:bg-accent"
                                   : "text-foreground/85 hover:bg-zinc-200/50 dark:hover:bg-accent/50",
@@ -448,7 +528,69 @@ export function SchemaSidebar({
                                 )}
                                 <span className="truncate">{name}</span>
                               </button>
+                              {hasTableMenu && (
+                                <button
+                                  type="button"
+                                  aria-label={`Table actions for ${name}`}
+                                  aria-haspopup="menu"
+                                  aria-expanded={menuOpen}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setOpenMenuKey(menuOpen ? null : entityKey);
+                                  }}
+                                  className={cn(
+                                    "mr-1 flex size-5 min-h-0 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-opacity hover:text-foreground",
+                                    menuOpen
+                                      ? "opacity-100"
+                                      : "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100",
+                                  )}
+                                >
+                                  <MoreHorizontal size={13} aria-hidden="true" />
+                                </button>
+                              )}
                             </div>
+                            {menuOpen && hasTableMenu && (
+                              <div
+                                role="menu"
+                                aria-label={`Actions for ${name}`}
+                                onClick={(event) => event.stopPropagation()}
+                                className="absolute top-7 right-1 z-20 min-w-36 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    onTableAction?.("rename", group.name, name);
+                                  }}
+                                  className="flex h-7 min-h-0 w-full cursor-pointer items-center justify-start rounded border-0 bg-transparent px-2 py-0 text-left text-xs text-foreground hover:bg-accent"
+                                >
+                                  Rename table…
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    onTableAction?.("truncate", group.name, name);
+                                  }}
+                                  className="flex h-7 min-h-0 w-full cursor-pointer items-center justify-start rounded border-0 bg-transparent px-2 py-0 text-left text-xs text-foreground hover:bg-accent"
+                                >
+                                  Truncate table…
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    onTableAction?.("drop", group.name, name);
+                                  }}
+                                  className="flex h-7 min-h-0 w-full cursor-pointer items-center justify-start rounded border-0 bg-transparent px-2 py-0 text-left text-xs text-destructive hover:bg-destructive/10"
+                                >
+                                  Drop table…
+                                </button>
+                              </div>
+                            )}
                             {item.kind !== "function" && expanded && (
                               <ul
                                 aria-label={`${name} columns`}

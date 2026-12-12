@@ -1214,3 +1214,111 @@ it("switches databases from the sidebar, closes table tabs, preserves SQL tabs, 
     }),
   );
 });
+
+it("creates a database, creates a table, and drops a table closing its open tab from the connected workspace", async () => {
+  vi.spyOn(ipc, "fetchTablePage").mockResolvedValue({
+    rowKeys: [],
+    columns: [],
+    rows: [],
+    primaryKey: [],
+    foreignKeys: [],
+    page: 1,
+    pageSize: 100,
+    totalRows: 0,
+    totalRowsEstimated: false,
+    editable: true,
+  });
+  vi.spyOn(ipc, "previewCreateDatabase").mockResolvedValue([
+    'CREATE DATABASE "fresh_db"',
+  ]);
+  const createDbSpy = vi.spyOn(ipc, "createDatabase").mockResolvedValue();
+  vi.spyOn(ipc, "previewCreateTable").mockResolvedValue([
+    'CREATE TABLE "public"."tasks" ("id" bigint NOT NULL, PRIMARY KEY ("id"))',
+  ]);
+  const createTblSpy = vi.spyOn(ipc, "createTable").mockResolvedValue();
+  vi.spyOn(ipc, "previewTableAction").mockResolvedValue([
+    'DROP TABLE "public"."tasks"',
+  ]);
+  const dropTblSpy = vi.spyOn(ipc, "dropTable").mockResolvedValue();
+
+  vi.spyOn(ipc, "introspectSchema")
+    .mockResolvedValueOnce({ engine: "postgres", schemas: [] })
+    .mockResolvedValueOnce({ engine: "postgres", schemas: [] })
+    .mockResolvedValueOnce({
+      engine: "postgres",
+      schemas: [
+        {
+          name: "public",
+          tables: [{ name: "tasks", kind: "table", columns: ["id"], primaryKey: ["id"] }],
+          views: [],
+          functions: [],
+        },
+      ],
+    })
+    .mockResolvedValue({ engine: "postgres", schemas: [] });
+
+  render(<App />);
+  await connectLocalFromStartScreen();
+
+  // 1. Create database via sidebar '+' button and auto-switch into it
+  const sidebar = screen.getByRole("complementary");
+  fireEvent.click(within(sidebar).getByRole("button", { name: "Create database" }));
+  const dbDialog = await screen.findByRole("dialog", { name: "Create database" });
+  fireEvent.change(within(dbDialog).getByLabelText("Database name"), {
+    target: { value: "fresh_db" },
+  });
+  await within(dbDialog).findByText('CREATE DATABASE "fresh_db";');
+  fireEvent.click(
+    within(dbDialog).getByRole("button", { name: "Create Database" }),
+  );
+  await waitFor(() =>
+    expect(createDbSpy).toHaveBeenCalledWith("live", {
+      name: "fresh_db",
+      encoding: null,
+      charset: null,
+      collation: null,
+    }),
+  );
+  await waitFor(() =>
+    expect(useConnectionsStore.getState().openConnections.live.database).toBe(
+      "fresh_db",
+    ),
+  );
+
+  // 2. Create table via ENTITIES '+' button -> refreshes schema and opens the new table tab
+  fireEvent.click(within(sidebar).getByRole("button", { name: "Create table" }));
+  const tblDialog = await screen.findByRole("dialog", { name: "Create table" });
+  fireEvent.change(within(tblDialog).getByLabelText("Table name"), {
+    target: { value: "tasks" },
+  });
+  await within(tblDialog).findByText(/CREATE TABLE "public"\."tasks"/);
+  fireEvent.click(
+    within(tblDialog).getByRole("button", { name: "Create Table" }),
+  );
+  await waitFor(() => expect(createTblSpy).toHaveBeenCalled());
+  const tasksBtn = await within(sidebar).findByRole("button", { name: "tasks" });
+  expect(tasksBtn.getAttribute("aria-current")).toBe("true");
+
+  // 3. Drop table via sidebar row menu -> closes the open tasks tab
+  fireEvent.click(
+    within(sidebar).getByRole("button", { name: "Table actions for tasks" }),
+  );
+  fireEvent.click(screen.getByRole("menuitem", { name: "Drop table…" }));
+  const dropDialog = await screen.findByRole("dialog", {
+    name: "Drop table “tasks”",
+  });
+  fireEvent.change(within(dropDialog).getByPlaceholderText("tasks"), {
+    target: { value: "tasks" },
+  });
+  fireEvent.click(within(dropDialog).getByRole("button", { name: "Drop Table" }));
+  await waitFor(() =>
+    expect(dropTblSpy).toHaveBeenCalledWith("live", "public", "tasks"),
+  );
+  await waitFor(() =>
+    expect(
+      Object.values(useWorkspaceStore.getState().tabs).some(
+        (t) => t.type === "table" && t.table === "tasks",
+      ),
+    ).toBe(false),
+  );
+});

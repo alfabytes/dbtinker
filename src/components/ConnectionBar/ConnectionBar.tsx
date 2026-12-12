@@ -8,6 +8,7 @@ export function ConnectionBar({
   onActivate,
   onConnect,
   onEdit,
+  onDropDatabase,
   onDisconnect,
   onSearch,
   onToggleTheme,
@@ -19,6 +20,7 @@ export function ConnectionBar({
   onActivate: (id: string) => void;
   onConnect: () => void;
   onEdit: () => void;
+  onDropDatabase?: () => void;
   onDisconnect: () => void;
   onSearch: () => void;
   onToggleTheme: () => void;
@@ -70,6 +72,11 @@ export function ConnectionBar({
           <div>
             <button onClick={onConnect}>Manage connections…</button>
             <button onClick={onEdit}>Edit connection</button>
+            {onDropDatabase &&
+              !active.readOnly &&
+              (active.engine === "postgres" || active.engine === "mysql") && (
+                <button onClick={onDropDatabase}>Drop database…</button>
+              )}
             <button onClick={onDisconnect}>Disconnect</button>
           </div>
         </details>

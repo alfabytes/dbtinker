@@ -45,6 +45,24 @@ import {
   CommandPalette,
   type PaletteItem,
 } from "./components/CommandPalette/CommandPalette";
+import { CreateDatabaseModal } from "./components/DdlModals/CreateDatabaseModal";
+import { DropDatabaseModal } from "./components/DdlModals/DropDatabaseModal";
+import { CreateTableModal } from "./components/DdlModals/CreateTableModal";
+import {
+  TableActionModal,
+  type TableActionKind,
+} from "./components/DdlModals/TableActionModal";
+
+type DdlModalState =
+  | { kind: "create-db" }
+  | { kind: "drop-db" }
+  | { kind: "create-table" }
+  | {
+      kind: "table-action";
+      action: TableActionKind;
+      schema?: string | null;
+      table: string;
+    };
 
 type ConnectionEditorState = {
   profile?: ConnectionProfile;
@@ -106,6 +124,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [pickerModal, setPickerModal] = useState<"type" | "url" | null>(null);
   const [editor, setEditor] = useState<ConnectionEditorState>();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [ddlModal, setDdlModal] = useState<DdlModalState | null>(null);
   const [busy, setBusy] = useState(false);
   const [switchingDatabase, setSwitchingDatabase] = useState(false);
   const [modalMessage, setModalMessage] = useState("");
@@ -902,8 +921,16 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                 setModalMessage("");
               }
             }}
+            onDropDatabase={() => {
+              if (active && !active.readOnly) {
+                setDdlModal({ kind: "drop-db" });
+              }
+            }}
             onDisconnect={() => {
-              if (active) void disconnect(active.connectionId);
+              if (active) {
+                setDdlModal(null);
+                void disconnect(active.connectionId);
+              }
             }}
             onSearch={() => setPaletteOpen(true)}
             onToggleTheme={toggleTheme}
@@ -939,6 +966,26 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                 onRefresh={() => void refresh()}
                 onSwitchDatabase={(database) => {
                   if (active) void switchDatabase(active.connectionId, database);
+                }}
+                onCreateDatabase={() => {
+                  if (active && !active.readOnly) {
+                    setDdlModal({ kind: "create-db" });
+                  }
+                }}
+                onCreateTable={() => {
+                  if (active && !active.readOnly) {
+                    setDdlModal({ kind: "create-table" });
+                  }
+                }}
+                onTableAction={(action, schema, table) => {
+                  if (active && !active.readOnly) {
+                    setDdlModal({
+                      kind: "table-action",
+                      action,
+                      schema,
+                      table,
+                    });
+                  }
                 }}
                 onNewConnection={() => setManagerOpen(true)}
               />
@@ -1029,7 +1076,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         return (
           <ConnectionModal
             key={editor.profile?.id ?? "new"}
-            hidden={!!prompt || !!pickerModal || paletteOpen}
+            hidden={!!prompt || !!pickerModal || paletteOpen || !!ddlModal}
             profile={editor.profile}
             initialSecrets={editor.initialSecrets}
             isNew={editor.isNew}
@@ -1080,6 +1127,124 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           onTrustOnce={() => trust("trust_once")}
           onTrustAndSave={() => trust("trust_and_save")}
           onCancel={cancelAttempt}
+        />
+      )}
+      {active && ddlModal?.kind === "create-db" && (
+        <CreateDatabaseModal
+          connection={active}
+          onCreated={async (database, switchAfter) => {
+            setDdlModal(null);
+            try {
+              await useConnectionsStore
+                .getState()
+                .refreshDatabases(active.connectionId);
+              if (switchAfter) {
+                await switchDatabase(active.connectionId, database);
+              }
+            } catch (error) {
+              report(error);
+            }
+          }}
+          onCancel={() => setDdlModal(null)}
+        />
+      )}
+      {active && ddlModal?.kind === "drop-db" && (
+        <DropDatabaseModal
+          connection={active}
+          databases={connections.databasesCache[active.connectionId] ?? []}
+          onDropped={async () => {
+            setDdlModal(null);
+            try {
+              await useConnectionsStore
+                .getState()
+                .refreshDatabases(active.connectionId);
+            } catch (error) {
+              report(error);
+            }
+          }}
+          onCancel={() => setDdlModal(null)}
+        />
+      )}
+      {active && ddlModal?.kind === "create-table" && (
+        <CreateTableModal
+          connection={active}
+          schemas={(
+            connections.schemaCache[active.connectionId]?.schemas ?? []
+          ).map((s) => s.name)}
+          onCreated={async (schemaName, tableName) => {
+            setDdlModal(null);
+            try {
+              await useConnectionsStore
+                .getState()
+                .refreshSchema(active.connectionId);
+              openSchemaObject(
+                active,
+                "table",
+                schemaName ??
+                  (active.engine === "postgres"
+                    ? "public"
+                    : active.engine === "mysql"
+                      ? (active.database ?? "")
+                      : "main"),
+                tableName,
+              );
+            } catch (error) {
+              report(error);
+            }
+          }}
+          onCancel={() => setDdlModal(null)}
+        />
+      )}
+      {active && ddlModal?.kind === "table-action" && (
+        <TableActionModal
+          connection={active}
+          action={ddlModal.action}
+          schema={ddlModal.schema}
+          table={ddlModal.table}
+          onCompleted={async (newName) => {
+            const target = ddlModal;
+            setDdlModal(null);
+            try {
+              if (target.action === "rename" || target.action === "drop") {
+                const matchingTabs = Object.values(
+                  useWorkspaceStore.getState().tabs,
+                ).filter(
+                  (tab) =>
+                    tab.type === "table" &&
+                    tab.connectionId === active.connectionId &&
+                    tab.table === target.table &&
+                    (!target.schema ||
+                      !tab.schema ||
+                      tab.schema === target.schema),
+                );
+                for (const tab of matchingTabs) {
+                  useStagedEditsStore.getState().clearTab(tab.id);
+                  const paneId = findPaneIdForTab(
+                    useWorkspaceStore.getState().layout,
+                    tab.id,
+                  );
+                  if (paneId) {
+                    useWorkspaceStore.getState().closeTab(paneId, tab.id);
+                  }
+                }
+                await useWorkspaceStore.getState().flushWorkspace();
+              }
+              await useConnectionsStore
+                .getState()
+                .refreshSchema(active.connectionId);
+              if (target.action === "rename" && newName) {
+                openSchemaObject(
+                  active,
+                  "table",
+                  target.schema ?? "",
+                  newName,
+                );
+              }
+            } catch (error) {
+              report(error);
+            }
+          }}
+          onCancel={() => setDdlModal(null)}
         />
       )}
     </div>

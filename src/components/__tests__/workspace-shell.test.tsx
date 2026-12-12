@@ -441,3 +441,54 @@ it("renders Beekeeper-style flat ENTITIES list, highlights active table/view/fun
   expect(screen.getByRole("button", { name: "active_users" })).toBeTruthy();
   expect(screen.queryByText("No columns")).toBeNull();
 });
+
+it("exposes Create database, Create table, and table row actions only when not read-only", () => {
+  const onCreateDatabase = vi.fn();
+  const onCreateTable = vi.fn();
+  const onTableAction = vi.fn();
+
+  const { rerender } = render(
+    <SchemaSidebar
+      connection={{ ...connection, database: "postgres", readOnly: false }}
+      schema={schema}
+      databases={["postgres"]}
+      savedQueries={[]}
+      onCreateDatabase={onCreateDatabase}
+      onCreateTable={onCreateTable}
+      onTableAction={onTableAction}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Create database" }));
+  expect(onCreateDatabase).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Create table" }));
+  expect(onCreateTable).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("button", { name: "Table actions for users" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Rename table…" }));
+  expect(onTableAction).toHaveBeenCalledWith("rename", "public", "users");
+
+  // Read-only disables Create buttons and hides table action menu trigger
+  rerender(
+    <SchemaSidebar
+      connection={{ ...connection, database: "postgres", readOnly: true }}
+      schema={schema}
+      databases={["postgres"]}
+      savedQueries={[]}
+      onCreateDatabase={onCreateDatabase}
+      onCreateTable={onCreateTable}
+      onTableAction={onTableAction}
+    />,
+  );
+  expect(
+    (screen.getByRole("button", { name: "Create database" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(
+    (screen.getByRole("button", { name: "Create table" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(
+    screen.queryByRole("button", { name: "Table actions for users" }),
+  ).toBeNull();
+});
