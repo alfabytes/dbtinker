@@ -1,3 +1,4 @@
+pub mod ddl;
 pub mod dml;
 pub mod split;
 
@@ -99,7 +100,7 @@ fn is_safe_numeric_literal(s: &str) -> bool {
     true
 }
 
-fn quote_string_literal(engine: Engine, s: &str) -> String {
+pub(crate) fn quote_string_literal(engine: Engine, s: &str) -> String {
     match engine {
         Engine::Sqlite if s.contains('\0') => {
             let parts: Vec<String> = s

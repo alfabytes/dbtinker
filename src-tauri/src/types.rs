@@ -565,6 +565,105 @@ pub struct ExportSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ColumnDef {
+    pub name: String,
+    pub data_type: String,
+    #[serde(default = "default_true")]
+    pub nullable: bool,
+    #[serde(default)]
+    pub default_expr: Option<String>,
+    #[serde(default)]
+    pub is_primary_key: bool,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDatabaseRequest {
+    pub name: String,
+    #[serde(default)]
+    pub encoding: Option<String>,
+    #[serde(default)]
+    pub charset: Option<String>,
+    #[serde(default)]
+    pub collation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTableRequest {
+    #[serde(default)]
+    pub schema: Option<String>,
+    pub name: String,
+    pub columns: Vec<ColumnDef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum TableDdlOp {
+    #[serde(rename_all = "camelCase")]
+    AddColumn { column: ColumnDef },
+    #[serde(rename_all = "camelCase")]
+    AlterColumn {
+        old_name: String,
+        original: ColumnDef,
+        column: ColumnDef,
+    },
+    #[serde(rename_all = "camelCase")]
+    DropColumn { name: String },
+    #[serde(rename_all = "camelCase")]
+    AddIndex {
+        name: String,
+        columns: Vec<String>,
+        #[serde(default)]
+        unique: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    DropIndex { name: String },
+    #[serde(rename_all = "camelCase")]
+    AddForeignKey {
+        name: String,
+        columns: Vec<String>,
+        #[serde(default)]
+        referenced_schema: Option<String>,
+        referenced_table: String,
+        referenced_columns: Vec<String>,
+        #[serde(default)]
+        on_delete: Option<String>,
+        #[serde(default)]
+        on_update: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DropForeignKey { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum TableActionPreview {
+    #[serde(rename_all = "camelCase")]
+    Rename {
+        #[serde(default)]
+        schema: Option<String>,
+        old_name: String,
+        new_name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Truncate {
+        #[serde(default)]
+        schema: Option<String>,
+        table: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Drop {
+        #[serde(default)]
+        schema: Option<String>,
+        table: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SavedQuery {
     pub id: String,
     pub title: String,
