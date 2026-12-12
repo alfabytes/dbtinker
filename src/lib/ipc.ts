@@ -256,6 +256,18 @@ export interface TableExportRequest extends TablePageRequest { format: ExportFor
 export interface ExportSummary { rowsExported: number; bytesWritten: number; destPath: string; elapsedMs: number }
 export interface ExportProgress { exportId: string; rowsExported: number }
 
+export type QueryLogSource = 'grid' | 'sql' | 'edit' | 'ddl';
+export interface QueryLogEntry {
+  id: string;
+  timestampMs: number;
+  connectionId: string;
+  source: QueryLogSource;
+  sql: string;
+  elapsedMs: number;
+  rowCount?: number | null;
+  error?: string | null;
+}
+
 export interface SavedQuery {
   id: string;
   title: string;
@@ -406,6 +418,8 @@ export const ipc = {
   cancelExport: (exportId: string) => invoke<void>('cancel_export', { exportId }),
   onExportProgress: (onProgress: (progress: ExportProgress) => void) =>
     listen<ExportProgress>('export-progress', ({ payload }) => onProgress(payload)),
+  onQueryLog: (onEntry: (entry: QueryLogEntry) => void) =>
+    listen<QueryLogEntry>('query-log', ({ payload }) => onEntry(payload)),
 
   getSqlActivity: () => invoke<AppCloseRequest>('get_sql_activity'),
   loadWorkspace: () => invoke<WorkspaceSnapshot>('load_workspace'),

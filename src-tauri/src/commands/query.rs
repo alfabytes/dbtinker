@@ -1,11 +1,14 @@
+use std::time::Instant;
+
 use chrono::Utc;
-use tauri::State;
+use tauri::{AppHandle, State};
 use uuid::Uuid;
 
+use crate::commands::emit_query_log;
 use crate::drivers::DEFAULT_SQL_ROW_LIMIT;
 use crate::error::AppError;
 use crate::sql::split::{split_statements, statement_at_offset};
-use crate::types::{CellValue, Engine, ExecutionBatchResult, SavedQuery};
+use crate::types::{CellValue, Engine, ExecutionBatchResult, QueryLogSource, SavedQuery};
 use crate::AppState;
 
 fn script_statements(engine: Engine, sql: &str) -> Vec<String> {
@@ -41,6 +44,7 @@ pub(super) fn cursor_statements(
 }
 
 async fn execute(
+    app: &AppHandle,
     state: &AppState,
     connection_id: &str,
     session_id: &str,
@@ -65,18 +69,53 @@ async fn execute(
         .registry
         .get_or_open_session(connection_id, session_id)
         .await?;
-    session
+    let fallback_sql = statements.join(";\n");
+    let started = Instant::now();
+    let result = session
         .execute_statements(
             exec_id,
             statements,
             row_limit.unwrap_or(DEFAULT_SQL_ROW_LIMIT),
         )
-        .await
+        .await;
+    match &result {
+        Ok(batch) => {
+            for stmt in &batch.results {
+                let row_count = if stmt.error.is_some() {
+                    None
+                } else {
+                    stmt.rows_affected.or(Some(stmt.rows.len() as u64))
+                };
+                emit_query_log(
+                    app,
+                    connection_id,
+                    QueryLogSource::Sql,
+                    stmt.statement.clone(),
+                    stmt.elapsed_ms,
+                    row_count,
+                    stmt.error.as_ref().map(ToString::to_string),
+                );
+            }
+        }
+        Err(err) => {
+            emit_query_log(
+                app,
+                connection_id,
+                QueryLogSource::Sql,
+                fallback_sql,
+                started.elapsed().as_millis() as u64,
+                None,
+                Some(err.to_string()),
+            );
+        }
+    }
+    result
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_sql_cursor(
+    app: AppHandle,
     state: State<'_, AppState>,
     connection_id: String,
     session_id: String,
@@ -89,6 +128,7 @@ pub(crate) async fn execute_sql_cursor(
     let engine = state.registry.get_driver(&connection_id)?.engine();
     let statements = cursor_statements(engine, &sql, cursor_offset, selection.as_deref());
     execute(
+        &app,
         &state,
         &connection_id,
         &session_id,
@@ -101,6 +141,7 @@ pub(crate) async fn execute_sql_cursor(
 
 #[tauri::command]
 pub(crate) async fn execute_sql_script(
+    app: AppHandle,
     state: State<'_, AppState>,
     connection_id: String,
     session_id: String,
@@ -111,6 +152,7 @@ pub(crate) async fn execute_sql_script(
     let engine = state.registry.get_driver(&connection_id)?.engine();
     let statements = script_statements(engine, &sql);
     execute(
+        &app,
         &state,
         &connection_id,
         &session_id,

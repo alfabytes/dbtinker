@@ -18,6 +18,7 @@ import {
 import { useWorkspaceStore } from "../../state/workspace";
 import { useConnectionsStore } from "../../state/connections";
 import { useStagedEditsStore } from "../../state/staged-edits";
+import { useQueryLogStore } from "../../state/query-log";
 import { toast } from "../../state/toast";
 import App from "../../App";
 
@@ -54,6 +55,7 @@ beforeEach(() => {
     .getState()
     .restoreWorkspace({ tabs: [], sidebarOpen: true });
   useStagedEditsStore.setState({ tabs: {}, commits: {}, closingTabs: {} });
+  useQueryLogStore.setState({ entries: [], open: false });
   toast.clear();
   vi.spyOn(ipc, "listProfiles").mockResolvedValue([profile]);
   vi.spyOn(ipc, "keychainStatus").mockResolvedValue({ available: false });
@@ -79,6 +81,7 @@ beforeEach(() => {
     onCloseTab = callback;
     return () => {};
   });
+  vi.spyOn(ipc, "onQueryLog").mockResolvedValue(() => {});
   vi.spyOn(ipc, "getSqlActivity").mockResolvedValue({
     openTransactionSessionIds: [],
     runningSqlSessionIds: [],

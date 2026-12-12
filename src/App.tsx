@@ -15,8 +15,10 @@ import { resolveTheme, watchTheme } from "./lib/themes";
 import { useConnectionsStore } from "./state/connections";
 import { useWorkspaceStore } from "./state/workspace";
 import { useStagedEditsStore } from "./state/staged-edits";
+import { useQueryLogStore } from "./state/query-log";
 import { toast } from "./state/toast";
 import { Toaster } from "@/components/ui/toaster";
+import { QueryLogDrawer } from "./components/QueryLog/QueryLogDrawer";
 import { ConnectionBar } from "./components/ConnectionBar/ConnectionBar";
 import { ConnectionRail } from "./components/ConnectionRail/ConnectionRail";
 import {
@@ -623,6 +625,11 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       }),
     );
     register(ipc.onCloseTabRequested(closeActive));
+    register(
+      ipc.onQueryLog((entry) => {
+        useQueryLogStore.getState().push(entry);
+      }),
+    );
     function keydown(event: KeyboardEvent) {
       if (
         !(event.metaKey || event.ctrlKey) ||
@@ -633,6 +640,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       if (event.key.toLowerCase() === "b") {
         event.preventDefault();
         toggleSidebar();
+      }
+      if (event.key.toLowerCase() === "j") {
+        event.preventDefault();
+        useQueryLogStore.getState().toggle();
       }
       if (event.key.toLowerCase() === "w") {
         event.preventDefault();
@@ -879,6 +890,11 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       onSelect: () => workspace.splitPane(workspace.activePaneId, "vertical"),
     },
     { id: "sidebar", label: "Toggle Sidebar", onSelect: toggleSidebar },
+    {
+      id: "query-log",
+      label: "Toggle Query Log",
+      onSelect: () => useQueryLogStore.getState().toggle(),
+    },
     { id: "theme", label: "Toggle Theme", onSelect: toggleTheme },
     { id: "refresh", label: "Refresh Schema", onSelect: () => void refresh() },
     {
@@ -1135,6 +1151,24 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                     onActivateConnection={connections.setActiveConnection}
                   />
                 </div>
+                <QueryLogDrawer
+                  onOpenInSql={(sql, connectionId) => {
+                    const target =
+                      useConnectionsStore.getState().openConnections[
+                        connectionId
+                      ] ?? active;
+                    if (!target) return;
+                    useWorkspaceStore.getState().openTab({
+                      id: crypto.randomUUID(),
+                      type: "sql",
+                      title: "Query from log",
+                      profileId: target.profileId,
+                      connectionId: target.connectionId,
+                      disconnected: false,
+                      sql,
+                    });
+                  }}
+                />
               </div>
             )}
           </div>

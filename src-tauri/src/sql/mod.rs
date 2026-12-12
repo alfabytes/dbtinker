@@ -378,6 +378,77 @@ pub fn build_table_select(
     Ok(ParameterizedQuery { sql, params })
 }
 
+/// Renders a `TablePageRequest` as a readable SQL string for the query log,
+/// substituting bound parameters outside quoted strings/identifiers.
+pub fn render_table_select_for_log(engine: Engine, req: &TablePageRequest) -> String {
+    let Ok(query) = build_table_select(engine, req) else {
+        return format!(
+            "SELECT * FROM {}",
+            quote_qualified(engine, req.schema.as_deref(), &req.table)
+        );
+    };
+    if query.params.is_empty() {
+        return query.sql;
+    }
+    let bytes = query.sql.as_bytes();
+    let mut out = String::with_capacity(query.sql.len() + 32);
+    let mut i = 0;
+    let mut q_idx = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            out.push(b as char);
+            i += 1;
+            if b == q {
+                if i < bytes.len() && bytes[i] == q {
+                    out.push(bytes[i] as char);
+                    i += 1;
+                } else {
+                    quote = None;
+                }
+            } else if q == b'\'' && engine == Engine::Mysql && b == b'\\' && i < bytes.len() {
+                out.push(bytes[i] as char);
+                i += 1;
+            }
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if engine == Engine::Postgres && b == b'$' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > start {
+                if let Ok(one_based) = query.sql[start..end].parse::<usize>() {
+                    if let Some(val) = one_based.checked_sub(1).and_then(|idx| query.params.get(idx)) {
+                        out.push_str(&format_sql_literal(engine, val));
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        } else if engine != Engine::Postgres && b == b'?' {
+            if let Some(val) = query.params.get(q_idx) {
+                q_idx += 1;
+                out.push_str(&format_sql_literal(engine, val));
+                i += 1;
+                continue;
+            }
+        }
+        let ch = query.sql[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Builds a parameterized `SELECT COUNT(*)` query matching the exact `WHERE` filters of `req`
 /// (without `ORDER BY` or `LIMIT`/`OFFSET` so PostgreSQL aggregate semantics succeed).
 pub fn build_table_count(
@@ -766,6 +837,38 @@ mod tests {
         assert_eq!(
             prefixed.sql,
             r#"SELECT * FROM "users" WHERE id='é' LIMIT 25 OFFSET 0"#
+        );
+    }
+
+    #[test]
+    fn render_table_select_for_log_inlines_bound_params() {
+        let req = TablePageRequest {
+            schema: Some("public".into()),
+            table: "orders".into(),
+            filters: vec![
+                FilterCondition {
+                    column: "id".into(),
+                    op: FilterOperator::Eq,
+                    value: Some("42".into()),
+                },
+                FilterCondition {
+                    column: "status".into(),
+                    op: FilterOperator::Eq,
+                    value: Some("O'Reilly".into()),
+                },
+            ],
+            raw_where: None,
+            sorts: vec![],
+            page: 2,
+            page_size: 50,
+        };
+        assert_eq!(
+            render_table_select_for_log(Engine::Postgres, &req),
+            r#"SELECT * FROM "public"."orders" WHERE "id" = '42' AND "status" = 'O''Reilly' LIMIT 50 OFFSET 50"#
+        );
+        assert_eq!(
+            render_table_select_for_log(Engine::Mysql, &req),
+            "SELECT * FROM `public`.`orders` WHERE `id` = '42' AND `status` = 'O''Reilly' LIMIT 50 OFFSET 50"
         );
     }
 }

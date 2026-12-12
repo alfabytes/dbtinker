@@ -1,23 +1,49 @@
-use tauri::State;
+use std::time::Instant;
 
+use tauri::{AppHandle, State};
+
+use crate::commands::emit_query_log;
 use crate::error::AppError;
+use crate::sql::render_table_select_for_log;
 use crate::types::{
-    CellValue, CommitSummary, FkPeekRequest, RowRecord, StagedOp, TableCellFetchRequest, TablePage,
-    TablePageRequest,
+    CellValue, CommitSummary, FkPeekRequest, QueryLogSource, RowRecord, StagedOp,
+    TableCellFetchRequest, TablePage, TablePageRequest,
 };
 use crate::AppState;
 
 #[tauri::command]
 pub(crate) async fn fetch_table_page(
+    app: AppHandle,
     state: State<'_, AppState>,
     connection_id: String,
     req: TablePageRequest,
 ) -> Result<TablePage, AppError> {
-    state
-        .registry
-        .get_driver(&connection_id)?
-        .fetch_table_page(&req)
-        .await
+    let driver = state.registry.get_driver(&connection_id)?;
+    let sql = render_table_select_for_log(driver.engine(), &req);
+    let started = Instant::now();
+    let result = driver.fetch_table_page(&req).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(page) => emit_query_log(
+            &app,
+            &connection_id,
+            QueryLogSource::Grid,
+            sql,
+            elapsed_ms,
+            Some(page.rows.len() as u64),
+            None,
+        ),
+        Err(err) => emit_query_log(
+            &app,
+            &connection_id,
+            QueryLogSource::Grid,
+            sql,
+            elapsed_ms,
+            None,
+            Some(err.to_string()),
+        ),
+    }
+    result
 }
 
 #[tauri::command]
@@ -63,6 +89,7 @@ pub(crate) async fn preview_staged_changes(
 
 #[tauri::command]
 pub(crate) async fn commit_staged_changes(
+    app: AppHandle,
     state: State<'_, AppState>,
     connection_id: String,
     schema: Option<String>,
@@ -74,7 +101,43 @@ pub(crate) async fn commit_staged_changes(
     if driver.is_read_only() {
         return Err(AppError::ReadOnlyBlocked);
     }
-    driver
-        .commit_staged_changes(schema.as_deref(), &table, &ops)
+    let preview_sql = driver
+        .preview_staged_changes(schema.as_deref(), &table, &ops)
         .await
+        .ok()
+        .filter(|stmts| !stmts.is_empty())
+        .map(|stmts| stmts.join("\n"))
+        .unwrap_or_else(|| format!("-- commit {} staged op(s) on {table}", ops.len()));
+    let started = Instant::now();
+    let result = driver
+        .commit_staged_changes(schema.as_deref(), &table, &ops)
+        .await;
+    let fallback_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(summary) => {
+            let affected = summary
+                .inserted
+                .saturating_add(summary.updated)
+                .saturating_add(summary.deleted);
+            emit_query_log(
+                &app,
+                &connection_id,
+                QueryLogSource::Edit,
+                preview_sql,
+                summary.elapsed_ms,
+                Some(affected),
+                None,
+            );
+        }
+        Err(err) => emit_query_log(
+            &app,
+            &connection_id,
+            QueryLogSource::Edit,
+            preview_sql,
+            fallback_ms,
+            None,
+            Some(err.to_string()),
+        ),
+    }
+    result
 }
