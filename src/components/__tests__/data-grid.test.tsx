@@ -238,10 +238,11 @@ it.each(["no_primary_key", "read_only_connection", "missing_row_key"])(
       await screen.findByRole("gridcell", { name: "name: Alice" }),
     );
     expect(screen.queryByLabelText("Edit name")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select row 1" }));
     expect(
       (
         screen.getByRole("button", {
-          name: "Delete row 1",
+          name: "Delete selected rows",
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true);
@@ -465,7 +466,8 @@ it("uses exact row snapshots for deletes even after editing the visible key", as
   page.rows[0][0] = text("key preview", true);
   page.rowKeys[0] = [["id", text("full original key")]];
   render(<DataGridTab tab={tab} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Delete row 1" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Select row 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete selected rows" }));
   expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toEqual([
     { op: "delete", pk: [["id", text("full original key")]] },
   ]);
@@ -903,9 +905,12 @@ it.each(["Escape", "delete", "navigate", "Set NULL"])(
     const cell = await screen.findByRole("gridcell", { name: "name: preview" });
     fireEvent.doubleClick(cell);
     if (action === "Escape") fireEvent.keyDown(cell, { key: "Escape" });
-    else if (action === "delete")
-      fireEvent.click(screen.getByRole("button", { name: "Delete row 1" }));
-    else if (action === "navigate")
+    else if (action === "delete") {
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select row 1" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Delete selected rows" }),
+      );
+    } else if (action === "navigate")
       fireEvent.click(screen.getByRole("button", { name: "Next page" }));
     else fireEvent.keyDown(cell, { key: "Delete", altKey: true });
     await act(async () => resolve(text("late full name")));
@@ -1332,4 +1337,71 @@ it("opens modal automatically for TEXT, JSON, and long varchar values and format
           ),
       ),
   ).toBe(true);
+});
+
+it("supports row selection checkboxes, select-all indeterminate state, Shift+Click range select, and bulk delete/restore", async () => {
+  page.rows = [
+    [
+      { kind: "int", value: "101" },
+      text("Alice"),
+      text(""),
+      { kind: "null" },
+      { kind: "bool", value: true },
+      { kind: "binary", value: { byteLen: 4, previewHex: "abcd" } },
+    ],
+    [
+      { kind: "int", value: "102" },
+      text("Bob"),
+      text(""),
+      { kind: "null" },
+      { kind: "bool", value: false },
+      { kind: "binary", value: { byteLen: 4, previewHex: "abcd" } },
+    ],
+    [
+      { kind: "int", value: "103" },
+      text("Cara"),
+      text(""),
+      { kind: "null" },
+      { kind: "bool", value: true },
+      { kind: "binary", value: { byteLen: 4, previewHex: "abcd" } },
+    ],
+  ];
+  page.rowKeys = [
+    [["id", { kind: "int", value: "101" }]],
+    [["id", { kind: "int", value: "102" }]],
+    [["id", { kind: "int", value: "103" }]],
+  ];
+
+  render(<DataGridTab tab={tab} />);
+  const selectAll = await screen.findByRole("checkbox", {
+    name: "Select all rows",
+  });
+  const row1 = screen.getByRole("checkbox", { name: "Select row 1" });
+  const row2 = screen.getByRole("checkbox", { name: "Select row 2" });
+  const row3 = screen.getByRole("checkbox", { name: "Select row 3" });
+
+  // Single row check -> indeterminate header + selection count
+  fireEvent.click(row1);
+  expect(row1.getAttribute("data-state")).toBe("checked");
+  expect(selectAll.getAttribute("data-state")).toBe("indeterminate");
+  expect(screen.getByText("1 selected")).toBeTruthy();
+
+  // Shift+Click row 3 selects rows 1..3 -> header checked
+  fireEvent.click(row3, { shiftKey: true });
+  expect(row2.getAttribute("data-state")).toBe("checked");
+  expect(row3.getAttribute("data-state")).toBe("checked");
+  expect(selectAll.getAttribute("data-state")).toBe("checked");
+  expect(screen.getByText("3 selected")).toBeTruthy();
+
+  // Bulk delete stages all 3 deletes and clears selection
+  fireEvent.click(screen.getByRole("button", { name: "Delete selected rows" }));
+  expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toHaveLength(3);
+  expect(screen.queryByText("3 selected")).toBeNull();
+
+  // Select all deleted rows -> toolbar offers Restore and un-stages all deletes
+  fireEvent.click(selectAll);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Restore selected rows" }),
+  );
+  expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toHaveLength(0);
 });

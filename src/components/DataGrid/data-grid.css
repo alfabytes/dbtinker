@@ -177,16 +177,20 @@
   text-decoration: line-through;
   opacity: 0.6;
 }
+.grid-row.row-selected {
+  background: color-mix(in srgb, #14b8a6 8%, var(--surface));
+}
+.row-select-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
 .row-actions {
   justify-content: center;
-  padding: 2px;
-}
-.row-actions button {
-  min-height: 22px;
-  padding: 0 7px;
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
+  padding: 0;
+  gap: 0;
 }
 .grid-pagination {
   display: flex;

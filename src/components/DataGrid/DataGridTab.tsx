@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Link2 } from "lucide-react";
+import { Link2, RotateCcw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -90,6 +91,8 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     row: number;
     column: number;
   } | null>(null);
+  const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
+  const lastSelectedRowRef = useRef<number | null>(null);
   const [inspector, setInspector] =
     useState<Omit<CellInspectorPopoverProps, "onClose">>();
   const [peek, setPeek] = useState<Peek>();
@@ -134,6 +137,8 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     setError("");
     cancelEdit();
     setSelectedCell(null);
+    setSelectedRowIds([]);
+    lastSelectedRowRef.current = null;
     if (!tab.connectionId) {
       setLoading(false);
       return;
@@ -173,9 +178,105 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     horizontal: true,
     count: columns.length + 1,
     getScrollElement: () => viewport.current,
-    estimateSize: (index) => (index === 0 ? 50 : columnWidth),
+    estimateSize: (index) => (index === 0 ? 42 : columnWidth),
     overscan: 2,
   });
+  const rowDescriptors = useMemo(() => {
+    const existingCount = page?.rows.length ?? 0;
+    const inserts = edits?.inserts ?? [];
+    const list: Array<{
+      index: number;
+      id: string;
+      pk: RowKey;
+      insertId?: string;
+      deleted: boolean;
+      canDelete: boolean;
+    }> = [];
+    for (let index = 0; index < existingCount; index++) {
+      const pk = page?.rowKeys[index] ?? emptyKey;
+      const id = pk.length ? stagedRowId(pk) : `row-${index}`;
+      list.push({
+        index,
+        id,
+        pk,
+        deleted: !!edits?.deletes[id],
+        canDelete: editable && pk.length > 0,
+      });
+    }
+    for (let offset = 0; offset < inserts.length; offset++) {
+      const insert = inserts[offset]!;
+      list.push({
+        index: existingCount + offset,
+        id: insert.id,
+        pk: emptyKey,
+        insertId: insert.id,
+        deleted: !!edits?.deletes[insert.id],
+        canDelete: editable,
+      });
+    }
+    return list;
+  }, [page, edits, editable]);
+  const selectedRowSet = useMemo(
+    () => new Set(selectedRowIds),
+    [selectedRowIds],
+  );
+  const selectedRows = useMemo(
+    () => rowDescriptors.filter((entry) => selectedRowSet.has(entry.id)),
+    [rowDescriptors, selectedRowSet],
+  );
+  const allRowsSelected =
+    rowDescriptors.length > 0 && selectedRows.length === rowDescriptors.length;
+  const someRowsSelected = selectedRows.length > 0 && !allRowsSelected;
+  const deletableSelectedRows = selectedRows.filter((entry) => entry.canDelete);
+  const allSelectedDeleted =
+    deletableSelectedRows.length > 0 &&
+    deletableSelectedRows.every((entry) => entry.deleted);
+
+  function toggleRowSelection(rowIndex: number, shiftKey: boolean) {
+    const target = rowDescriptors[rowIndex];
+    if (!target) return;
+    if (
+      shiftKey &&
+      lastSelectedRowRef.current !== null &&
+      lastSelectedRowRef.current < rowDescriptors.length
+    ) {
+      const start = Math.min(lastSelectedRowRef.current, rowIndex);
+      const end = Math.max(lastSelectedRowRef.current, rowIndex);
+      const rangeIds = rowDescriptors
+        .slice(start, end + 1)
+        .map((entry) => entry.id);
+      setSelectedRowIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
+    } else {
+      setSelectedRowIds((prev) =>
+        prev.includes(target.id)
+          ? prev.filter((item) => item !== target.id)
+          : [...prev, target.id],
+      );
+    }
+    lastSelectedRowRef.current = rowIndex;
+  }
+
+  function toggleSelectAllRows() {
+    if (allRowsSelected) {
+      setSelectedRowIds([]);
+      lastSelectedRowRef.current = null;
+    } else {
+      setSelectedRowIds(rowDescriptors.map((entry) => entry.id));
+    }
+  }
+
+  function applySelectedRowsDeleteOrRestore() {
+    if (disabled || deletableSelectedRows.length === 0) return;
+    cancelEdit();
+    const store = useStagedEditsStore.getState();
+    for (const entry of deletableSelectedRows) {
+      if (allSelectedDeleted || !entry.deleted) {
+        store.toggleDeleteRow(tab.id, entry.insertId ?? entry.pk);
+      }
+    }
+    setSelectedRowIds([]);
+    lastSelectedRowRef.current = null;
+  }
   async function commit(): Promise<boolean> {
     if (busyRef.current || locked() || !editable || !tab.connectionId)
       return false;
@@ -399,6 +500,66 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
         )}
         {view === "data" && (
           <>
+            {selectedRows.length > 0 && (
+              <div
+                className="flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs"
+                aria-label="Selected rows actions"
+              >
+                <span className="text-[11px] font-medium tabular-nums text-muted-foreground">
+                  {selectedRows.length} selected
+                </span>
+                <Button
+                  type="button"
+                  variant={allSelectedDeleted ? "outline" : "ghost"}
+                  size="xs"
+                  className={
+                    allSelectedDeleted
+                      ? undefined
+                      : "text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  }
+                  disabled={disabled || deletableSelectedRows.length === 0}
+                  aria-label={
+                    allSelectedDeleted
+                      ? "Restore selected rows"
+                      : "Delete selected rows"
+                  }
+                  title={
+                    deletableSelectedRows.length === 0
+                      ? "Read-only or primary key required"
+                      : allSelectedDeleted
+                        ? "Restore selected rows"
+                        : "Stage deletion for selected rows"
+                  }
+                  onClick={applySelectedRowsDeleteOrRestore}
+                >
+                  {allSelectedDeleted ? (
+                    <>
+                      <RotateCcw size={12} aria-hidden="true" />
+                      Restore
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 size={12} aria-hidden="true" />
+                      Delete
+                    </>
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-5 min-h-5 text-muted-foreground hover:text-foreground"
+                  aria-label="Clear row selection"
+                  title="Clear selection"
+                  onClick={() => {
+                    setSelectedRowIds([]);
+                    lastSelectedRowRef.current = null;
+                  }}
+                >
+                  <X size={12} aria-hidden="true" />
+                </Button>
+              </div>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -516,7 +677,20 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                           )}
                         </button>
                       ) : (
-                        <span aria-label="Row actions">#</span>
+                        <div className="row-select-cell">
+                          <Checkbox
+                            aria-label="Select all rows"
+                            checked={
+                              allRowsSelected
+                                ? true
+                                : someRowsSelected
+                                  ? "indeterminate"
+                                  : false
+                            }
+                            disabled={disabled || rowDescriptors.length === 0}
+                            onCheckedChange={toggleSelectAllRows}
+                          />
+                        </div>
                       )}
                     </div>
                   );
@@ -541,12 +715,14 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                   inserted?.id ??
                   (pk.length ? stagedRowId(pk) : `row-${rowIndex}`);
                 const deleted = !!edits?.deletes[id];
+                const rowSelected = selectedRowSet.has(id);
                 return (
                   <div
                     key={id}
                     role="row"
                     aria-rowindex={rowIndex + 2}
-                    className={`grid-row ${inserted ? "inserted" : ""} ${deleted ? "deleted" : ""}`}
+                    aria-selected={rowSelected || undefined}
+                    className={`grid-row ${inserted ? "inserted" : ""} ${deleted ? "deleted" : ""} ${rowSelected ? "row-selected" : ""}`}
                     style={{
                       position: "absolute",
                       top: virtualRow.start + rowHeight,
@@ -574,26 +750,15 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                               className="grid-cell row-actions"
                               style={style}
                             >
-                              <button
-                                title={deleted ? "Restore row" : "Delete row"}
-                                aria-label={`${deleted ? "Restore" : "Delete"} row ${rowIndex + 1}`}
-                                disabled={
-                                  disabled ||
-                                  !editable ||
-                                  (!inserted && !pk.length)
-                                }
-                                onClick={() => {
-                                  cancelEdit();
-                                  useStagedEditsStore
-                                    .getState()
-                                    .toggleDeleteRow(
-                                      tab.id,
-                                      inserted?.id ?? pk,
-                                    );
+                              <Checkbox
+                                aria-label={`Select row ${rowIndex + 1}`}
+                                checked={rowSelected}
+                                disabled={disabled}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  toggleRowSelection(rowIndex, event.shiftKey);
                                 }}
-                              >
-                                {deleted ? "↶" : "−"}
-                              </button>
+                              />
                             </div>
                           );
                         const changed = edits?.edits[id]?.cells[column.name];
