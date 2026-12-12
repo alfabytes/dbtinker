@@ -567,6 +567,17 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             }
             actions={
               <>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={disabled || !editable}
+                  onClick={() =>
+                    useStagedEditsStore.getState().stageInsertRow(tab.id)
+                  }
+                >
+                  + Insert Data
+                </Button>
                 {selectedRows.length > 0 && (
                   <Button
                     type="button"
@@ -600,17 +611,6 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                     )}
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  variant="default"
-                  size="sm"
-                  disabled={disabled || !editable}
-                  onClick={() =>
-                    useStagedEditsStore.getState().stageInsertRow(tab.id)
-                  }
-                >
-                  + Insert Data
-                </Button>
               </>
             }
           />
