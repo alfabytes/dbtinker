@@ -51,11 +51,16 @@
   overflow: auto;
   position: relative;
 }
+.grid-viewport > div {
+  min-width: 100%;
+}
 .grid-header {
   position: sticky;
   top: 0;
   z-index: 3;
+  min-width: 100%;
   background: var(--grid-header-bg);
+  border-bottom: 1px solid var(--border);
 }
 .grid-header-cell {
   border-right: 1px solid var(--border);

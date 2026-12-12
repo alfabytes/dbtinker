@@ -79,7 +79,7 @@
   --focus: var(--ring);
   --selection: #8c0dce;
   --row-alt: #1e1e24;
-  --grid-header-bg: #101013;
+  --grid-header-bg: #2b2b33;
 }
 
 @theme inline {
