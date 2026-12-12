@@ -65,12 +65,39 @@
 }
 .grid-header-cell > button {
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   justify-content: flex-start;
   height: 100%;
   border: 0;
   border-radius: 0;
   background: transparent;
   font-size: 11px;
+  padding-right: 10px;
+}
+.grid-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 4;
+  touch-action: none;
+}
+.grid-col-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+.grid-col-resizer:hover::after,
+.grid-col-resizer.active::after {
+  background: var(--primary);
 }
 .grid-header-cell small {
   font-size: 9px;

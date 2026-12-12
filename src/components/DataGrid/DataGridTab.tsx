@@ -1,4 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Binary,
@@ -55,6 +62,7 @@ import { FilterBar } from "./FilterBar";
 import { StructureView } from "./StructureView";
 import { StagedChangesBar } from "./StagedChangesBar";
 import { FkQuickPeekPopover } from "./FkQuickPeekPopover";
+import { DEFAULT_COLUMN_WIDTH, useColumnWidths } from "./useColumnWidths";
 import {
   cellText,
   errorText,
@@ -76,8 +84,9 @@ type Editing = {
 };
 type Peek = { foreignKey: ForeignKeyInfo; row: CellValue[]; pk: RowKey };
 const emptyKey: RowKey = [];
+const emptyColumns: ColumnInfo[] = [];
 const rowHeight = 34;
-const columnWidth = 190;
+const columnWidth = DEFAULT_COLUMN_WIDTH;
 export function reasonLabel(reason?: string | null) {
   if (!reason) return "Read-only";
   if (/^read-only\b/i.test(reason)) return reason;
@@ -257,7 +266,14 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       editRequest.current++;
     };
   }, [tab.connectionId, request, revision, refreshTick]);
-  const columns = page?.columns ?? [];
+  const columns = page?.columns ?? emptyColumns;
+  const {
+    widths: columnWidths,
+    resizingKey: resizingColumn,
+    getWidth: getColumnWidth,
+    startResize: startColumnResize,
+    autoFit: autoFitColumn,
+  } = useColumnWidths(`table:${tab.id}`, columnWidth);
   const totalRowCount = (page?.rows.length ?? 0) + (edits?.inserts.length ?? 0);
   const rowVirtualizer = useVirtualizer({
     count: totalRowCount,
@@ -269,9 +285,18 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     horizontal: true,
     count: columns.length + 1,
     getScrollElement: () => viewport.current,
-    estimateSize: (index) => (index === 0 ? 42 : columnWidth),
+    estimateSize: (index) => {
+      if (index === 0) return 42;
+      const column = columns[index - 1];
+      return column ? getColumnWidth(column.name) : columnWidth;
+    },
     overscan: 2,
   });
+  const columnVirtualizerRef = useRef(columnVirtualizer);
+  columnVirtualizerRef.current = columnVirtualizer;
+  useLayoutEffect(() => {
+    columnVirtualizerRef.current.measure();
+  }, [columnWidths, columns]);
   const rowDescriptors = useMemo(() => {
     const existingCount = page?.rows.length ?? 0;
     const inserts = edits?.inserts ?? [];
@@ -714,37 +739,69 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                             );
                           const headerTooltip = `${column.name} · ${column.dataType}${column.nullable ? "" : " NOT NULL"}${column.isPrimaryKey ? " · PK" : ""}${isFk ? " · FK" : ""} — Click to sort; Shift+Click adds a sort column`;
                           return (
-                            <button
-                              disabled={disabled}
-                              title={headerTooltip}
-                              aria-label={`Sort ${column.name}`}
-                              onClick={(event) => sort(column, event.shiftKey)}
-                            >
-                              {column.isPrimaryKey && (
-                                <KeyRound
-                                  size={11}
-                                  aria-hidden="true"
-                                  className="shrink-0 text-amber-400"
-                                />
-                              )}
-                              {isFk && (
-                                <Link2
-                                  size={11}
-                                  aria-hidden="true"
-                                  className="shrink-0 text-[#8c0dce] dark:text-[#c064f5]"
-                                />
-                              )}
-                              <ColumnTypeIcon dataType={column.dataType} />
-                              <span className="truncate font-medium text-foreground">
-                                {column.name}
-                              </span>
-                              {spec && (
-                                <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
-                                  {spec.desc ? "↓" : "↑"}
-                                  {priority}
+                            <>
+                              <button
+                                disabled={disabled}
+                                title={headerTooltip}
+                                aria-label={`Sort ${column.name}`}
+                                onClick={(event) => sort(column, event.shiftKey)}
+                              >
+                                {column.isPrimaryKey && (
+                                  <KeyRound
+                                    size={11}
+                                    aria-hidden="true"
+                                    className="shrink-0 text-amber-400"
+                                  />
+                                )}
+                                {isFk && (
+                                  <Link2
+                                    size={11}
+                                    aria-hidden="true"
+                                    className="shrink-0 text-[#8c0dce] dark:text-[#c064f5]"
+                                  />
+                                )}
+                                <ColumnTypeIcon dataType={column.dataType} />
+                                <span className="truncate font-medium text-foreground">
+                                  {column.name}
                                 </span>
-                              )}
-                            </button>
+                                {spec && (
+                                  <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                                    {spec.desc ? "↓" : "↑"}
+                                    {priority}
+                                  </span>
+                                )}
+                              </button>
+                              <div
+                                role="separator"
+                                aria-orientation="vertical"
+                                aria-label={`Resize ${column.name}`}
+                                className={`grid-col-resizer${resizingColumn === column.name ? " active" : ""}`}
+                                onMouseDown={(event) =>
+                                  startColumnResize(
+                                    column.name,
+                                    event,
+                                    virtual.size,
+                                  )
+                                }
+                                onClick={(event) => event.stopPropagation()}
+                                onDoubleClick={(event) => {
+                                  event.stopPropagation();
+                                  const colIdx = virtual.index - 1;
+                                  const samples = (page?.rows ?? [])
+                                    .slice(0, 100)
+                                    .map((r) => {
+                                      const cell = r[colIdx];
+                                      return cell ? cellText(cell) : "";
+                                    });
+                                  autoFitColumn(
+                                    column.name,
+                                    column.name,
+                                    samples,
+                                    isFk ? 58 : 28,
+                                  );
+                                }}
+                              />
+                            </>
                           );
                         })()
                       ) : (

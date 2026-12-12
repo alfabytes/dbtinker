@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer, type Rect } from "@tanstack/react-virtual";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
@@ -26,6 +26,7 @@ import {
 } from "../DataGrid/CellInspectorPopover";
 import { CellRenderer } from "../DataGrid/CellRenderer";
 import { cellText, errorText } from "../DataGrid/cells";
+import { useColumnWidths } from "../DataGrid/useColumnWidths";
 import "../DataGrid/data-grid.css";
 
 function formatSqlError(error: AppError | string): string {
@@ -206,6 +207,14 @@ function ResultGrid({
   onInspectCell: (value: CellValue, rowIdx: number, colIdx: number) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
+  const scopeKey = `sql:${result.resultId ?? label}`;
+  const {
+    widths: columnWidths,
+    resizingKey: resizingColumn,
+    getWidth: getColumnWidth,
+    startResize: startColumnResize,
+    autoFit: autoFitColumn,
+  } = useColumnWidths(scopeKey, COLUMN_WIDTH);
   const rowVirtualizer = useVirtualizer({
     count: result.rows.length,
     getScrollElement: () => viewport.current,
@@ -217,10 +226,16 @@ function ResultGrid({
     horizontal: true,
     count: result.columns.length,
     getScrollElement: () => viewport.current,
-    estimateSize: () => COLUMN_WIDTH,
+    estimateSize: (index) =>
+      getColumnWidth(`${index}:${result.columns[index] ?? ""}`),
     overscan: 4,
     observeElementRect: observeViewportRect,
   });
+  const columnVirtualizerRef = useRef(columnVirtualizer);
+  columnVirtualizerRef.current = columnVirtualizer;
+  useLayoutEffect(() => {
+    columnVirtualizerRef.current.measure();
+  }, [columnWidths, result.columns]);
 
   return (
     <div
@@ -249,6 +264,7 @@ function ResultGrid({
         >
           {columnVirtualizer.getVirtualItems().map((virtualColumn) => {
             const name = result.columns[virtualColumn.index] ?? "";
+            const colKey = `${virtualColumn.index}:${name}`;
             return (
               <div
                 key={virtualColumn.index}
@@ -262,7 +278,26 @@ function ResultGrid({
                   height: ROW_HEIGHT,
                 }}
               >
-                <span>{name}</span>
+                <span className="truncate">{name}</span>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={`Resize ${name || `column ${virtualColumn.index + 1}`}`}
+                  className={`grid-col-resizer${resizingColumn === colKey ? " active" : ""}`}
+                  onMouseDown={(event) =>
+                    startColumnResize(colKey, event, virtualColumn.size)
+                  }
+                  onDoubleClick={(event) => {
+                    event.stopPropagation();
+                    const samples = result.rows
+                      .slice(0, 100)
+                      .map((r) => {
+                        const cell = r[virtualColumn.index];
+                        return cell ? cellText(cell) : "";
+                      });
+                    autoFitColumn(colKey, name, samples, 28);
+                  }}
+                />
               </div>
             );
           })}

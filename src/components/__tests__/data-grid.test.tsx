@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DataGridTab, reasonLabel } from "../DataGrid/DataGridTab";
 import { ExportModal } from "../DataGrid/ExportModal";
+import { clearSessionColumnWidths } from "../DataGrid/useColumnWidths";
 import { DefinitionView } from "../DefinitionView/DefinitionView";
 import { SplitWorkspace } from "../SplitWorkspace/SplitWorkspace";
 import {
@@ -61,6 +62,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1400);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
   useStagedEditsStore.setState({ tabs: {}, commits: {}, closingTabs: {} });
+  clearSessionColumnWidths();
   toast.clear();
   useWorkspaceStore
     .getState()
@@ -1551,4 +1553,38 @@ it("deduplicates concurrent identical table page fetches under React StrictMode"
   );
   await screen.findByRole("gridcell", { name: "name: Alice" });
   expect(ipc.fetchTablePage).toHaveBeenCalledTimes(1);
+});
+
+it("resizes columns via drag and double-click auto-fit without triggering sort and remembers widths per table", async () => {
+  const first = render(<DataGridTab tab={tab} />);
+  await screen.findByRole("gridcell", { name: "name: Alice" });
+
+  const nameHeader = screen
+    .getByRole("button", { name: "Sort name" })
+    .closest('[role="columnheader"]') as HTMLElement;
+  expect(nameHeader.style.width).toBe("190px");
+
+  const resizer = screen.getByRole("separator", { name: "Resize name" });
+  fireEvent.mouseDown(resizer, { clientX: 200 });
+  fireEvent.mouseMove(window, { clientX: 310 });
+  fireEvent.mouseUp(window);
+
+  // Resizing widens the column without triggering a sort refetch
+  expect(nameHeader.style.width).toBe("300px");
+  expect(ipc.fetchTablePage).toHaveBeenCalledTimes(1);
+
+  // Double-click auto-fits to header + visible values
+  fireEvent.doubleClick(resizer);
+  const autoFittedWidth = parseInt(nameHeader.style.width, 10);
+  expect(autoFittedWidth).toBeGreaterThanOrEqual(72);
+  expect(autoFittedWidth).toBeLessThan(300);
+
+  // Resized width persists across tab unmount/remount in session memory
+  first.unmount();
+  render(<DataGridTab tab={tab} />);
+  await screen.findByRole("gridcell", { name: "name: Alice" });
+  const remountedHeader = screen
+    .getByRole("button", { name: "Sort name" })
+    .closest('[role="columnheader"]') as HTMLElement;
+  expect(parseInt(remountedHeader.style.width, 10)).toBe(autoFittedWidth);
 });
