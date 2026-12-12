@@ -591,7 +591,7 @@ it("commits only the active table when the global Save shortcut is used", async 
     expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(0),
   );
 });
-it("applies structured filters, raw WHERE, page size and additive sorting on the server", async () => {
+it("applies structured filters, page size and additive sorting on the server without Raw WHERE", async () => {
   render(<DataGridTab tab={tab} />);
   await screen.findByRole("gridcell", { name: "name: Alice" });
   fireEvent.click(screen.getByRole("button", { name: "+ Filter" }));
@@ -678,17 +678,8 @@ it("applies structured filters, raw WHERE, page size and additive sorting on the
       ).disabled,
     ).toBe(false),
   );
-  fireEvent.click(screen.getByLabelText("Raw WHERE"));
-  fireEvent.change(screen.getByLabelText("WHERE clause"), {
-    target: { value: "id > 100" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
-  await waitFor(() =>
-    expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
-      "live",
-      expect.objectContaining({ filters: [], rawWhere: "id > 100" }),
-    ),
-  );
+  expect(screen.queryByLabelText("Raw WHERE")).toBeNull();
+  expect(screen.queryByLabelText("WHERE clause")).toBeNull();
 });
 it.each(["dirty", "different filters"])(
   "keeps an existing FK target with %s intact and opens a separate filtered tab",
@@ -921,18 +912,22 @@ it.each(["Escape", "delete", "navigate", "Set NULL"])(
     expect(screen.queryByLabelText("Edit name")).toBeNull();
   },
 );
-it("restores accepted raw WHERE after the table remounts", async () => {
+it("restores accepted structured filters after the table remounts and omits Raw WHERE", async () => {
   const first = render(<DataGridTab tab={tab} />);
   await screen.findByRole("gridcell", { name: "name: Alice" });
-  fireEvent.click(screen.getByLabelText("Raw WHERE"));
-  fireEvent.change(screen.getByLabelText("WHERE clause"), {
-    target: { value: "id > 100" },
+  expect(screen.queryByLabelText("Raw WHERE")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "+ Filter" }));
+  fireEvent.change(screen.getByLabelText("Filter value 1"), {
+    target: { value: "100" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
   await waitFor(() =>
     expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
       "live",
-      expect.objectContaining({ rawWhere: "id > 100" }),
+      expect.objectContaining({
+        filters: [{ column: "id", op: "eq", value: "100" }],
+        rawWhere: null,
+      }),
     ),
   );
   first.unmount();
@@ -950,7 +945,10 @@ it("restores accepted raw WHERE after the table remounts", async () => {
   );
   expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
     "live",
-    expect.objectContaining({ rawWhere: "id > 100" }),
+    expect.objectContaining({
+      filters: [{ column: "id", op: "eq", value: "100" }],
+      rawWhere: null,
+    }),
   );
 });
 

@@ -64,7 +64,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     schema: tab.schema,
     table: tab.table,
     filters: tab.filters ?? [],
-    rawWhere: tab.rawWhere,
+    rawWhere: null,
     sorts: [],
     page: 1,
     pageSize: 100,
@@ -201,7 +201,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       setRequest(next);
       useWorkspaceStore
         .getState()
-        .updateTab(tab.id, { filters: next.filters, rawWhere: next.rawWhere });
+        .updateTab(tab.id, { filters: next.filters, rawWhere: null });
     });
   }
   async function previewSql() {
@@ -400,13 +400,12 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       ) : (
         <>
           <FilterBar
-            key={JSON.stringify([request.filters, request.rawWhere])}
+            key={JSON.stringify(request.filters)}
             columns={columns}
             filters={request.filters ?? []}
-            rawWhere={request.rawWhere}
             disabled={disabled}
-            onApply={(filters, rawWhere) =>
-              changeRequest({ ...request, filters, rawWhere, page: 1 })
+            onApply={(filters) =>
+              changeRequest({ ...request, filters, rawWhere: null, page: 1 })
             }
           />
           {loading && (
