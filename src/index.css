@@ -38,7 +38,7 @@
   --accent: var(--primary);
   --accent-soft: #f4f4f5;
   --focus: var(--ring);
-  --selection: #2563eb;
+  --selection: #8c0dce;
 }
 
 :root[data-theme="dark"] {
@@ -75,7 +75,7 @@
   --accent: var(--primary);
   --accent-soft: #27272a;
   --focus: var(--ring);
-  --selection: #3b82f6;
+  --selection: #8c0dce;
 }
 
 @theme inline {

@@ -715,7 +715,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                 <Link2
                                   size={11}
                                   aria-hidden="true"
-                                  className="shrink-0 text-blue-500 dark:text-blue-400"
+                                  className="shrink-0 text-[#8c0dce] dark:text-[#c064f5]"
                                 />
                               )}
                               <ColumnTypeIcon dataType={column.dataType} />
