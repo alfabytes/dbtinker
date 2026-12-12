@@ -184,6 +184,51 @@ export type StagedOp =
 
 export interface CommitSummary { deleted: number; updated: number; inserted: number; elapsedMs: number }
 
+export interface ColumnDef {
+  name: string;
+  dataType: string;
+  nullable: boolean;
+  defaultExpr?: string | null;
+  isPrimaryKey: boolean;
+  comment?: string | null;
+}
+
+export interface CreateDatabaseRequest {
+  name: string;
+  encoding?: string | null;
+  charset?: string | null;
+  collation?: string | null;
+}
+
+export interface CreateTableRequest {
+  schema?: string | null;
+  name: string;
+  columns: ColumnDef[];
+}
+
+export type TableDdlOp =
+  | { op: 'add_column'; column: ColumnDef }
+  | { op: 'alter_column'; oldName: string; original: ColumnDef; column: ColumnDef }
+  | { op: 'drop_column'; name: string }
+  | { op: 'add_index'; name: string; columns: string[]; unique: boolean }
+  | { op: 'drop_index'; name: string }
+  | {
+      op: 'add_foreign_key';
+      name: string;
+      columns: string[];
+      referencedSchema?: string | null;
+      referencedTable: string;
+      referencedColumns: string[];
+      onDelete?: string | null;
+      onUpdate?: string | null;
+    }
+  | { op: 'drop_foreign_key'; name: string };
+
+export type TableActionPreview =
+  | { action: 'rename'; schema?: string | null; oldName: string; newName: string }
+  | { action: 'truncate'; schema?: string | null; table: string }
+  | { action: 'drop'; schema?: string | null; table: string };
+
 export interface StatementResult {
   resultId?: string | null;
   statement: string;
@@ -308,6 +353,31 @@ export const ipc = {
     invoke<string[]>('preview_staged_changes', { connectionId, schema, table, ops }),
   commitStagedChanges: (connectionId: string, schema: string | null | undefined, table: string, ops: StagedOp[]) =>
     invoke<CommitSummary>('commit_staged_changes', { connectionId, schema, table, ops }),
+
+  previewCreateDatabase: (connectionId: string, req: CreateDatabaseRequest) =>
+    invoke<string[]>('preview_create_database', { connectionId, req }),
+  createDatabase: (connectionId: string, req: CreateDatabaseRequest) =>
+    invoke<void>('create_database', { connectionId, req }),
+  previewDropDatabase: (connectionId: string, name: string) =>
+    invoke<string[]>('preview_drop_database', { connectionId, name }),
+  dropDatabase: (connectionId: string, name: string) =>
+    invoke<void>('drop_database', { connectionId, name }),
+  previewCreateTable: (connectionId: string, req: CreateTableRequest) =>
+    invoke<string[]>('preview_create_table', { connectionId, req }),
+  createTable: (connectionId: string, req: CreateTableRequest) =>
+    invoke<void>('create_table', { connectionId, req }),
+  previewTableAction: (connectionId: string, action: TableActionPreview) =>
+    invoke<string[]>('preview_table_action', { connectionId, action }),
+  renameTable: (connectionId: string, schema: string | null | undefined, oldName: string, newName: string) =>
+    invoke<void>('rename_table', { connectionId, schema, oldName, newName }),
+  truncateTable: (connectionId: string, schema: string | null | undefined, table: string) =>
+    invoke<void>('truncate_table', { connectionId, schema, table }),
+  dropTable: (connectionId: string, schema: string | null | undefined, table: string) =>
+    invoke<void>('drop_table', { connectionId, schema, table }),
+  previewTableDdl: (connectionId: string, schema: string | null | undefined, table: string, ops: TableDdlOp[]) =>
+    invoke<string[]>('preview_table_ddl', { connectionId, schema, table, ops }),
+  applyTableDdl: (connectionId: string, schema: string | null | undefined, table: string, ops: TableDdlOp[]) =>
+    invoke<void>('apply_table_ddl', { connectionId, schema, table, ops }),
 
   executeSqlCursor: (connectionId: string, sessionId: string, execId: string, sql: string,
     cursorOffset: number, selection?: string, rowLimit = 1_000) =>
