@@ -16,6 +16,7 @@ import { useStagedEditsStore } from "./state/staged-edits";
 import { ConnectionBar } from "./components/ConnectionBar/ConnectionBar";
 import {
   ConnectionModal,
+  type ConnectionFormMode,
   type ConnectionIntent,
 } from "./components/ConnectionModal/ConnectionModal";
 import {
@@ -26,10 +27,7 @@ import {
   ImportUrlModal,
   type ImportedUrlDraft,
 } from "./components/ConnectionModal/ImportUrlModal";
-import {
-  StartScreen,
-  type StartScreenEditing,
-} from "./components/StartScreen/StartScreen";
+import { StartScreen } from "./components/StartScreen/StartScreen";
 import { PromptSecretModal } from "./components/ConnectionModal/PromptSecretModal";
 import { SshHostKeyModal } from "./components/ConnectionModal/SshHostKeyModal";
 import { Modal } from "./components/ConnectionModal/Modal";
@@ -47,6 +45,13 @@ import {
   type PaletteItem,
 } from "./components/CommandPalette/CommandPalette";
 
+type ConnectionEditorState = {
+  profile?: ConnectionProfile;
+  initialSecrets?: ResolvedSecrets;
+  initialMode?: ConnectionFormMode;
+  isNew?: boolean;
+  source?: "type" | "url";
+};
 type Attempt = {
   profile: ConnectionProfile;
   secrets: ResolvedSecrets;
@@ -92,7 +97,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [notice, setNotice] = useState("");
   const [managerOpen, setManagerOpen] = useState(false);
   const [pickerModal, setPickerModal] = useState<"type" | "url" | null>(null);
-  const [editor, setEditor] = useState<StartScreenEditing>();
+  const [editor, setEditor] = useState<ConnectionEditorState>();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [modalMessage, setModalMessage] = useState("");
@@ -144,6 +149,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     setModalMessage("");
     setEditor({
       isNew: true,
+      source: "type",
       initialMode: "form",
       profile: {
         id: crypto.randomUUID(),
@@ -166,6 +172,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     const engine = draft.profile.engine ?? "postgres";
     setEditor({
       isNew: true,
+      source: "url",
       initialMode: "form",
       initialSecrets: draft.password
         ? { dbPassword: draft.password }
@@ -243,7 +250,14 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           }
           current.persisted = true;
           setEditor((prev) =>
-            prev ? { ...prev, isNew: false, profile: current.profile } : prev,
+            prev
+              ? {
+                  ...prev,
+                  isNew: false,
+                  source: undefined,
+                  profile: current.profile,
+                }
+              : prev,
           );
           if (previous && current.intent === "save")
             setNotice("Profile saved. Changes apply after disconnecting and reconnecting.");
@@ -711,7 +725,6 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       id: "connection",
       label: "New Connection",
       onSelect: () => {
-        setModalMessage("");
         setPickerModal("type");
       },
     },
@@ -761,27 +774,15 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       ) : !hasOpenConnections ? (
         <StartScreen
           profiles={connections.profiles}
-          keychainAvailable={connections.keychainAvailable}
           busy={busy}
           theme={workspace.theme}
-          notice={notice}
-          modalMessage={modalMessage}
-          editing={editor}
-          onStartNew={() => {
-            setModalMessage("");
-            setPickerModal("type");
-          }}
-          onStartImportUrl={() => {
-            setModalMessage("");
-            setPickerModal("url");
-          }}
+          notice={editor && notice === modalMessage ? "" : notice}
+          editingProfileId={editor?.isNew ? undefined : editor?.profile?.id}
+          onStartNew={() => setPickerModal("type")}
+          onStartImportUrl={() => setPickerModal("url")}
           onEditProfile={(profile) => {
             setModalMessage("");
             setEditor({ profile, initialMode: "form" });
-          }}
-          onCancelEdit={() => {
-            cancelAttempt();
-            setEditor(undefined);
           }}
           onConnectProfile={(profileId) => reconnect(profileId)}
           onDeleteProfile={(profileId) => {
@@ -790,7 +791,6 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             );
             if (target) void deleteProfile(target);
           }}
-          onSubmitForm={submit}
           onToggleTheme={toggleTheme}
           onDismissNotice={() => setNotice("")}
         />
@@ -902,34 +902,12 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                 <button onClick={closeManager}>Close</button>
                 <button
                   className="primary"
-                  onClick={() => {
-                    setModalMessage("");
-                    setPickerModal("type");
-                  }}
+                  onClick={() => setPickerModal("type")}
                 >
                   New connection
                 </button>
               </div>
             </Modal>
-          )}
-          {editor && (
-            <div hidden={!!prompt}>
-              <ConnectionModal
-                key={editor.profile?.id ?? "new"}
-                profile={editor.profile}
-                initialSecrets={editor.initialSecrets}
-                isNew={editor.isNew}
-                keychainAvailable={connections.keychainAvailable}
-                busy={busy}
-                message={modalMessage}
-                initialMode={editor.initialMode}
-                onSubmit={submit}
-                onCancel={() => {
-                  cancelAttempt();
-                  setEditor(undefined);
-                }}
-              />
-            </div>
           )}
           <CommandPalette
             items={commands}
@@ -937,6 +915,36 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             onOpenChange={setPaletteOpen}
           />
         </>
+      )}
+      {editor && (
+        <div hidden={!!prompt || !!pickerModal}>
+          <ConnectionModal
+            key={editor.profile?.id ?? "new"}
+            profile={editor.profile}
+            initialSecrets={editor.initialSecrets}
+            isNew={editor.isNew}
+            keychainAvailable={connections.keychainAvailable}
+            busy={busy}
+            message={modalMessage}
+            initialMode={editor.initialMode}
+            onSubmit={submit}
+            onCancel={() => {
+              cancelAttempt();
+              setEditor(undefined);
+            }}
+            onBack={
+              editor.isNew && editor.source
+                ? () => {
+                    const backTo = editor.source!;
+                    cancelAttempt();
+                    setModalMessage("");
+                    setEditor(undefined);
+                    setPickerModal(backTo);
+                  }
+                : undefined
+            }
+          />
+        </div>
       )}
       {pickerModal === "type" && (
         <ConnectionTypeModal
