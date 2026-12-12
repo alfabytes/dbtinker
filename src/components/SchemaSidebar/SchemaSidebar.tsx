@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type {
   ActiveConnection,
+  ExportFormat,
   ObjectKind,
   SavedQuery,
   SchemaTree,
@@ -24,6 +25,10 @@ import type {
 } from "../../lib/ipc";
 import { useWorkspaceStore } from "../../state/workspace";
 import { REFRESH_SPIN_CLASS, useMinSpin } from "../../lib/useMinSpin";
+import {
+  TableContextMenu,
+  type TableContextMenuTarget,
+} from "./TableContextMenu";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,8 +45,10 @@ export function openSchemaObject(
   kind: ObjectKind,
   schema: string,
   name: string,
+  options?: { newTab?: boolean; initialView?: "data" | "structure" },
 ) {
-  const id = JSON.stringify([connection.profileId, kind, schema, name]);
+  const baseId = JSON.stringify([connection.profileId, kind, schema, name]);
+  const id = options?.newTab ? `${baseId}#${crypto.randomUUID()}` : baseId;
   const base = {
     id,
     title: name,
@@ -50,13 +57,26 @@ export function openSchemaObject(
     schema,
     disconnected: false,
   };
-  useWorkspaceStore
-    .getState()
-    .openTab(
-      kind === "function"
-        ? { ...base, type: "definition", kind, name }
-        : { ...base, type: "table", table: name, objectKind: kind },
-    );
+  const store = useWorkspaceStore.getState();
+  store.openTab(
+    kind === "function"
+      ? { ...base, type: "definition", kind, name }
+      : {
+          ...base,
+          type: "table",
+          table: name,
+          objectKind: kind,
+          ...(options?.initialView
+            ? { initialView: options.initialView, viewNonce: Date.now() }
+            : {}),
+        },
+  );
+  if (kind !== "function" && options?.initialView && !options.newTab) {
+    store.updateTab(id, {
+      initialView: options.initialView,
+      viewNonce: Date.now(),
+    });
+  }
 }
 export function openSavedQuery(
   query: SavedQuery,
@@ -127,6 +147,12 @@ export interface SchemaSidebarProps {
     schema: string,
     table: string,
   ) => void;
+  onShowCreateStatement?: (
+    kind: "table" | "view",
+    schema: string,
+    name: string,
+  ) => void;
+  onExportTable?: (schema: string, name: string, format: ExportFormat) => void;
   onNewConnection?: () => void;
 }
 export function SchemaSidebar({
@@ -141,6 +167,8 @@ export function SchemaSidebar({
   onCreateDatabase,
   onCreateTable,
   onTableAction,
+  onShowCreateStatement,
+  onExportTable,
   onNewConnection,
 }: SchemaSidebarProps) {
   const [filter, setFilter] = useState("");
@@ -150,7 +178,8 @@ export function SchemaSidebar({
   const [expandedEntities, setExpandedEntities] = useState<
     Record<string, boolean>
   >({});
-  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] =
+    useState<TableContextMenuTarget | null>(null);
   const activeTab = useWorkspaceStore((state) =>
     state.activeTabId ? state.tabs[state.activeTabId] : undefined,
   );
@@ -161,24 +190,8 @@ export function SchemaSidebar({
   useEffect(() => {
     setCollapsedSchemas({});
     setExpandedEntities({});
-    setOpenMenuKey(null);
+    setContextMenu(null);
   }, [connection?.connectionId, connection?.database]);
-
-  useEffect(() => {
-    if (!openMenuKey) return;
-    function closeOnOutside() {
-      setOpenMenuKey(null);
-    }
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpenMenuKey(null);
-    }
-    document.addEventListener("click", closeOnOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("click", closeOnOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [openMenuKey]);
 
   const normalizedFilter = filter.trim().toLowerCase();
   const matches = (name: string) =>
@@ -462,14 +475,28 @@ export function SchemaSidebar({
                           item.kind === "table" &&
                           !connection.readOnly &&
                           Boolean(onTableAction);
-                        const menuOpen = openMenuKey === entityKey;
+                        const menuOpen =
+                          contextMenu?.kind === item.kind &&
+                          contextMenu?.schema === group.name &&
+                          contextMenu?.name === name;
 
                         return (
                           <div key={entityKey} className="relative">
                             <div
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setContextMenu({
+                                  kind: item.kind,
+                                  schema: group.name,
+                                  name,
+                                  x: event.clientX,
+                                  y: event.clientY,
+                                });
+                              }}
                               className={cn(
                                 "group/row flex items-center rounded-md transition-colors",
-                                active
+                                active || menuOpen
                                   ? "bg-zinc-200/80 font-medium text-foreground dark:bg-accent"
                                   : "text-foreground/85 hover:bg-zinc-200/50 dark:hover:bg-accent/50",
                               )}
@@ -546,7 +573,19 @@ export function SchemaSidebar({
                                   aria-expanded={menuOpen}
                                   onClick={(event) => {
                                     event.stopPropagation();
-                                    setOpenMenuKey(menuOpen ? null : entityKey);
+                                    if (menuOpen) {
+                                      setContextMenu(null);
+                                      return;
+                                    }
+                                    const rect =
+                                      event.currentTarget.getBoundingClientRect();
+                                    setContextMenu({
+                                      kind: item.kind,
+                                      schema: group.name,
+                                      name,
+                                      x: rect.right,
+                                      y: rect.bottom + 2,
+                                    });
                                   }}
                                   className={cn(
                                     "mr-1 flex size-5 min-h-0 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-opacity hover:text-foreground",
@@ -559,48 +598,6 @@ export function SchemaSidebar({
                                 </button>
                               )}
                             </div>
-                            {menuOpen && hasTableMenu && (
-                              <div
-                                role="menu"
-                                aria-label={`Actions for ${name}`}
-                                onClick={(event) => event.stopPropagation()}
-                                className="absolute top-7 right-1 z-20 min-w-36 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
-                              >
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuKey(null);
-                                    onTableAction?.("rename", group.name, name);
-                                  }}
-                                  className="flex h-7 min-h-0 w-full cursor-pointer items-center justify-start rounded border-0 bg-transparent px-2 py-0 text-left text-xs text-foreground hover:bg-accent"
-                                >
-                                  Rename table…
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuKey(null);
-                                    onTableAction?.("truncate", group.name, name);
-                                  }}
-                                  className="flex h-7 min-h-0 w-full cursor-pointer items-center justify-start rounded border-0 bg-transparent px-2 py-0 text-left text-xs text-foreground hover:bg-accent"
-                                >
-                                  Truncate table…
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuKey(null);
-                                    onTableAction?.("drop", group.name, name);
-                                  }}
-                                  className="flex h-7 min-h-0 w-full cursor-pointer items-center justify-start rounded border-0 bg-transparent px-2 py-0 text-left text-xs text-destructive hover:bg-destructive/10"
-                                >
-                                  Drop table…
-                                </button>
-                              </div>
-                            )}
                             {item.kind !== "function" && expanded && (
                               <ul
                                 aria-label={`${name} columns`}
@@ -714,6 +711,84 @@ export function SchemaSidebar({
       <div className="sidebar-footer">
         <span className="truncate">{footerLabel}</span>
       </div>
+      {contextMenu && connection && (
+        <TableContextMenu
+          target={contextMenu}
+          readOnly={connection.readOnly}
+          onClose={() => setContextMenu(null)}
+          onOpen={() =>
+            openSchemaObject(
+              connection,
+              contextMenu.kind,
+              contextMenu.schema,
+              contextMenu.name,
+              { initialView: "data" },
+            )
+          }
+          onOpenNewTab={
+            contextMenu.kind !== "function"
+              ? () =>
+                  openSchemaObject(
+                    connection,
+                    contextMenu.kind,
+                    contextMenu.schema,
+                    contextMenu.name,
+                    { newTab: true, initialView: "data" },
+                  )
+              : undefined
+          }
+          onEditTable={
+            contextMenu.kind !== "function"
+              ? () =>
+                  openSchemaObject(
+                    connection,
+                    contextMenu.kind,
+                    contextMenu.schema,
+                    contextMenu.name,
+                    { initialView: "structure" },
+                  )
+              : undefined
+          }
+          onRenameTable={
+            contextMenu.kind === "table" && onTableAction
+              ? () =>
+                  onTableAction("rename", contextMenu.schema, contextMenu.name)
+              : undefined
+          }
+          onShowCreate={
+            contextMenu.kind !== "function" && onShowCreateStatement
+              ? () =>
+                  onShowCreateStatement(
+                    contextMenu.kind as "table" | "view",
+                    contextMenu.schema,
+                    contextMenu.name,
+                  )
+              : undefined
+          }
+          onExport={
+            contextMenu.kind !== "function" && onExportTable
+              ? (format) =>
+                  onExportTable(contextMenu.schema, contextMenu.name, format)
+              : undefined
+          }
+          onTruncateTable={
+            contextMenu.kind === "table" && onTableAction
+              ? () =>
+                  onTableAction(
+                    "truncate",
+                    contextMenu.schema,
+                    contextMenu.name,
+                  )
+              : undefined
+          }
+          onDropTable={
+            contextMenu.kind === "table" && onTableAction
+              ? () =>
+                  onTableAction("drop", contextMenu.schema, contextMenu.name)
+              : undefined
+          }
+        />
+      )}
     </aside>
   );
 }

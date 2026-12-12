@@ -470,7 +470,7 @@ it("exposes Create database, Create table, and table row actions only when not r
   expect(onCreateTable).toHaveBeenCalledOnce();
 
   fireEvent.click(screen.getByRole("button", { name: "Table actions for users" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Rename table…" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Rename Table…" }));
   expect(onTableAction).toHaveBeenCalledWith("rename", "public", "users");
 
   // Read-only disables Create buttons and hides table action menu trigger
@@ -496,6 +496,88 @@ it("exposes Create database, Create table, and table row actions only when not r
   expect(
     screen.queryByRole("button", { name: "Table actions for users" }),
   ).toBeNull();
+});
+
+it("opens right-click context menu on sidebar table rows with Export submenu and full table actions", () => {
+  const onTableAction = vi.fn();
+  const onShowCreateStatement = vi.fn();
+  const onExportTable = vi.fn();
+
+  const { rerender } = render(
+    <SchemaSidebar
+      connection={{ ...connection, database: "postgres", readOnly: false }}
+      schema={schema}
+      databases={["postgres"]}
+      savedQueries={[]}
+      onTableAction={onTableAction}
+      onShowCreateStatement={onShowCreateStatement}
+      onExportTable={onExportTable}
+    />,
+  );
+
+  const usersBtn = screen.getByRole("button", { name: "users" });
+
+  // Right-click opens full menu -> Open in New Tab creates a distinct tab
+  fireEvent.contextMenu(usersBtn, { clientX: 80, clientY: 120 });
+  expect(screen.getByRole("menu", { name: "Actions for users" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open Table" }));
+  expect(Object.keys(useWorkspaceStore.getState().tabs)).toHaveLength(1);
+
+  fireEvent.contextMenu(usersBtn, { clientX: 80, clientY: 120 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open in New Tab" }));
+  expect(Object.keys(useWorkspaceStore.getState().tabs)).toHaveLength(2);
+
+  // Edit Table… opens Structure view
+  fireEvent.contextMenu(usersBtn, { clientX: 80, clientY: 120 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Edit Table…" }));
+  const baseId = JSON.stringify([connection.profileId, "table", "public", "users"]);
+  expect(useWorkspaceStore.getState().tabs[baseId]).toEqual(
+    expect.objectContaining({ initialView: "structure" }),
+  );
+
+  // Show CREATE Statement
+  fireEvent.contextMenu(usersBtn, { clientX: 80, clientY: 120 });
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Show CREATE Statement" }),
+  );
+  expect(onShowCreateStatement).toHaveBeenCalledWith("table", "public", "users");
+
+  // Export submenu -> CSV / SQL
+  fireEvent.contextMenu(usersBtn, { clientX: 80, clientY: 120 });
+  fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "Export" }));
+  expect(screen.getByRole("menuitem", { name: "CSV" })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "JSON" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "SQL" }));
+  expect(onExportTable).toHaveBeenCalledWith("public", "users", "sql_insert");
+
+  // Truncate & Drop
+  fireEvent.contextMenu(usersBtn, { clientX: 80, clientY: 120 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Truncate Table" }));
+  expect(onTableAction).toHaveBeenCalledWith("truncate", "public", "users");
+
+  fireEvent.contextMenu(usersBtn, { clientX: 80, clientY: 120 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Drop Table" }));
+  expect(onTableAction).toHaveBeenCalledWith("drop", "public", "users");
+
+  // Read-only connection: right-click still shows safe actions and hides destructive ones
+  rerender(
+    <SchemaSidebar
+      connection={{ ...connection, database: "postgres", readOnly: true }}
+      schema={schema}
+      databases={["postgres"]}
+      savedQueries={[]}
+      onTableAction={onTableAction}
+      onShowCreateStatement={onShowCreateStatement}
+      onExportTable={onExportTable}
+    />,
+  );
+  fireEvent.contextMenu(screen.getByRole("button", { name: "users" }));
+  expect(screen.getByRole("menuitem", { name: "View Structure" })).toBeTruthy();
+  expect(
+    screen.getByRole("menuitem", { name: "Show CREATE Statement" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "Drop Table" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Truncate Table" })).toBeNull();
 });
 
 it("animates the sidebar refresh button for at least one rotation across Postgres and SQLite", () => {

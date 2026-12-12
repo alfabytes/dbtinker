@@ -114,7 +114,9 @@ function ColumnTypeIcon({ dataType }: { dataType: string }) {
 }
 export function DataGridTab({ tab }: { tab: TableTab }) {
   const pageSizeId = useId();
-  const [view, setView] = useState<"data" | "structure">("data");
+  const [view, setView] = useState<"data" | "structure">(
+    tab.initialView ?? "data",
+  );
   const [structureDirty, setStructureDirty] = useState(false);
   const [request, setRequest] = useState<TablePageRequest>({
     schema: tab.schema,
@@ -168,6 +170,11 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   const editable =
     !!page?.editable && !connection?.readOnly && tab.objectKind !== "view";
   const disabled = busy || loading;
+  useEffect(() => {
+    if (tab.initialView && tab.viewNonce !== undefined) {
+      setView(tab.initialView);
+    }
+  }, [tab.initialView, tab.viewNonce]);
   useEffect(() => {
     mounted.current = true;
     return () => {

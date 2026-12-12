@@ -1304,7 +1304,7 @@ it("creates a database, creates a table, and drops a table closing its open tab 
   fireEvent.click(
     within(sidebar).getByRole("button", { name: "Table actions for tasks" }),
   );
-  fireEvent.click(screen.getByRole("menuitem", { name: "Drop table…" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Drop Table" }));
   const dropDialog = await screen.findByRole("dialog", {
     name: "Drop table “tasks”",
   });
@@ -1554,4 +1554,69 @@ it("opens multiple databases in one window, syncs sidebar on tab focus, and disc
     useConnectionsStore.getState().openConnections.live,
   ).toBeDefined();
   expect(useConnectionsStore.getState().activeConnectionId).toBe("live");
+});
+
+it("shows CREATE Statement modal and pre-selected Export modal from sidebar right-click menu", async () => {
+  vi.spyOn(ipc, "getTableStructure").mockResolvedValue({
+    schema: "public",
+    name: "users",
+    kind: "table",
+    columns: [],
+    indexes: [],
+    foreignKeys: [],
+    checkConstraints: [],
+    ddl: 'CREATE TABLE "public"."users" ("id" bigint PRIMARY KEY);',
+  });
+  vi.spyOn(ipc, "introspectSchema").mockResolvedValue({
+    engine: "postgres",
+    schemas: [
+      {
+        name: "public",
+        tables: [
+          { name: "users", kind: "table", columns: ["id"], primaryKey: ["id"] },
+        ],
+        views: [],
+        functions: [],
+      },
+    ],
+  });
+
+  render(<App />);
+  await connectLocalFromStartScreen();
+  const sidebar = await screen.findByRole("complementary", {
+    name: "Schema browser",
+  });
+  const usersBtn = await within(sidebar).findByRole("button", { name: "users" });
+
+  // Right-click -> Show CREATE Statement -> Open in SQL Tab
+  fireEvent.contextMenu(usersBtn, { clientX: 60, clientY: 120 });
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Show CREATE Statement" }),
+  );
+  const ddlModal = await screen.findByRole("dialog", {
+    name: "CREATE Statement · public.users",
+  });
+  expect(
+    await within(ddlModal).findByText(
+      'CREATE TABLE "public"."users" ("id" bigint PRIMARY KEY);',
+    ),
+  ).toBeTruthy();
+  fireEvent.click(within(ddlModal).getByRole("button", { name: "Close" }));
+  expect(
+    screen.queryByRole("dialog", { name: "CREATE Statement · public.users" }),
+  ).toBeNull();
+
+  // Right-click -> Export -> SQL opens ExportModal pre-selected to SQL INSERT + Full table
+  fireEvent.contextMenu(usersBtn, { clientX: 60, clientY: 120 });
+  fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "Export" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "SQL" }));
+  const exportDialog = await screen.findByRole("dialog", {
+    name: "Export table",
+  });
+  expect(within(exportDialog).getByLabelText("Format").textContent).toContain(
+    "SQL INSERT",
+  );
+  expect(within(exportDialog).getByLabelText("Scope").textContent).toContain(
+    "Full table",
+  );
 });

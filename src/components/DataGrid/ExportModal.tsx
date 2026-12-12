@@ -21,15 +21,19 @@ import { errorText } from "./cells";
 export function ExportModal({
   connectionId,
   request,
+  initialFormat = "csv",
+  initialScope = "current_page",
   onClose,
 }: {
   connectionId: string;
   request: TablePageRequest;
+  initialFormat?: ExportFormat;
+  initialScope?: ExportScope;
   onClose: () => void;
 }) {
   const idPrefix = useId();
-  const [format, setFormat] = useState<ExportFormat>("csv");
-  const [scope, setScope] = useState<ExportScope>("current_page");
+  const [format, setFormat] = useState<ExportFormat>(initialFormat);
+  const [scope, setScope] = useState<ExportScope>(initialScope);
   const [busy, setBusy] = useState(false);
   const [rows, setRows] = useState(0);
   const [status, setStatus] = useState("");

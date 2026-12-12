@@ -277,6 +277,8 @@ export interface TableTab extends BaseTab {
   table: string;
   schema?: string | null;
   objectKind?: 'table' | 'view';
+  initialView?: 'data' | 'structure';
+  viewNonce?: number;
   filters?: FilterCondition[];
   rawWhere?: string | null;
 }

@@ -5,6 +5,7 @@ import {
   type AppCloseRequest,
   type AppError,
   type ConnectionProfile,
+  type ExportFormat,
   type HostKeyPolicy,
   type ResolvedSecrets,
   type SecretKind,
@@ -50,6 +51,8 @@ import {
 import { CreateDatabaseModal } from "./components/DdlModals/CreateDatabaseModal";
 import { DropDatabaseModal } from "./components/DdlModals/DropDatabaseModal";
 import { CreateTableModal } from "./components/DdlModals/CreateTableModal";
+import { CreateStatementModal } from "./components/DdlModals/CreateStatementModal";
+import { ExportModal } from "./components/DataGrid/ExportModal";
 import {
   TableActionModal,
   type TableActionKind,
@@ -64,6 +67,18 @@ type DdlModalState =
       action: TableActionKind;
       schema?: string | null;
       table: string;
+    }
+  | {
+      kind: "create-sql";
+      objectKind: "table" | "view";
+      schema: string;
+      name: string;
+    }
+  | {
+      kind: "export-table";
+      schema: string;
+      table: string;
+      format: ExportFormat;
     };
 
 type ConnectionEditorState = {
@@ -1086,6 +1101,26 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                           table,
                         });
                       }}
+                      onShowCreateStatement={(objectKind, schema, name) => {
+                        if (active) {
+                          setDdlModal({
+                            kind: "create-sql",
+                            objectKind,
+                            schema,
+                            name,
+                          });
+                        }
+                      }}
+                      onExportTable={(schema, table, format) => {
+                        if (active) {
+                          setDdlModal({
+                            kind: "export-table",
+                            schema,
+                            table,
+                            format,
+                          });
+                        }
+                      }}
                       onNewConnection={() => setManagerOpen(true)}
                     />
                   )}
@@ -1432,6 +1467,43 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             }
           }}
           onCancel={() => setDdlModal(null)}
+        />
+      )}
+      {ddlModal?.kind === "create-sql" && active && (
+        <CreateStatementModal
+          connection={active}
+          schema={ddlModal.schema}
+          name={ddlModal.name}
+          objectKind={ddlModal.objectKind}
+          onOpenInSql={(sql, title) => {
+            useWorkspaceStore.getState().openTab({
+              id: crypto.randomUUID(),
+              type: "sql",
+              title,
+              profileId: active.profileId,
+              connectionId: active.connectionId,
+              disconnected: false,
+              sql,
+            });
+          }}
+          onCancel={() => setDdlModal(null)}
+        />
+      )}
+      {ddlModal?.kind === "export-table" && active && (
+        <ExportModal
+          connectionId={active.connectionId}
+          initialFormat={ddlModal.format}
+          initialScope="full_table"
+          request={{
+            schema: ddlModal.schema || null,
+            table: ddlModal.table,
+            filters: [],
+            rawWhere: null,
+            sorts: [],
+            page: 1,
+            pageSize: 100,
+          }}
+          onClose={() => setDdlModal(null)}
         />
       )}
     </div>
