@@ -222,37 +222,6 @@
   display: block;
   padding: 6px 0;
 }
-.structure-view {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 8px 14px 20px;
-}
-.structure-view h3 {
-  font-size: 12px;
-  margin: 16px 0 9px;
-  font-weight: 600;
-}
-.structure-view table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11px;
-}
-.structure-view th,
-.structure-view td {
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-  padding: 7px 9px;
-  vertical-align: top;
-}
-.structure-view thead th {
-  color: var(--muted);
-  font-weight: 500;
-}
-.structure-view .grid-toolbar {
-  padding-left: 0;
-  justify-content: space-between;
-}
 .ddl-preview,
 .definition-sql,
 .cell-inspector pre {

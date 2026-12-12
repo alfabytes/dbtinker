@@ -300,25 +300,69 @@ it("resolves full composite FK values and opens the referenced table with all fi
     }),
   );
 });
-it("renders read-only structure metadata and copyable DDL", async () => {
+it("renders tabbed read-only structure metadata with column search, refresh, empty states, and copyable DDL", async () => {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText: vi.fn().mockResolvedValue(undefined) },
   });
   render(<DataGridTab tab={tab} />);
   fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
-  for (const value of [
-    "users_pk",
-    "team_fk",
-    "positive",
-    "CREATE TABLE users (id bigint);",
-  ])
-    expect(await screen.findByText(value)).toBeTruthy();
+
+  // Default Columns sub-tab with search filter & badges
+  expect(await screen.findByRole("rowheader", { name: "id" })).toBeTruthy();
+  expect(screen.getByText("PK")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "+ Add Row" })).toBeNull();
+
+  const colFilter = screen.getByRole("searchbox", { name: "Filter columns" });
+  fireEvent.change(colFilter, { target: { value: "name" } });
+  expect(screen.queryByRole("rowheader", { name: "id" })).toBeNull();
+  expect(screen.getByRole("rowheader", { name: "name" })).toBeTruthy();
+  fireEvent.change(colFilter, { target: { value: "nonexistent" } });
+  expect(screen.getByText(/No columns matching/i)).toBeTruthy();
+  fireEvent.change(colFilter, { target: { value: "" } });
+
+  // Switch through Indexes, Relations, Constraints, DDL sub-tabs
+  fireEvent.click(screen.getByRole("tab", { name: /Indexes/i }));
+  expect(screen.getByText("users_pk")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("tab", { name: /Relations/i }));
+  expect(screen.getByText("team_fk")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("tab", { name: /Constraints/i }));
+  expect(screen.getByText("positive")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("tab", { name: /DDL/i }));
+  expect(screen.getByText("CREATE TABLE users (id bigint);")).toBeTruthy();
+
+  // Copy SQL & Refresh (including empty states on refreshed metadata)
   fireEvent.click(screen.getByRole("button", { name: "Copy SQL" }));
   expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
     "CREATE TABLE users (id bigint);",
   );
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy(),
+  );
+  vi.mocked(ipc.getTableStructure).mockResolvedValueOnce({
+    schema: "public",
+    name: "users",
+    kind: "table",
+    columns: page.columns,
+    indexes: [],
+    foreignKeys: [],
+    checkConstraints: [],
+    ddl: "CREATE TABLE users (id bigint);",
+  });
+  const callsBefore = vi.mocked(ipc.getTableStructure).mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh structure" }));
+  await waitFor(() =>
+    expect(ipc.getTableStructure).toHaveBeenCalledTimes(callsBefore + 1),
+  );
+  fireEvent.click(screen.getByRole("tab", { name: /Indexes/i }));
+  expect(screen.getByText("No indexes on this table.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: /Relations/i }));
+  expect(screen.getByText("No foreign key relations.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: /Constraints/i }));
+  expect(screen.getByText("No check constraints.")).toBeTruthy();
 });
 it("exports through native Save, reports progress and cancels the running export", async () => {
   let progress: Parameters<typeof ipc.onExportProgress>[0] = () => {};
