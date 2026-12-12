@@ -39,6 +39,7 @@
   --accent-soft: color-mix(in srgb, #8c0dce 10%, #ffffff);
   --focus: var(--ring);
   --selection: #8c0dce;
+  --row-alt: #f4f4f6;
 }
 
 :root[data-theme="dark"] {
@@ -76,6 +77,7 @@
   --accent-soft: color-mix(in srgb, #8c0dce 18%, #1d1d21);
   --focus: var(--ring);
   --selection: #8c0dce;
+  --row-alt: #1e1e24;
 }
 
 @theme inline {

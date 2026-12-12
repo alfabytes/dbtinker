@@ -850,7 +850,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                     role="row"
                     aria-rowindex={rowIndex + 2}
                     aria-selected={rowSelected || undefined}
-                    className={`grid-row ${inserted ? "inserted" : ""} ${deleted ? "deleted" : ""} ${rowSelected ? "row-selected" : ""}`}
+                    className={`grid-row${rowIndex % 2 === 1 ? " row-alt" : ""}${inserted ? " inserted" : ""}${deleted ? " deleted" : ""}${rowSelected ? " row-selected" : ""}`}
                     style={{
                       position: "absolute",
                       top: virtualRow.start + rowHeight,

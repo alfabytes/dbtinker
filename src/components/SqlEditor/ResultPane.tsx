@@ -310,7 +310,7 @@ function ResultGrid({
               key={rowIndex}
               role="row"
               aria-rowindex={rowIndex + 2}
-              className="grid-row"
+              className={`grid-row${rowIndex % 2 === 1 ? " row-alt" : ""}`}
               style={{
                 position: "absolute",
                 top: virtualRow.start + ROW_HEIGHT,

@@ -109,6 +109,10 @@
 }
 .grid-row {
   border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.grid-row.row-alt {
+  background: var(--row-alt);
 }
 .grid-cell {
   display: flex;
