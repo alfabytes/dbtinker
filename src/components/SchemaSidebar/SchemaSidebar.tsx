@@ -1,19 +1,26 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
   Database,
   FileCode2,
-  FunctionSquare,
+  Filter,
+  Folder,
+  Grid3x3,
+  KeyRound,
   RefreshCw,
-  Table2,
-  PanelsTopLeft,
+  Sigma,
 } from "lucide-react";
 import type {
   ActiveConnection,
   ObjectKind,
   SavedQuery,
   SchemaTree,
+  TableSummary,
+  WorkspaceTab,
 } from "../../lib/ipc";
 import { useWorkspaceStore } from "../../state/workspace";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -63,6 +70,43 @@ export function openSavedQuery(
       sql: query.sql,
     });
 }
+
+function isEntityActive(
+  activeTab: WorkspaceTab | undefined,
+  connection: ActiveConnection | undefined,
+  schemaName: string,
+  kind: ObjectKind,
+  name: string,
+): boolean {
+  if (
+    !activeTab ||
+    !connection ||
+    activeTab.connectionId !== connection.connectionId
+  ) {
+    return false;
+  }
+  if (activeTab.type === "table") {
+    const tabKind = activeTab.objectKind ?? "table";
+    return (
+      tabKind === kind &&
+      activeTab.table === name &&
+      (!activeTab.schema || activeTab.schema === schemaName)
+    );
+  }
+  if (activeTab.type === "definition") {
+    return (
+      activeTab.kind === kind &&
+      activeTab.name === name &&
+      (!activeTab.schema || activeTab.schema === schemaName)
+    );
+  }
+  return false;
+}
+
+type EntityItem =
+  | { kind: "table" | "view"; summary: TableSummary }
+  | { kind: "function"; name: string };
+
 export interface SchemaSidebarProps {
   connection?: ActiveConnection;
   schema?: SchemaTree;
@@ -84,8 +128,24 @@ export function SchemaSidebar({
   onNewConnection,
 }: SchemaSidebarProps) {
   const [filter, setFilter] = useState("");
+  const [collapsedSchemas, setCollapsedSchemas] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedEntities, setExpandedEntities] = useState<
+    Record<string, boolean>
+  >({});
+  const activeTab = useWorkspaceStore((state) =>
+    state.activeTabId ? state.tabs[state.activeTabId] : undefined,
+  );
+
+  useEffect(() => {
+    setCollapsedSchemas({});
+    setExpandedEntities({});
+  }, [connection?.connectionId, connection?.database]);
+
+  const normalizedFilter = filter.trim().toLowerCase();
   const matches = (name: string) =>
-    name.toLowerCase().includes(filter.toLowerCase());
+    !normalizedFilter || name.toLowerCase().includes(normalizedFilter);
   const queries = savedQueries.filter(
     (query) =>
       (!query.connectionId ||
@@ -101,12 +161,33 @@ export function SchemaSidebar({
       ...(connection?.database ? [connection.database] : []),
     ]),
   ).filter(Boolean);
-  let objectCount = 0;
+
   let totalUnfilteredObjects = 0;
+  const visibleSchemas: Array<{ name: string; items: EntityItem[] }> = [];
   for (const node of schema?.schemas ?? []) {
     totalUnfilteredObjects +=
       node.tables.length + node.views.length + node.functions.length;
+    const schemaMatches = matches(node.name);
+    const items: EntityItem[] = [
+      ...node.tables
+        .filter((table) => schemaMatches || matches(table.name))
+        .map((summary): EntityItem => ({ kind: "table", summary })),
+      ...node.views
+        .filter((view) => schemaMatches || matches(view.name))
+        .map((summary): EntityItem => ({ kind: "view", summary })),
+      ...node.functions
+        .filter((fnName) => schemaMatches || matches(fnName))
+        .map((name): EntityItem => ({ kind: "function", name })),
+    ];
+    if (items.length > 0) {
+      visibleSchemas.push({ name: node.name, items });
+    }
   }
+  const objectCount = visibleSchemas.reduce(
+    (count, group) => count + group.items.length,
+    0,
+  );
+
   const footerLabel = !connection
     ? ""
     : connection.engine === "sqlite"
@@ -171,14 +252,21 @@ export function SchemaSidebar({
           </div>
         )}
         <div className="flex items-center gap-1.5">
-          <Input
-            type="search"
-            className="h-7 min-h-7 min-w-0 flex-1 text-xs"
-            aria-label="Filter schema"
-            placeholder="Filter objects…"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-          />
+          <div className="relative min-w-0 flex-1">
+            <Input
+              type="search"
+              className="h-7 min-h-7 pr-7 text-xs"
+              aria-label="Filter schema"
+              placeholder="Filter"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+            <Filter
+              size={12}
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground"
+            />
+          </div>
           {!supportsDatabaseSwitch && (
             <Button
               type="button"
@@ -194,7 +282,7 @@ export function SchemaSidebar({
           )}
         </div>
       </div>
-      <div className="schema-tree">
+      <div className="schema-tree space-y-3">
         {!connection && (
           <div className="sidebar-empty">
             <p>Choose a connection to browse.</p>
@@ -208,65 +296,195 @@ export function SchemaSidebar({
             </Button>
           </div>
         )}
-        {schema?.schemas.map((node) => {
-          const groups = [
-            {
-              label: "Tables",
-              kind: "table" as const,
-              icon: Table2,
-              names: node.tables.map((table) => table.name),
-            },
-            {
-              label: "Views",
-              kind: "view" as const,
-              icon: PanelsTopLeft,
-              names: node.views.map((view) => view.name),
-            },
-            {
-              label: "Functions",
-              kind: "function" as const,
-              icon: FunctionSquare,
-              names: node.functions,
-            },
-          ].map((group) => ({
-            ...group,
-            names: group.names.filter(
-              (name) => matches(name) || matches(node.name),
-            ),
-          }));
-          objectCount += groups.reduce(
-            (count, group) => count + group.names.length,
-            0,
-          );
-          if (!groups.some((group) => group.names.length)) return null;
-          return (
-            <details open key={node.name} className="schema-group">
-              <summary>{node.name}</summary>
-              {groups
-                .filter((group) => group.names.length)
-                .map(({ label, kind, icon: Icon, names }) => (
-                  <details open key={kind} className="object-group">
-                    <summary>
-                      {label}
-                      <span>{names.length}</span>
-                    </summary>
-                    {names.map((name) => (
-                      <button
-                        key={name}
-                        onClick={() =>
-                          connection &&
-                          openSchemaObject(connection, kind, node.name, name)
-                        }
-                      >
-                        <Icon size={14} aria-hidden="true" />
-                        <span>{name}</span>
-                      </button>
-                    ))}
-                  </details>
-                ))}
-            </details>
-          );
-        })}
+        {connection && schema && totalUnfilteredObjects > 0 && (
+          <section aria-label="Entities" className="space-y-1">
+            <div className="flex items-center gap-2 px-1.5 pt-1 pb-0.5">
+              <span className="text-[11px] font-semibold tracking-wider text-foreground uppercase">
+                Entities
+              </span>
+              <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] leading-none font-medium tabular-nums text-muted-foreground">
+                {objectCount}
+              </span>
+            </div>
+            {visibleSchemas.map((group) => {
+              const isCollapsed =
+                !normalizedFilter && !!collapsedSchemas[group.name];
+              return (
+                <div key={group.name} className="space-y-0.5">
+                  <button
+                    type="button"
+                    aria-expanded={!isCollapsed}
+                    onClick={() =>
+                      setCollapsedSchemas((prev) => ({
+                        ...prev,
+                        [group.name]: !isCollapsed,
+                      }))
+                    }
+                    className="flex h-7 min-h-0 w-full cursor-pointer items-center justify-start gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-left text-xs font-medium text-foreground/90 transition-colors hover:bg-accent/50"
+                  >
+                    {isCollapsed ? (
+                      <ChevronRight
+                        size={13}
+                        aria-hidden="true"
+                        className="shrink-0 text-muted-foreground"
+                      />
+                    ) : (
+                      <ChevronDown
+                        size={13}
+                        aria-hidden="true"
+                        className="shrink-0 text-muted-foreground"
+                      />
+                    )}
+                    <Folder
+                      size={14}
+                      aria-hidden="true"
+                      className="shrink-0 fill-muted-foreground/50 text-muted-foreground/80"
+                    />
+                    <span className="truncate">{group.name}</span>
+                  </button>
+                  {!isCollapsed && (
+                    <div className="space-y-0.5 pl-3">
+                      {group.items.map((item) => {
+                        const name =
+                          item.kind === "function"
+                            ? item.name
+                            : item.summary.name;
+                        const entityKey = `${group.name}\0${item.kind}\0${name}`;
+                        const active = isEntityActive(
+                          activeTab,
+                          connection,
+                          group.name,
+                          item.kind,
+                          name,
+                        );
+                        const expandable = item.kind !== "function";
+                        const expanded =
+                          expandable && !!expandedEntities[entityKey];
+
+                        return (
+                          <div key={entityKey}>
+                            <div
+                              className={cn(
+                                "flex items-center rounded-md transition-colors",
+                                active
+                                  ? "bg-accent font-medium text-foreground"
+                                  : "text-foreground/85 hover:bg-accent/50",
+                              )}
+                            >
+                              {expandable ? (
+                                <button
+                                  type="button"
+                                  aria-label={`Toggle columns for ${name}`}
+                                  aria-expanded={expanded}
+                                  onClick={() =>
+                                    setExpandedEntities((prev) => ({
+                                      ...prev,
+                                      [entityKey]: !expanded,
+                                    }))
+                                  }
+                                  className="flex h-7 min-h-0 w-5 shrink-0 cursor-pointer items-center justify-center rounded-l-md border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
+                                >
+                                  {expanded ? (
+                                    <ChevronDown size={12} aria-hidden="true" />
+                                  ) : (
+                                    <ChevronRight
+                                      size={12}
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </button>
+                              ) : (
+                                <span
+                                  aria-hidden="true"
+                                  className="w-5 shrink-0"
+                                />
+                              )}
+                              <button
+                                type="button"
+                                aria-current={active ? "true" : undefined}
+                                onClick={() =>
+                                  openSchemaObject(
+                                    connection,
+                                    item.kind,
+                                    group.name,
+                                    name,
+                                  )
+                                }
+                                className="flex h-7 min-h-0 min-w-0 flex-1 cursor-pointer items-center justify-start gap-2 rounded-r-md border-0 bg-transparent pr-2 pl-0.5 text-left text-xs text-inherit"
+                              >
+                                {item.kind === "table" && (
+                                  <Grid3x3
+                                    size={14}
+                                    aria-hidden="true"
+                                    className="shrink-0 text-amber-500 dark:text-amber-400"
+                                  />
+                                )}
+                                {item.kind === "view" && (
+                                  <Grid3x3
+                                    size={14}
+                                    aria-hidden="true"
+                                    className="shrink-0 text-sky-500 dark:text-sky-400"
+                                  />
+                                )}
+                                {item.kind === "function" && (
+                                  <Sigma
+                                    size={14}
+                                    aria-hidden="true"
+                                    className="shrink-0 text-emerald-500 dark:text-emerald-400"
+                                  />
+                                )}
+                                <span className="truncate">{name}</span>
+                              </button>
+                            </div>
+                            {item.kind !== "function" && expanded && (
+                              <ul
+                                aria-label={`${name} columns`}
+                                className="ml-5 space-y-0.5 border-l border-border/60 py-1 pl-2.5"
+                              >
+                                {item.summary.columns.length === 0 ? (
+                                  <li className="py-0.5 text-[11px] text-muted-foreground/70">
+                                    No columns
+                                  </li>
+                                ) : (
+                                  item.summary.columns.map((column) => {
+                                    const isPk =
+                                      item.summary.primaryKey.includes(column);
+                                    return (
+                                      <li
+                                        key={column}
+                                        className="flex items-center justify-between gap-1.5 py-0.5 pr-1.5 font-mono text-[11px] text-muted-foreground"
+                                      >
+                                        <span className="truncate">
+                                          {column}
+                                        </span>
+                                        {isPk && (
+                                          <span
+                                            title="Primary key"
+                                            className="inline-flex shrink-0 items-center gap-0.5 text-[9px] font-sans font-medium text-amber-500 dark:text-amber-400"
+                                          >
+                                            <KeyRound
+                                              size={10}
+                                              aria-hidden="true"
+                                            />
+                                            PK
+                                          </span>
+                                        )}
+                                      </li>
+                                    );
+                                  })
+                                )}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        )}
         {connection && !schema && (
           <p className="sidebar-empty">
             {switchingDatabase
@@ -276,7 +494,7 @@ export function SchemaSidebar({
         )}
         {connection &&
           schema &&
-          !filter &&
+          !normalizedFilter &&
           totalUnfilteredObjects === 0 && (
             <p className="sidebar-empty">
               {connection.engine === "mysql" && !connection.database
@@ -285,20 +503,46 @@ export function SchemaSidebar({
             </p>
           )}
         {!!queries.length && (
-          <details open className="schema-group">
-            <summary>Saved queries</summary>
-            {queries.map((query) => (
-              <button
-                key={query.id}
-                onClick={() => openSavedQuery(query, connection)}
-              >
-                <FileCode2 size={14} aria-hidden="true" />
-                <span>{query.title}</span>
-              </button>
-            ))}
-          </details>
+          <section aria-label="Saved queries" className="space-y-1">
+            <div className="flex items-center gap-2 px-1.5 pt-1 pb-0.5">
+              <span className="text-[11px] font-semibold tracking-wider text-foreground uppercase">
+                Saved queries
+              </span>
+              <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] leading-none font-medium tabular-nums text-muted-foreground">
+                {queries.length}
+              </span>
+            </div>
+            <div className="space-y-0.5">
+              {queries.map((query) => {
+                const queryTabId = `query:${query.id}:${connection?.profileId ?? query.connectionId ?? ""}`;
+                const queryActive =
+                  activeTab?.type === "sql" && activeTab.id === queryTabId;
+                return (
+                  <button
+                    key={query.id}
+                    type="button"
+                    aria-current={queryActive ? "true" : undefined}
+                    onClick={() => openSavedQuery(query, connection)}
+                    className={cn(
+                      "flex h-7 min-h-0 w-full cursor-pointer items-center justify-start gap-2 rounded-md border-0 px-2 text-left text-xs transition-colors",
+                      queryActive
+                        ? "bg-accent font-medium text-foreground"
+                        : "bg-transparent text-foreground/85 hover:bg-accent/50",
+                    )}
+                  >
+                    <FileCode2
+                      size={14}
+                      aria-hidden="true"
+                      className="shrink-0 text-muted-foreground"
+                    />
+                    <span className="truncate">{query.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
         )}
-        {filter && !objectCount && !queries.length && (
+        {normalizedFilter && !objectCount && !queries.length && (
           <p className="sidebar-empty">No matching objects.</p>
         )}
       </div>

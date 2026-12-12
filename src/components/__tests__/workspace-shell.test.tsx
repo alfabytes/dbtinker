@@ -38,9 +38,21 @@ const schema: SchemaTree = {
   schemas: [
     {
       name: "public",
-      tables: [{ name: "users", kind: "table", columns: [], primaryKey: [] }],
+      tables: [
+        {
+          name: "users",
+          kind: "table",
+          columns: ["id", "email"],
+          primaryKey: ["id"],
+        },
+      ],
       views: [
-        { name: "active_users", kind: "view", columns: [], primaryKey: [] },
+        {
+          name: "active_users",
+          kind: "view",
+          columns: ["id", "email"],
+          primaryKey: [],
+        },
       ],
       functions: ["calculate_total"],
     },
@@ -289,4 +301,79 @@ it("renders database selector for Postgres/MySQL, omits it for SQLite, and shows
     />,
   );
   expect(screen.queryByLabelText("Database")).toBeNull();
+});
+
+it("renders Beekeeper-style flat ENTITIES list, highlights active table/view/function, and expands inline columns with PK indicator", () => {
+  render(
+    <SchemaSidebar
+      connection={connection}
+      schema={schema}
+      savedQueries={[
+        { id: "q", title: "Revenue", sql: "SELECT 1;", updatedAt: "" },
+      ]}
+    />,
+  );
+
+  // ENTITIES header with count badge and flat folder layout (no Tables/Views/Functions sub-folders)
+  expect(screen.getByText("Entities")).toBeTruthy();
+  expect(screen.getByText("3")).toBeTruthy();
+  expect(screen.queryByText("Tables")).toBeNull();
+  expect(screen.queryByText("Views")).toBeNull();
+  expect(screen.queryByText("Functions")).toBeNull();
+
+  // Expand inline columns for users without opening or activating a tab
+  fireEvent.click(
+    screen.getByRole("button", { name: "Toggle columns for users" }),
+  );
+  expect(screen.getByRole("list", { name: "users columns" })).toBeTruthy();
+  expect(screen.getByText("email")).toBeTruthy();
+  expect(screen.getByText("PK")).toBeTruthy();
+  expect(Object.keys(useWorkspaceStore.getState().tabs)).toHaveLength(0);
+
+  // Collapse inline columns
+  fireEvent.click(
+    screen.getByRole("button", { name: "Toggle columns for users" }),
+  );
+  expect(screen.queryByRole("list", { name: "users columns" })).toBeNull();
+
+  // Clicking users opens tab and marks ONLY users as active
+  const usersBtn = screen.getByRole("button", { name: "users" });
+  const viewBtn = screen.getByRole("button", { name: "active_users" });
+  const fnBtn = screen.getByRole("button", { name: "calculate_total" });
+  fireEvent.click(usersBtn);
+  expect(usersBtn.getAttribute("aria-current")).toBe("true");
+  expect(viewBtn.getAttribute("aria-current")).toBeNull();
+  expect(fnBtn.getAttribute("aria-current")).toBeNull();
+
+  // Clicking active_users moves active highlight to the view
+  fireEvent.click(viewBtn);
+  expect(usersBtn.getAttribute("aria-current")).toBeNull();
+  expect(viewBtn.getAttribute("aria-current")).toBe("true");
+
+  // Opening a separate FK-filtered tab for users still highlights users
+  act(() => {
+    useWorkspaceStore.getState().openTab({
+      id: "fk-filtered-users",
+      type: "table",
+      title: "users",
+      table: "users",
+      objectKind: "table",
+      schema: "public",
+      profileId: "local",
+      connectionId: "live",
+      disconnected: false,
+    });
+  });
+  expect(usersBtn.getAttribute("aria-current")).toBe("true");
+  expect(viewBtn.getAttribute("aria-current")).toBeNull();
+
+  // Collapsing schema hides children; typing a filter auto-reveals matching entities and updates count
+  const schemaToggle = screen.getByRole("button", { name: "public" });
+  fireEvent.click(schemaToggle);
+  expect(screen.queryByRole("button", { name: "users" })).toBeNull();
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter schema" }), {
+    target: { value: "calculate" },
+  });
+  expect(screen.getByRole("button", { name: "calculate_total" })).toBeTruthy();
+  expect(screen.getByText("1")).toBeTruthy();
 });

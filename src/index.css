@@ -331,53 +331,7 @@ kbd {
 .schema-tree {
   flex: 1;
   overflow: auto;
-  padding: 1px 7px 16px;
-}
-.schema-group {
-  margin-top: 5px;
-}
-.schema-group > summary {
-  padding: 7px 6px;
-  font-size: 11px;
-  font-weight: 600;
-}
-.schema-group > button {
-  padding-left: 17px;
-}
-.object-group {
-  margin-left: 12px;
-}
-.object-group > summary {
-  display: list-item;
-  color: var(--muted);
-  font-size: 10px;
-  padding: 5px 6px;
-}
-.object-group > summary span {
-  float: right;
-  font-size: 9px;
-}
-.schema-tree button {
-  width: 100%;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  justify-content: flex-start;
-  font-size: 11px;
-  text-align: left;
-  min-height: 27px;
-}
-.schema-tree button:hover,
-.schema-tree button:focus-visible {
-  background: var(--hover);
-}
-.schema-tree button > svg {
-  color: var(--muted);
-  flex-shrink: 0;
-}
-.schema-tree button > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  padding: 6px 8px 16px;
 }
 .sidebar-empty {
   color: var(--muted);
