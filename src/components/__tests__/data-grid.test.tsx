@@ -963,6 +963,132 @@ it("ignores legacy persisted rawWhere when loading a restored table tab", async 
   expect(screen.queryByLabelText("Raw WHERE")).toBeNull();
 });
 
+it("stages column, index, and relation DDL edits in StructureView with SQL preview, apply, and read-only/SQLite guards", async () => {
+  vi.spyOn(ipc, "previewTableDdl").mockResolvedValue([
+    'ALTER TABLE "public"."users" ADD COLUMN "role" text',
+    'CREATE UNIQUE INDEX "idx_users_name" ON "public"."users" ("name")',
+  ]);
+  const applySpy = vi.spyOn(ipc, "applyTableDdl").mockResolvedValue();
+  const refreshSchemaSpy = vi
+    .spyOn(ipc, "introspectSchema")
+    .mockResolvedValue({ engine: "postgres", schemas: [] });
+
+  render(<DataGridTab tab={tab} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
+  await screen.findByRole("rowheader", { name: "id" });
+
+  // Stage an added column, an inline rename on `name`, and a dropped/undone column
+  fireEvent.click(screen.getByRole("button", { name: "Column" }));
+  fireEvent.change(screen.getByLabelText("New column 1 name"), {
+    target: { value: "role" },
+  });
+  fireEvent.change(screen.getByLabelText("Column name name"), {
+    target: { value: "full_name" },
+  });
+
+  // Switch to Indexes tab and stage a unique index
+  fireEvent.click(screen.getByRole("tab", { name: /Indexes/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Index" }));
+  fireEvent.change(screen.getByLabelText("New index 1 name"), {
+    target: { value: "idx_users_name" },
+  });
+  fireEvent.change(screen.getByLabelText("New index 1 columns"), {
+    target: { value: "full_name" },
+  });
+  fireEvent.click(screen.getByLabelText("New index 1 unique"));
+
+  // Switch to Relations tab and stage dropping existing FK
+  fireEvent.click(screen.getByRole("tab", { name: /Relations/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Drop relation team_fk" }));
+
+  // Staged bar displays pending count and opens SQL preview modal
+  expect(screen.getByText("4 pending schema changes")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Preview SQL" }));
+  const previewModal = await screen.findByRole("dialog", {
+    name: "Staged schema SQL",
+  });
+  expect(
+    within(previewModal).getByText(/ALTER TABLE "public"\."users" ADD COLUMN "role" text;/),
+  ).toBeTruthy();
+
+  // Apply calls ipc.applyTableDdl with ordered ops, clears staged bar, and refreshes schema
+  fireEvent.click(
+    within(previewModal).getByRole("button", { name: "Apply Changes" }),
+  );
+  await waitFor(() =>
+    expect(applySpy).toHaveBeenCalledWith(
+      "live",
+      "public",
+      "users",
+      expect.arrayContaining([
+        { op: "drop_foreign_key", name: "team_fk" },
+        expect.objectContaining({ op: "alter_column", oldName: "name" }),
+        expect.objectContaining({
+          op: "add_column",
+          column: expect.objectContaining({ name: "role" }),
+        }),
+        {
+          op: "add_index",
+          name: "idx_users_name",
+          columns: ["full_name"],
+          unique: true,
+        },
+      ]),
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Staged schema changes" })).toBeNull(),
+  );
+  expect(refreshSchemaSpy).toHaveBeenCalledWith("live");
+});
+
+it("keeps StructureView read-only for read-only connections and views, and disables unsupported SQLite edits", async () => {
+  useConnectionsStore.setState({
+    openConnections: {
+      live: {
+        connectionId: "live",
+        profileId: "local",
+        name: "Local",
+        engine: "sqlite",
+        readOnly: false,
+      },
+    },
+  });
+  const first = render(<DataGridTab tab={tab} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
+  await screen.findByRole("rowheader", { name: "id" });
+
+  // SQLite: existing column type disabled, name rename enabled, Relations add button omitted
+  expect(
+    (screen.getByLabelText("Column name name") as HTMLInputElement).disabled,
+  ).toBe(false);
+  expect(
+    (screen.getByLabelText("Column name type") as HTMLInputElement).disabled,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("tab", { name: /Relations/i }));
+  expect(screen.queryByRole("button", { name: "Relation" })).toBeNull();
+  expect(screen.getByText(/SQLite does not support adding or dropping foreign keys/i)).toBeTruthy();
+  first.unmount();
+
+  // Read-only connection disables all editing controls
+  useConnectionsStore.setState({
+    openConnections: {
+      live: {
+        connectionId: "live",
+        profileId: "local",
+        name: "Local",
+        engine: "postgres",
+        readOnly: true,
+      },
+    },
+  });
+  render(<DataGridTab tab={tab} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
+  await screen.findByRole("rowheader", { name: "id" });
+  expect(screen.queryByRole("button", { name: "Column" })).toBeNull();
+  expect(screen.queryByLabelText("Column name name")).toBeNull();
+});
+
 it("does not double-wrap Read-only prefixes on SQLite read-only grid badges", async () => {
   expect(reasonLabel("Read-only (no primary key)")).toBe(
     "Read-only (no primary key)",
