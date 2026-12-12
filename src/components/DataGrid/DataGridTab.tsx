@@ -508,9 +508,17 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     >
       <div className="grid-toolbar">
         <div role="tablist" aria-label="Table view">
-          <button
+          <Button
+            type="button"
             role="tab"
+            size="sm"
+            variant="secondary"
             aria-selected={view === "data"}
+            className={
+              view === "data"
+                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                : undefined
+            }
             onClick={() => {
               if (
                 view === "structure" &&
@@ -527,17 +535,25 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             }}
           >
             Data
-          </button>
-          <button
+          </Button>
+          <Button
+            type="button"
             role="tab"
+            size="sm"
+            variant="secondary"
             aria-selected={view === "structure"}
+            className={
+              view === "structure"
+                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                : undefined
+            }
             onClick={() => {
               cancelEdit();
               setView("structure");
             }}
           >
             Structure
-          </button>
+          </Button>
         </div>
         <span className="bar-spacer" />
         {page && !editable && (

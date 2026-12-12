@@ -15,16 +15,8 @@
 }
 .grid-toolbar [role="tablist"] {
   display: flex;
-  gap: 2px;
-}
-.grid-toolbar [role="tab"] {
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-}
-.grid-toolbar [aria-selected="true"] {
-  background: var(--accent-soft);
-  color: var(--accent);
+  align-items: center;
+  gap: 6px;
 }
 .read-only-badge {
   color: var(--muted);

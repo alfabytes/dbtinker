@@ -434,27 +434,43 @@ export function ResultPane({
         <>
           <div className="grid-toolbar sql-result-toolbar">
             <div role="tablist" aria-label="Query results">
-              {rowResults.map((_, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  role="tab"
-                  aria-selected={
-                    subTab.kind === "result" && subTab.index === idx
-                  }
-                  onClick={() => setSubTab({ kind: "result", index: idx })}
-                >
-                  {`Result ${idx + 1}`}
-                </button>
-              ))}
-              <button
+              {rowResults.map((_, idx) => {
+                const selected =
+                  subTab.kind === "result" && subTab.index === idx;
+                return (
+                  <Button
+                    key={idx}
+                    type="button"
+                    role="tab"
+                    size="sm"
+                    variant="secondary"
+                    aria-selected={selected}
+                    className={
+                      selected
+                        ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                        : undefined
+                    }
+                    onClick={() => setSubTab({ kind: "result", index: idx })}
+                  >
+                    {`Result ${idx + 1}`}
+                  </Button>
+                );
+              })}
+              <Button
                 type="button"
                 role="tab"
+                size="sm"
+                variant="secondary"
                 aria-selected={subTab.kind === "messages"}
+                className={
+                  subTab.kind === "messages"
+                    ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                    : undefined
+                }
                 onClick={() => setSubTab({ kind: "messages" })}
               >
                 Messages
-              </button>
+              </Button>
             </div>
             <span className="bar-spacer" />
             {activeResult ? (
