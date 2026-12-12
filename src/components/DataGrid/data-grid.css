@@ -86,7 +86,7 @@
 .grid-cell {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 4px 9px;
   border-bottom: 1px solid var(--border);
   border-right: 1px solid var(--border);
@@ -143,28 +143,30 @@
 }
 .cell-inspect,
 .fk-badge {
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--surface) 85%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
   color: var(--muted);
   padding: 0;
   width: 20px;
   height: 20px;
   min-height: 20px;
   flex-shrink: 0;
-  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .cell-inspect:hover,
 .fk-badge:hover {
   background: var(--hover);
+  border-color: var(--ring);
   color: var(--text);
 }
 .fk-badge {
-  opacity: 0;
+  opacity: 0.72;
 }
 .grid-cell:hover .fk-badge,
 .grid-cell:focus-within .fk-badge,
-.grid-cell.selected .fk-badge {
+.grid-cell.selected .fk-badge,
+.fk-badge:hover {
   opacity: 1;
 }
 .grid-cell.modified,

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -778,10 +779,13 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                 )}
                                 {fks.map((fk) => (
                                   <button
+                                    type="button"
                                     className="fk-badge"
                                     key={fk.name}
                                     aria-label={`Peek ${fk.name} from ${column.name}`}
-                                    onClick={() =>
+                                    title={`Peek ${fk.referencedTable} (${fk.name})`}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
                                       setPeek({
                                         foreignKey: fk,
                                         row: row.map(
@@ -791,10 +795,10 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                             ]?.value ?? cell,
                                         ),
                                         pk,
-                                      })
-                                    }
+                                      });
+                                    }}
                                   >
-                                    ↗
+                                    <Link2 size={11} aria-hidden="true" />
                                   </button>
                                 ))}
                               </>
