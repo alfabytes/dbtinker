@@ -134,6 +134,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const unboundQueryTab = useRef<string | undefined>(undefined);
   const lifecycleBusy = useRef(false);
   const refreshingRef = useRef(false);
+  const prevActiveTabId = useRef<string | null>(null);
   const active = connections.activeConnectionId
     ? connections.openConnections[connections.activeConnectionId]
     : undefined;
@@ -820,6 +821,21 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     }
   }
   useEffect(() => {
+    const tabId = workspace.activeTabId;
+    if (tabId === prevActiveTabId.current) return;
+    prevActiveTabId.current = tabId;
+    if (!tabId) return;
+    const tab = useWorkspaceStore.getState().tabs[tabId];
+    if (!tab || tab.disconnected || !tab.connectionId) return;
+    const connState = useConnectionsStore.getState();
+    if (
+      connState.openConnections[tab.connectionId] &&
+      connState.activeConnectionId !== tab.connectionId
+    ) {
+      connState.setActiveConnection(tab.connectionId);
+    }
+  }, [workspace.activeTabId]);
+  useEffect(() => {
     if (paletteOpen)
       void useConnectionsStore.getState().loadSavedQueries().catch(report);
   }, [paletteOpen, report]);
@@ -940,6 +956,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                 void disconnect(active.connectionId);
               }
             }}
+            onDisconnectConnection={(id) => {
+              if (active?.connectionId === id) setDdlModal(null);
+              void disconnect(id);
+            }}
             onSearch={() => setPaletteOpen(true)}
             onToggleTheme={toggleTheme}
             onToggleSidebar={toggleSidebar}
@@ -1031,58 +1051,106 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
               onCloseTab={(paneId, tabId) => void closeTab(paneId, tabId)}
               onClosePane={(paneId) => void closePane(paneId)}
               onNewQuery={newQuery}
+              onActivateConnection={connections.setActiveConnection}
             />
           </div>
           {managerOpen && !editor && !prompt && !pickerModal && (
             <Modal title="Connections" onCancel={closeManager} flushBody>
               <div className="saved-connections min-h-0 flex-1 overflow-y-auto px-5 py-4">
-                {connections.profiles.map((profile) => (
-                  <div className="saved-connection" key={profile.id}>
-                    <span
-                      className="env-dot"
-                      style={{
-                        backgroundColor:
-                          profile.envTag?.color ?? "var(--muted)",
-                      }}
-                    />
-                    <div>
-                      <strong>{profile.name}</strong>
-                      <small>
-                        {profile.engine === "sqlite"
-                          ? profile.filePath
-                          : `${profile.username ? `${profile.username}@` : ""}${profile.host ?? ""}${profile.database ? ` / ${profile.database}` : ""}`}
-                      </small>
+                {connections.profiles.map((profile) => {
+                  const live = Object.values(connections.openConnections).find(
+                    (entry) => entry.profileId === profile.id,
+                  );
+                  const isActive =
+                    !!live && live.connectionId === active?.connectionId;
+                  const displayDb = live?.database ?? profile.database;
+                  return (
+                    <div className="saved-connection" key={profile.id}>
+                      <span
+                        className="env-dot"
+                        style={{
+                          backgroundColor:
+                            profile.envTag?.color ?? "var(--muted)",
+                        }}
+                      />
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <strong>{profile.name}</strong>
+                          {live && (
+                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
+                              Connected
+                            </span>
+                          )}
+                        </div>
+                        <small>
+                          {profile.engine === "sqlite"
+                            ? profile.filePath
+                            : `${profile.username ? `${profile.username}@` : ""}${profile.host ?? ""}${displayDb ? ` / ${displayDb}` : ""}`}
+                        </small>
+                      </div>
+                      {live ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || isActive}
+                            onClick={() => {
+                              connections.setActiveConnection(
+                                live.connectionId,
+                              );
+                              closeManager();
+                            }}
+                          >
+                            {isActive ? "Active" : "Switch"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            aria-label={`Disconnect ${profile.name}`}
+                            onClick={() => {
+                              if (active?.connectionId === live.connectionId) {
+                                setDdlModal(null);
+                              }
+                              void disconnect(live.connectionId);
+                            }}
+                          >
+                            Disconnect
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => reconnect(profile.id)}
+                        >
+                          Connect {profile.name}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          cancelAttempt();
+                          setEditor({ profile });
+                          setModalMessage("");
+                        }}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void deleteProfile(profile)}
+                      >
+                        Delete
+                      </Button>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => reconnect(profile.id)}
-                    >
-                      Connect {profile.name}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => {
-                        cancelAttempt();
-                        setEditor({ profile });
-                        setModalMessage("");
-                      }}
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => void deleteProfile(profile)}
-                    >
-                      Delete
-                    </Button>
-                  </div>
-                ))}
+                  );
+                })}
                 {!connections.profiles.length && (
                   <p className="text-xs text-muted-foreground">
                     No saved connections.

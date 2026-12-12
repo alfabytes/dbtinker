@@ -252,20 +252,75 @@ kbd {
 }
 .connection-list {
   display: flex;
+  align-items: center;
   gap: 4px;
   overflow-x: auto;
   min-width: 0;
 }
-.connection-pill {
+.connection-pill-group {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: transparent;
-  border-color: transparent;
-  color: var(--muted);
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
-.connection-pill.active {
-  color: var(--text);
+.connection-pill-group:hover {
+  background: var(--hover);
+}
+.connection-pill-group.active {
   background: var(--raised);
   border-color: var(--border);
   box-shadow: 0 1px 1px #00000008;
+}
+.connection-pill {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  padding: 4px 6px 4px 9px;
+  min-height: 28px;
+  max-width: 240px;
+}
+.connection-pill:hover {
+  background: transparent;
+}
+.connection-pill.active {
+  color: var(--text);
+}
+.connection-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.connection-pill-db {
+  color: var(--muted);
+  font-size: 11px;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.connection-pill-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 3px;
+  margin-right: 3px;
+  min-height: 20px;
+  border-radius: 4px;
+  opacity: 0.45;
+}
+.connection-pill-group:hover .connection-pill-close,
+.connection-pill-group.active .connection-pill-close,
+.connection-pill-close:focus-visible {
+  opacity: 0.85;
+}
+.connection-pill-close:hover {
+  background: var(--hover);
+  color: var(--text);
+  opacity: 1;
+}
+.connection-add {
+  flex-shrink: 0;
 }
 .bar-spacer {
   flex: 1;
@@ -434,6 +489,14 @@ kbd {
   max-width: 165px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.pane-tab-origin {
+  color: var(--muted);
+  font-size: 10px;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .pane-tab .tab-close {
   padding: 5px;

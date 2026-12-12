@@ -25,6 +25,7 @@ export interface SplitWorkspaceProps {
   onCloseTab: (paneId: string, tabId: string) => void;
   onClosePane?: (paneId: string) => void;
   onNewQuery: (paneId: string) => void;
+  onActivateConnection?: (connectionId: string) => void;
 }
 export function SplitWorkspace(props: SplitWorkspaceProps) {
   const layout = useWorkspaceStore((state) => state.layout);
@@ -182,22 +183,32 @@ function WorkspaceNode({
       className={`workspace-pane ${workspace.activePaneId === node.id ? "focused" : ""}`}
       aria-label="Workspace pane"
       onFocusCapture={() => {
-        if (workspace.activePaneId !== node.id)
+        if (workspace.activePaneId !== node.id) {
           workspace.setActivePane(node.id);
+          if (connected && tab?.connectionId) {
+            props.onActivateConnection?.(tab.connectionId);
+          }
+        }
       }}
       onPointerDown={() => {
-        if (workspace.activePaneId !== node.id)
+        if (workspace.activePaneId !== node.id) {
           workspace.setActivePane(node.id);
+          if (connected && tab?.connectionId) {
+            props.onActivateConnection?.(tab.connectionId);
+          }
+        }
       }}
     >
       <PaneTabBar
         pane={node}
         tabs={workspace.tabs}
         profiles={profiles}
+        openConnections={openConnections}
         canClosePane={rootIsSplit}
         onCloseTab={props.onCloseTab}
         onClosePane={props.onClosePane}
         onNewQuery={props.onNewQuery}
+        onActivateConnection={props.onActivateConnection}
       />
       <div
         id={`content-${node.id}`}

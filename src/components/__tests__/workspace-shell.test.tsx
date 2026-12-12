@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ConnectionBar } from "../ConnectionBar/ConnectionBar";
 import { ConnectionModal } from "../ConnectionModal/ConnectionModal";
 import { SshHostKeyModal } from "../ConnectionModal/SshHostKeyModal";
 import { SchemaSidebar } from "../SchemaSidebar/SchemaSidebar";
@@ -582,4 +583,141 @@ it("animates the sidebar refresh button for at least one rotation across Postgre
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("renders multi-connection pills with active DB labels, quick disconnect, and '+' add button in ConnectionBar", () => {
+  const onActivate = vi.fn();
+  const onConnect = vi.fn();
+  const onDisconnectConnection = vi.fn();
+
+  render(
+    <ConnectionBar
+      connections={[
+        {
+          connectionId: "pg-1",
+          profileId: "p1",
+          name: "Local PG",
+          engine: "postgres",
+          database: "app_db",
+          readOnly: false,
+          envTag: { label: "Dev", color: "#34a873" },
+        },
+        {
+          connectionId: "sq-1",
+          profileId: "p2",
+          name: "Cache SQLite",
+          engine: "sqlite",
+          database: "/tmp/cache.db",
+          readOnly: true,
+        },
+      ]}
+      activeId="pg-1"
+      sidebarOpen={true}
+      onActivate={onActivate}
+      onConnect={onConnect}
+      onEdit={vi.fn()}
+      onDisconnect={vi.fn()}
+      onDisconnectConnection={onDisconnectConnection}
+      onSearch={vi.fn()}
+      onToggleTheme={vi.fn()}
+      onToggleSidebar={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("/ app_db")).toBeTruthy();
+  expect(screen.queryByText("/ /tmp/cache.db")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: /^Cache SQLite/ }));
+  expect(onActivate).toHaveBeenCalledWith("sq-1");
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Disconnect Cache SQLite" }),
+  );
+  expect(onDisconnectConnection).toHaveBeenCalledWith("sq-1");
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Open another connection" }),
+  );
+  expect(onConnect).toHaveBeenCalledOnce();
+});
+
+it("shows tab connection origin badges only when multiple connections exist and syncs active connection on tab click", () => {
+  const secondProfile: ConnectionProfile = {
+    ...profile,
+    id: "mysql",
+    name: "Local MySQL",
+    engine: "mysql",
+    envTag: { label: "Staging", color: "#f59e0b" },
+  };
+  const onActivateConnection = vi.fn();
+  useConnectionsStore.setState({
+    profiles: [profile, secondProfile],
+    openConnections: {
+      live: { ...connection, database: "pg_demo" },
+    },
+    activeConnectionId: "live",
+  });
+  useWorkspaceStore.getState().openTab({
+    id: "t-pg",
+    type: "table",
+    title: "users",
+    schema: "public",
+    table: "users",
+    objectKind: "table",
+    profileId: "local",
+    connectionId: "live",
+    disconnected: false,
+  });
+
+  render(
+    <SplitWorkspace
+      slots={{ table: (tab) => <div>{tab.title}</div> }}
+      onReconnect={vi.fn()}
+      onCloseTab={vi.fn()}
+      onNewQuery={vi.fn()}
+      onActivateConnection={onActivateConnection}
+    />,
+  );
+
+  // Single connection: no origin badge clutter
+  expect(document.querySelector(".pane-tab-origin")).toBeNull();
+
+  // Add second open connection & second tab
+  act(() => {
+    useConnectionsStore.setState({
+      openConnections: {
+        live: { ...connection, database: "pg_demo" },
+        mysqlLive: {
+          connectionId: "mysqlLive",
+          profileId: "mysql",
+          name: "Local MySQL",
+          engine: "mysql",
+          database: "shop_db",
+          readOnly: false,
+        },
+      },
+      activeConnectionId: "mysqlLive",
+    });
+    useWorkspaceStore.getState().openTab({
+      id: "t-mysql",
+      type: "table",
+      title: "users",
+      schema: "shop_db",
+      table: "users",
+      objectKind: "table",
+      profileId: "mysql",
+      connectionId: "mysqlLive",
+      disconnected: false,
+    });
+  });
+
+  const origins = Array.from(document.querySelectorAll(".pane-tab-origin")).map(
+    (el) => el.textContent,
+  );
+  expect(origins).toEqual(["Local", "Local MySQL"]);
+
+  const pgTab = screen.getByRole("tab", { name: /users Local$/ });
+  expect(pgTab.getAttribute("title")).toBe("Local / pg_demo · public.users");
+  fireEvent.click(pgTab);
+  expect(onActivateConnection).toHaveBeenCalledWith("live");
 });

@@ -1362,3 +1362,167 @@ it("animates the sidebar refresh button while refreshing and ignores overlapping
   // Still spinning briefly after fast completion thanks to minimum 1-turn spin
   expect(icon.getAttribute("class") ?? "").toContain("animate-refresh-spin");
 });
+
+it("opens multiple databases in one window, syncs sidebar on tab focus, and disconnects individually via pill close", async () => {
+  const mysqlProfile: ConnectionProfile = {
+    id: "mysql",
+    name: "Local MySQL",
+    engine: "mysql",
+    host: "127.0.0.1",
+    port: 3306,
+    database: "shop_db",
+    username: "root",
+    sslMode: "prefer",
+    readOnly: false,
+    saveSecret: false,
+    envTag: { label: "Staging", color: "#f59e0b" },
+  };
+  vi.mocked(ipc.listProfiles).mockResolvedValue([profile, mysqlProfile]);
+  vi.spyOn(ipc, "fetchTablePage").mockResolvedValue({
+    rowKeys: [],
+    columns: [],
+    rows: [],
+    primaryKey: [],
+    foreignKeys: [],
+    page: 1,
+    pageSize: 100,
+    totalRows: 0,
+    totalRowsEstimated: false,
+    editable: true,
+  });
+  vi.mocked(ipc.connectProfile)
+    .mockResolvedValueOnce({
+      connectionId: "live",
+      profileId: "local",
+      name: "Local",
+      engine: "postgres",
+      database: "pg_demo",
+      readOnly: false,
+      envTag: profile.envTag,
+    })
+    .mockResolvedValueOnce({
+      connectionId: "mysql-live",
+      profileId: "mysql",
+      name: "Local MySQL",
+      engine: "mysql",
+      database: "shop_db",
+      readOnly: false,
+      envTag: mysqlProfile.envTag,
+    });
+  vi.spyOn(ipc, "introspectSchema").mockImplementation(async (connId) =>
+    connId === "mysql-live"
+      ? {
+          engine: "mysql",
+          schemas: [
+            {
+              name: "shop_db",
+              tables: [
+                {
+                  name: "orders",
+                  kind: "table",
+                  columns: ["id"],
+                  primaryKey: ["id"],
+                },
+              ],
+              views: [],
+              functions: [],
+            },
+          ],
+        }
+      : {
+          engine: "postgres",
+          schemas: [
+            {
+              name: "public",
+              tables: [
+                {
+                  name: "users",
+                  kind: "table",
+                  columns: ["id"],
+                  primaryKey: ["id"],
+                },
+              ],
+              views: [],
+              functions: [],
+            },
+          ],
+        },
+  );
+  vi.spyOn(ipc, "listDatabases").mockImplementation(async (connId) =>
+    connId === "mysql-live" ? ["shop_db"] : ["pg_demo"],
+  );
+  const disconnectSpy = vi.spyOn(ipc, "disconnectProfile").mockResolvedValue();
+
+  render(<App />);
+  await connectLocalFromStartScreen();
+  const sidebar = await screen.findByRole("complementary", {
+    name: "Schema browser",
+  });
+  fireEvent.click(await within(sidebar).findByRole("button", { name: "users" }));
+
+  // Open Connections modal via compact '+' button in ConnectionBar
+  const banner = screen.getByRole("banner");
+  fireEvent.click(
+    within(banner).getByRole("button", { name: "Open another connection" }),
+  );
+  const modal = await screen.findByRole("dialog", { name: "Connections" });
+  expect(within(modal).getByText("Connected")).toBeTruthy();
+  expect(
+    (within(modal).getByRole("button", { name: "Active" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+
+  // Connect second database alongside the first
+  fireEvent.click(
+    within(modal).getByRole("button", { name: "Connect Local MySQL" }),
+  );
+  await waitFor(() =>
+    expect(useConnectionsStore.getState().activeConnectionId).toBe(
+      "mysql-live",
+    ),
+  );
+  expect(within(banner).getByText("/ pg_demo")).toBeTruthy();
+  expect(within(banner).getByText("/ shop_db")).toBeTruthy();
+
+  // Open a table from Local MySQL; both tabs display their connection origin
+  fireEvent.click(
+    await within(sidebar).findByRole("button", { name: "orders" }),
+  );
+  const pgTab = screen.getByRole("tab", { name: /users.*Local/ });
+  const mysqlTab = screen.getByRole("tab", { name: /orders.*Local MySQL/ });
+  expect(pgTab).toBeTruthy();
+  expect(mysqlTab).toBeTruthy();
+
+  // Clicking the Postgres tab auto-syncs the sidebar back to Local PG
+  fireEvent.click(pgTab);
+  await waitFor(() =>
+    expect(useConnectionsStore.getState().activeConnectionId).toBe("live"),
+  );
+  expect(
+    await within(sidebar).findByRole("button", { name: "users" }),
+  ).toBeTruthy();
+
+  // Clicking Local MySQL pill switches sidebar without closing/changing active tab
+  fireEvent.click(within(banner).getByRole("button", { name: /^Local MySQL/ }));
+  expect(useConnectionsStore.getState().activeConnectionId).toBe("mysql-live");
+  expect(pgTab.getAttribute("aria-selected")).toBe("true");
+
+  // Re-clicking the already-active Postgres tab still re-syncs the sidebar
+  fireEvent.click(pgTab);
+  expect(useConnectionsStore.getState().activeConnectionId).toBe("live");
+
+  // Disconnect Local MySQL directly via its pill '×' while Local PG stays connected
+  fireEvent.click(
+    within(banner).getByRole("button", { name: "Disconnect Local MySQL" }),
+  );
+  await waitFor(() =>
+    expect(disconnectSpy).toHaveBeenCalledWith("mysql-live"),
+  );
+  expect(
+    useConnectionsStore.getState().openConnections["mysql-live"],
+  ).toBeUndefined();
+  expect(
+    useConnectionsStore.getState().openConnections.live,
+  ).toBeDefined();
+  expect(useConnectionsStore.getState().activeConnectionId).toBe("live");
+});
