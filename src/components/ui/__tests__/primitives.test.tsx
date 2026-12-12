@@ -198,4 +198,40 @@ describe("shadcn/ui primitives", () => {
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(onEscape).not.toHaveBeenCalled();
   });
+
+  it("invokes onOverlayClick when clicking the backdrop of a visible Dialog and ignores hidden Dialogs", () => {
+    const onOverlayClick = vi.fn();
+    const { rerender } = render(
+      <Dialog open>
+        <DialogContent onOverlayClick={onOverlayClick}>
+          <DialogHeader>
+            <DialogTitle>Visible dialog</DialogTitle>
+          </DialogHeader>
+          <p>Inner body</p>
+        </DialogContent>
+      </Dialog>,
+    );
+
+    fireEvent.click(screen.getByText("Inner body"));
+    expect(onOverlayClick).not.toHaveBeenCalled();
+
+    const overlay = document.querySelector(
+      "[data-slot='dialog-overlay']",
+    ) as HTMLElement;
+    fireEvent.click(overlay);
+    expect(onOverlayClick).toHaveBeenCalledOnce();
+
+    rerender(
+      <Dialog open>
+        <DialogContent hidden={true} onOverlayClick={onOverlayClick}>
+          <DialogHeader>
+            <DialogTitle>Hidden dialog</DialogTitle>
+          </DialogHeader>
+          <p>Inner body</p>
+        </DialogContent>
+      </Dialog>,
+    );
+    fireEvent.click(overlay);
+    expect(onOverlayClick).toHaveBeenCalledOnce();
+  });
 });

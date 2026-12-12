@@ -33,6 +33,9 @@ export function Modal({
           event.preventDefault();
           if (!hidden) onCancel();
         }}
+        onOverlayClick={() => {
+          if (!hidden) onCancel();
+        }}
         onPointerDownOutside={(event) => {
           event.preventDefault();
         }}
