@@ -55,6 +55,57 @@ describe("shadcn/ui primitives", () => {
     ).toBe(true);
   });
 
+  it("disables OS auto-capitalization, autocorrect, autocomplete, and spellcheck by default while allowing overrides", () => {
+    render(
+      <div>
+        <Label htmlFor="db-name">Database name</Label>
+        <Input id="db-name" />
+        <Label htmlFor="cell-notes">Cell notes</Label>
+        <Textarea id="cell-notes" />
+        <Label htmlFor="prose-input">Prose input</Label>
+        <Input
+          id="prose-input"
+          autoCapitalize="sentences"
+          autoCorrect="on"
+          autoComplete="on"
+          spellCheck={true}
+        />
+        <Label htmlFor="prose-area">Prose area</Label>
+        <Textarea
+          id="prose-area"
+          autoCapitalize="sentences"
+          autoCorrect="on"
+          autoComplete="on"
+          spellCheck={true}
+        />
+      </div>,
+    );
+
+    const dbName = screen.getByLabelText("Database name");
+    expect(dbName.getAttribute("autocapitalize")).toBe("none");
+    expect(dbName.getAttribute("autocorrect")).toBe("off");
+    expect(dbName.getAttribute("autocomplete")).toBe("off");
+    expect(dbName.getAttribute("spellcheck")).toBe("false");
+
+    const cellNotes = screen.getByLabelText("Cell notes");
+    expect(cellNotes.getAttribute("autocapitalize")).toBe("none");
+    expect(cellNotes.getAttribute("autocorrect")).toBe("off");
+    expect(cellNotes.getAttribute("autocomplete")).toBe("off");
+    expect(cellNotes.getAttribute("spellcheck")).toBe("false");
+
+    const proseInput = screen.getByLabelText("Prose input");
+    expect(proseInput.getAttribute("autocapitalize")).toBe("sentences");
+    expect(proseInput.getAttribute("autocorrect")).toBe("on");
+    expect(proseInput.getAttribute("autocomplete")).toBe("on");
+    expect(proseInput.getAttribute("spellcheck")).toBe("true");
+
+    const proseArea = screen.getByLabelText("Prose area");
+    expect(proseArea.getAttribute("autocapitalize")).toBe("sentences");
+    expect(proseArea.getAttribute("autocorrect")).toBe("on");
+    expect(proseArea.getAttribute("autocomplete")).toBe("on");
+    expect(proseArea.getAttribute("spellcheck")).toBe("true");
+  });
+
   it("opens Radix Select via Label, selects an option, and respects disabled", () => {
     const onChange = vi.fn();
     function Demo({ disabled = false }: { disabled?: boolean }) {
