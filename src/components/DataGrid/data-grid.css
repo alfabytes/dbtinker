@@ -55,7 +55,7 @@
   position: sticky;
   top: 0;
   z-index: 3;
-  background: var(--surface);
+  background: var(--grid-header-bg);
 }
 .grid-header-cell {
   border-right: 1px solid var(--border);

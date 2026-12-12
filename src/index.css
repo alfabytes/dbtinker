@@ -40,6 +40,7 @@
   --focus: var(--ring);
   --selection: #8c0dce;
   --row-alt: #f4f4f6;
+  --grid-header-bg: #e5e5ea;
 }
 
 :root[data-theme="dark"] {
@@ -78,6 +79,7 @@
   --focus: var(--ring);
   --selection: #8c0dce;
   --row-alt: #1e1e24;
+  --grid-header-bg: #101013;
 }
 
 @theme inline {
