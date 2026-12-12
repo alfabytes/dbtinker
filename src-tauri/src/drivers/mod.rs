@@ -14,9 +14,10 @@ use crate::error::AppError;
 use crate::export::write_rows_to_path;
 pub use crate::export::ExportProgressFn;
 use crate::types::{
-    ActiveConnection, CellValue, CommitSummary, Engine, ExecutionBatchResult, ExportFormat,
-    ExportSummary, FkPeekRequest, ObjectDefinition, ObjectKind, RowRecord, SchemaTree, StagedOp,
-    TableCellFetchRequest, TableExportRequest, TablePage, TablePageRequest, TableStructure,
+    ActiveConnection, CellValue, CommitSummary, CreateDatabaseRequest, CreateTableRequest, Engine,
+    ExecutionBatchResult, ExportFormat, ExportSummary, FkPeekRequest, ObjectDefinition, ObjectKind,
+    RowRecord, SchemaTree, StagedOp, TableCellFetchRequest, TableDdlOp, TableExportRequest,
+    TablePage, TablePageRequest, TableStructure,
 };
 
 /// Opens and tests the configured database and its optional single-hop tunnel.
@@ -217,6 +218,23 @@ pub trait DatabaseDriver: Send + Sync {
         table: &str,
         ops: &[StagedOp],
     ) -> Result<CommitSummary, AppError>;
+    async fn create_database(&self, req: &CreateDatabaseRequest) -> Result<(), AppError>;
+    async fn drop_database(&self, name: &str) -> Result<(), AppError>;
+    async fn create_table(&self, req: &CreateTableRequest) -> Result<(), AppError>;
+    async fn rename_table(
+        &self,
+        schema: Option<&str>,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<(), AppError>;
+    async fn truncate_table(&self, schema: Option<&str>, table: &str) -> Result<(), AppError>;
+    async fn drop_table(&self, schema: Option<&str>, table: &str) -> Result<(), AppError>;
+    async fn apply_table_ddl(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        ops: &[TableDdlOp],
+    ) -> Result<(), AppError>;
     async fn stream_table_export(
         &self,
         req: &TableExportRequest,
@@ -943,6 +961,41 @@ mod tests {
             _table: &str,
             _ops: &[StagedOp],
         ) -> Result<CommitSummary, AppError> {
+            unreachable!()
+        }
+        async fn create_database(&self, _req: &CreateDatabaseRequest) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn drop_database(&self, _name: &str) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn create_table(&self, _req: &CreateTableRequest) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn rename_table(
+            &self,
+            _schema: Option<&str>,
+            _old_name: &str,
+            _new_name: &str,
+        ) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn truncate_table(
+            &self,
+            _schema: Option<&str>,
+            _table: &str,
+        ) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn drop_table(&self, _schema: Option<&str>, _table: &str) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn apply_table_ddl(
+            &self,
+            _schema: Option<&str>,
+            _table: &str,
+            _ops: &[TableDdlOp],
+        ) -> Result<(), AppError> {
             unreachable!()
         }
         async fn stream_table_export(

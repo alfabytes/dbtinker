@@ -6,9 +6,9 @@ use dbtinker_lib::drivers::sqlite::SqliteDriver;
 use dbtinker_lib::drivers::{ConnectionRegistry, DatabaseDriver};
 use dbtinker_lib::error::AppError;
 use dbtinker_lib::types::{
-    ActiveConnection, CellValue, Engine, ExportFormat, ExportScope, FilterCondition,
-    FilterOperator, FkPeekRequest, ObjectKind, SortSpec, StagedOp, TableCellFetchRequest,
-    TableExportRequest, TablePageRequest, TEXT_TRUNCATE_BYTES,
+    ActiveConnection, CellValue, ColumnDef, CreateTableRequest, Engine, ExportFormat, ExportScope,
+    FilterCondition, FilterOperator, FkPeekRequest, ObjectKind, SortSpec, StagedOp,
+    TableCellFetchRequest, TableDdlOp, TableExportRequest, TablePageRequest, TEXT_TRUNCATE_BYTES,
 };
 
 async fn exec_sql_ok(driver: &SqliteDriver, sql_stmts: &[&str]) {
@@ -1526,4 +1526,149 @@ async fn cancel_preserves_a_completed_write_and_skips_remaining_statements() {
         vec![vec![CellValue::Int("1".into())]]
     );
     session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_ddl_creates_alters_truncates_renames_drops_and_enforces_read_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("ddl.sqlite");
+    let driver = SqliteDriver::connect(&db_path, false).unwrap();
+
+    // 1. Create table
+    driver
+        .create_table(&CreateTableRequest {
+            schema: None,
+            name: "widgets".into(),
+            columns: vec![
+                ColumnDef {
+                    name: "id".into(),
+                    data_type: "INTEGER".into(),
+                    nullable: false,
+                    default_expr: None,
+                    is_primary_key: true,
+                    comment: None,
+                },
+                ColumnDef {
+                    name: "label".into(),
+                    data_type: "TEXT".into(),
+                    nullable: false,
+                    default_expr: Some("''".into()),
+                    is_primary_key: false,
+                    comment: None,
+                },
+            ],
+        })
+        .await
+        .unwrap();
+
+    // 2. Apply DDL: add column, rename column, add index, drop column
+    driver
+        .apply_table_ddl(
+            None,
+            "widgets",
+            &[
+                TableDdlOp::AddColumn {
+                    column: ColumnDef {
+                        name: "extra".into(),
+                        data_type: "TEXT".into(),
+                        nullable: true,
+                        default_expr: None,
+                        is_primary_key: false,
+                        comment: None,
+                    },
+                },
+                TableDdlOp::AlterColumn {
+                    old_name: "label".into(),
+                    original: ColumnDef {
+                        name: "label".into(),
+                        data_type: "TEXT".into(),
+                        nullable: false,
+                        default_expr: Some("''".into()),
+                        is_primary_key: false,
+                        comment: None,
+                    },
+                    column: ColumnDef {
+                        name: "title".into(),
+                        data_type: "TEXT".into(),
+                        nullable: false,
+                        default_expr: Some("''".into()),
+                        is_primary_key: false,
+                        comment: None,
+                    },
+                },
+                TableDdlOp::AddIndex {
+                    name: "idx_widgets_title".into(),
+                    columns: vec!["title".into()],
+                    unique: true,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    let st = driver.get_table_structure(None, "widgets").await.unwrap();
+    assert!(st.columns.iter().any(|c| c.name == "title"));
+    assert!(st.columns.iter().any(|c| c.name == "extra"));
+    assert!(st.indexes.iter().any(|i| i.name == "idx_widgets_title" && i.unique));
+
+    // Drop column & drop index
+    driver
+        .apply_table_ddl(
+            None,
+            "widgets",
+            &[
+                TableDdlOp::DropIndex {
+                    name: "idx_widgets_title".into(),
+                },
+                TableDdlOp::DropColumn {
+                    name: "extra".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let st2 = driver.get_table_structure(None, "widgets").await.unwrap();
+    assert!(!st2.columns.iter().any(|c| c.name == "extra"));
+    assert!(!st2.indexes.iter().any(|i| i.name == "idx_widgets_title"));
+
+    // Insert row, truncate, verify empty, rename, then drop
+    exec_sql_ok(&driver, &["INSERT INTO widgets (id, title) VALUES (1, 'a')"]).await;
+    driver.truncate_table(None, "widgets").await.unwrap();
+    let page = driver
+        .fetch_table_page(&TablePageRequest {
+            schema: None,
+            table: "widgets".into(),
+            filters: vec![],
+            raw_where: None,
+            sorts: vec![],
+            page: 1,
+            page_size: 50,
+        })
+        .await
+        .unwrap();
+    assert!(page.rows.is_empty());
+
+    driver.rename_table(None, "widgets", "gadgets").await.unwrap();
+    assert!(driver.get_table_structure(None, "gadgets").await.is_ok());
+
+    // Read-only connection blocks all DDL
+    let ro = SqliteDriver::connect(&db_path, true).unwrap();
+    assert!(matches!(
+        ro.drop_table(None, "gadgets").await,
+        Err(AppError::ReadOnlyBlocked)
+    ));
+    assert!(matches!(
+        ro.truncate_table(None, "gadgets").await,
+        Err(AppError::ReadOnlyBlocked)
+    ));
+    assert!(matches!(
+        ro.apply_table_ddl(None, "gadgets", &[TableDdlOp::DropColumn { name: "title".into() }]).await,
+        Err(AppError::ReadOnlyBlocked)
+    ));
+    ro.disconnect().await.unwrap();
+
+    driver.drop_table(None, "gadgets").await.unwrap();
+    let tree = driver.introspect_schema().await.unwrap();
+    assert!(tree.schemas[0].tables.is_empty());
+    driver.disconnect().await.unwrap();
 }

@@ -24,11 +24,11 @@ use crate::sql::{
     validate_optional_schema,
 };
 use crate::types::{
-    CellValue, CheckConstraintInfo, ColumnInfo, CommitSummary, Engine, ExecutionBatchResult,
-    ExportFormat, ExportSummary, FkPeekRequest, ForeignKeyInfo, IndexInfo, ObjectDefinition,
-    ObjectKind, RowRecord, SchemaNode, SchemaTree, StagedOp, StatementResult,
-    TableCellFetchRequest, TableExportRequest, TablePage, TablePageRequest, TableStructure,
-    TableSummary,
+    CellValue, CheckConstraintInfo, ColumnInfo, CommitSummary, CreateDatabaseRequest,
+    CreateTableRequest, Engine, ExecutionBatchResult, ExportFormat, ExportSummary, FkPeekRequest,
+    ForeignKeyInfo, IndexInfo, ObjectDefinition, ObjectKind, RowRecord, SchemaNode, SchemaTree,
+    StagedOp, StatementResult, TableCellFetchRequest, TableDdlOp, TableExportRequest, TablePage,
+    TablePageRequest, TableStructure, TableSummary,
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(2_500);
@@ -1610,6 +1610,126 @@ impl DatabaseDriver for SqliteDriver {
         sessions.retain(|w| w.strong_count() > 0);
         sessions.push(Arc::downgrade(&session));
         Ok(session)
+    }
+
+    async fn create_database(&self, req: &CreateDatabaseRequest) -> Result<(), AppError> {
+        if self.read_only {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let _ = crate::sql::ddl::render_create_database(Engine::Sqlite, req)?;
+        Ok(())
+    }
+
+    async fn drop_database(&self, name: &str) -> Result<(), AppError> {
+        if self.read_only {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let _ = crate::sql::ddl::render_drop_database(Engine::Sqlite, name)?;
+        Ok(())
+    }
+
+    async fn create_table(&self, req: &CreateTableRequest) -> Result<(), AppError> {
+        if self.read_only {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let statements = crate::sql::ddl::render_create_table(Engine::Sqlite, req)?;
+        self.worker
+            .call(move |conn| {
+                conn.execute_batch("BEGIN IMMEDIATE")
+                    .map_err(map_sqlite_err)?;
+                for sql in &statements {
+                    if let Err(err) = conn.execute_batch(sql) {
+                        let _ = conn.execute_batch("ROLLBACK");
+                        return Err(map_sqlite_err(err));
+                    }
+                }
+                conn.execute_batch("COMMIT").map_err(map_sqlite_err)?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn rename_table(
+        &self,
+        schema: Option<&str>,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<(), AppError> {
+        if self.read_only {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let statements =
+            crate::sql::ddl::render_rename_table(Engine::Sqlite, schema, old_name, new_name)?;
+        self.worker
+            .call(move |conn| {
+                for sql in &statements {
+                    conn.execute_batch(sql).map_err(map_sqlite_err)?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    async fn truncate_table(&self, schema: Option<&str>, table: &str) -> Result<(), AppError> {
+        if self.read_only {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let statements = crate::sql::ddl::render_truncate_table(Engine::Sqlite, schema, table)?;
+        self.worker
+            .call(move |conn| {
+                for sql in &statements {
+                    conn.execute_batch(sql).map_err(map_sqlite_err)?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    async fn drop_table(&self, schema: Option<&str>, table: &str) -> Result<(), AppError> {
+        if self.read_only {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let statements = crate::sql::ddl::render_drop_table(Engine::Sqlite, schema, table)?;
+        self.worker
+            .call(move |conn| {
+                for sql in &statements {
+                    conn.execute_batch(sql).map_err(map_sqlite_err)?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    async fn apply_table_ddl(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        ops: &[TableDdlOp],
+    ) -> Result<(), AppError> {
+        if self.read_only {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let statements = crate::sql::ddl::render_table_ddl(Engine::Sqlite, schema, table, ops)?;
+        if statements.is_empty() {
+            return Ok(());
+        }
+        self.worker
+            .call(move |conn| {
+                conn.execute_batch("BEGIN IMMEDIATE")
+                    .map_err(map_sqlite_err)?;
+                for sql in &statements {
+                    if let Err(err) = conn.execute_batch(sql) {
+                        let _ = conn.execute_batch("ROLLBACK");
+                        return Err(map_sqlite_err(err));
+                    }
+                }
+                conn.execute_batch("COMMIT").map_err(map_sqlite_err)?;
+                Ok(())
+            })
+            .await
     }
 
     async fn disconnect(&self) -> Result<(), AppError> {

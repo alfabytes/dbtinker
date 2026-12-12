@@ -923,6 +923,130 @@ impl DatabaseDriver for PostgresDriver {
         Ok(session)
     }
 
+    async fn create_database(&self, req: &CreateDatabaseRequest) -> Result<(), AppError> {
+        if self.is_read_only() {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let statements = crate::sql::ddl::render_create_database(ENGINE, req)?;
+        let client = self.browsing().await?;
+        for sql in &statements {
+            client.batch_execute(sql).await.map_err(map_error)?;
+        }
+        Ok(())
+    }
+
+    async fn drop_database(&self, name: &str) -> Result<(), AppError> {
+        if self.is_read_only() {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let statements = crate::sql::ddl::render_drop_database(ENGINE, name)?;
+        let target = name.trim();
+        let client = self.browsing().await?;
+        let active: Option<String> = client
+            .query_one("SELECT current_database()::text", &[])
+            .await
+            .map_err(map_error)?
+            .try_get(0)
+            .map_err(map_error)?;
+        if active.as_deref() == Some(target) {
+            return Err(AppError::Validation(
+                "Switch to another database before dropping the currently active database".into(),
+            ));
+        }
+        for sql in &statements {
+            client.batch_execute(sql).await.map_err(map_error)?;
+        }
+        Ok(())
+    }
+
+    async fn create_table(&self, req: &CreateTableRequest) -> Result<(), AppError> {
+        if self.is_read_only() {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let mut client = self.browsing().await?;
+        let schema = effective_schema(&client, req.schema.as_deref()).await?;
+        let mut resolved = req.clone();
+        resolved.schema = Some(schema);
+        let statements = crate::sql::ddl::render_create_table(ENGINE, &resolved)?;
+        let tx = client.transaction().await.map_err(map_error)?;
+        for sql in &statements {
+            tx.batch_execute(sql).await.map_err(map_error)?;
+        }
+        tx.commit().await.map_err(map_error)?;
+        Ok(())
+    }
+
+    async fn rename_table(
+        &self,
+        schema: Option<&str>,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<(), AppError> {
+        if self.is_read_only() {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let client = self.browsing().await?;
+        let schema = effective_schema(&client, schema).await?;
+        let statements =
+            crate::sql::ddl::render_rename_table(ENGINE, Some(&schema), old_name, new_name)?;
+        for sql in &statements {
+            client.batch_execute(sql).await.map_err(map_error)?;
+        }
+        Ok(())
+    }
+
+    async fn truncate_table(&self, schema: Option<&str>, table: &str) -> Result<(), AppError> {
+        if self.is_read_only() {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let client = self.browsing().await?;
+        let schema = effective_schema(&client, schema).await?;
+        let statements = crate::sql::ddl::render_truncate_table(ENGINE, Some(&schema), table)?;
+        for sql in &statements {
+            client.batch_execute(sql).await.map_err(map_error)?;
+        }
+        Ok(())
+    }
+
+    async fn drop_table(&self, schema: Option<&str>, table: &str) -> Result<(), AppError> {
+        if self.is_read_only() {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let client = self.browsing().await?;
+        let schema = effective_schema(&client, schema).await?;
+        let statements = crate::sql::ddl::render_drop_table(ENGINE, Some(&schema), table)?;
+        for sql in &statements {
+            client.batch_execute(sql).await.map_err(map_error)?;
+        }
+        Ok(())
+    }
+
+    async fn apply_table_ddl(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        ops: &[TableDdlOp],
+    ) -> Result<(), AppError> {
+        if self.is_read_only() {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let mut client = self.browsing().await?;
+        let schema = effective_schema(&client, schema).await?;
+        let statements = crate::sql::ddl::render_table_ddl(ENGINE, Some(&schema), table, ops)?;
+        if statements.is_empty() {
+            return Ok(());
+        }
+        let tx = client.transaction().await.map_err(map_error)?;
+        for sql in &statements {
+            tx.batch_execute(sql).await.map_err(map_error)?;
+        }
+        tx.commit().await.map_err(map_error)?;
+        Ok(())
+    }
+
     async fn disconnect(&self) -> Result<(), AppError> {
         let sessions = self.sessions.take()?;
         let _ =

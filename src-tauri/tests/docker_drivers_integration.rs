@@ -959,3 +959,208 @@ async fn mysql_lists_and_switches_databases_when_database_is_optional() {
     ));
     db.disconnect().await.unwrap();
 }
+
+async fn run_network_ddl_contract(engine: Engine, port_env: &str, schema_name: &str) {
+    let mut p = profile(engine, port_env);
+    let dir = tempfile::tempdir().unwrap();
+    let db = connect_profile(
+        &p,
+        &secrets(),
+        &dir.path().join("hosts"),
+        HostKeyPolicy::Strict,
+    )
+    .await
+    .unwrap();
+
+    let temp_db = format!(
+        "dt_ddl_{}",
+        uuid::Uuid::new_v4().simple().to_string().chars().take(8).collect::<String>()
+    );
+    db.create_database(&CreateDatabaseRequest {
+        name: temp_db.clone(),
+        encoding: None,
+        charset: None,
+        collation: None,
+    })
+    .await
+    .unwrap();
+    assert!(db.list_databases().await.unwrap().contains(&temp_db));
+
+    // Dropping the currently active database must be rejected
+    let active_db = db.current_database().await.unwrap().unwrap();
+    assert!(matches!(
+        db.drop_database(&active_db).await,
+        Err(AppError::Validation(_))
+    ));
+
+    // Switch into temp_db to run table/structure DDL cleanly without touching demo data
+    db.switch_database(&temp_db).await.unwrap();
+    let active_schema = if engine == Engine::Mysql {
+        Some(temp_db.as_str())
+    } else {
+        Some(schema_name)
+    };
+
+    db.create_table(&CreateTableRequest {
+        schema: active_schema.map(str::to_owned),
+        name: "parents".into(),
+        columns: vec![ColumnDef {
+            name: "id".into(),
+            data_type: "bigint".into(),
+            nullable: false,
+            default_expr: None,
+            is_primary_key: true,
+            comment: None,
+        }],
+    })
+    .await
+    .unwrap();
+
+    db.create_table(&CreateTableRequest {
+        schema: active_schema.map(str::to_owned),
+        name: "items".into(),
+        columns: vec![
+            ColumnDef {
+                name: "id".into(),
+                data_type: "bigint".into(),
+                nullable: false,
+                default_expr: None,
+                is_primary_key: true,
+                comment: None,
+            },
+            ColumnDef {
+                name: "parent_id".into(),
+                data_type: "bigint".into(),
+                nullable: true,
+                default_expr: None,
+                is_primary_key: false,
+                comment: None,
+            },
+            ColumnDef {
+                name: "label".into(),
+                data_type: "varchar(64)".into(),
+                nullable: true,
+                default_expr: None,
+                is_primary_key: false,
+                comment: None,
+            },
+        ],
+    })
+    .await
+    .unwrap();
+
+    db.apply_table_ddl(
+        active_schema,
+        "items",
+        &[
+            TableDdlOp::AddColumn {
+                column: ColumnDef {
+                    name: "notes".into(),
+                    data_type: "text".into(),
+                    nullable: true,
+                    default_expr: None,
+                    is_primary_key: false,
+                    comment: None,
+                },
+            },
+            TableDdlOp::AlterColumn {
+                old_name: "label".into(),
+                original: ColumnDef {
+                    name: "label".into(),
+                    data_type: "varchar(64)".into(),
+                    nullable: true,
+                    default_expr: None,
+                    is_primary_key: false,
+                    comment: None,
+                },
+                column: ColumnDef {
+                    name: "title".into(),
+                    data_type: "varchar(120)".into(),
+                    nullable: false,
+                    default_expr: Some("'untitled'".into()),
+                    is_primary_key: false,
+                    comment: Some("item title".into()),
+                },
+            },
+            TableDdlOp::AddIndex {
+                name: "idx_items_title".into(),
+                columns: vec!["title".into()],
+                unique: true,
+            },
+            TableDdlOp::AddForeignKey {
+                name: "fk_items_parent".into(),
+                columns: vec!["parent_id".into()],
+                referenced_schema: active_schema.map(str::to_owned),
+                referenced_table: "parents".into(),
+                referenced_columns: vec!["id".into()],
+                on_delete: Some("SET NULL".into()),
+                on_update: Some("NO ACTION".into()),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let st = db.get_table_structure(active_schema, "items").await.unwrap();
+    assert!(st.columns.iter().any(|c| c.name == "title" && !c.nullable));
+    assert!(st.columns.iter().any(|c| c.name == "notes"));
+    assert!(st.indexes.iter().any(|i| i.name == "idx_items_title" && i.unique));
+    assert!(st.foreign_keys.iter().any(|fk| fk.name == "fk_items_parent"));
+
+    db.apply_table_ddl(
+        active_schema,
+        "items",
+        &[
+            TableDdlOp::DropForeignKey {
+                name: "fk_items_parent".into(),
+            },
+            TableDdlOp::DropIndex {
+                name: "idx_items_title".into(),
+            },
+            TableDdlOp::DropColumn {
+                name: "notes".into(),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    db.truncate_table(active_schema, "items").await.unwrap();
+    db.rename_table(active_schema, "items", "entries").await.unwrap();
+    db.drop_table(active_schema, "entries").await.unwrap();
+    db.drop_table(active_schema, "parents").await.unwrap();
+
+    // Read-only connection blocks DDL
+    p.read_only = true;
+    let ro = connect_profile(
+        &p,
+        &secrets(),
+        &dir.path().join("hosts"),
+        HostKeyPolicy::Strict,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        ro.drop_database(&temp_db).await,
+        Err(AppError::ReadOnlyBlocked)
+    ));
+    ro.disconnect().await.unwrap();
+
+    // Switch back and drop temp_db cleanly
+    db.switch_database(&active_db).await.unwrap();
+    db.drop_database(&temp_db).await.unwrap();
+    assert!(!db.list_databases().await.unwrap().contains(&temp_db));
+    db.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL fixture"]
+async fn postgres_ddl_contract() {
+    run_network_ddl_contract(Engine::Postgres, "PG_PORT", "public").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL fixture"]
+async fn mysql_ddl_contract() {
+    run_network_ddl_contract(Engine::Mysql, "MYSQL_PORT", "").await;
+}

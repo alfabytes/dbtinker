@@ -1,4 +1,5 @@
 pub(crate) mod connections;
+pub(crate) mod ddl;
 pub(crate) mod export;
 pub(crate) mod query;
 pub(crate) mod schema;

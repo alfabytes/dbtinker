@@ -133,7 +133,7 @@ impl Drop for ExportWork<'_> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    use commands::{connections, export, query, schema, table, workspace};
+    use commands::{connections, ddl, export, query, schema, table, workspace};
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -169,6 +169,18 @@ pub fn run() {
             table::peek_foreign_key,
             table::preview_staged_changes,
             table::commit_staged_changes,
+            ddl::preview_create_database,
+            ddl::create_database,
+            ddl::preview_drop_database,
+            ddl::drop_database,
+            ddl::preview_create_table,
+            ddl::create_table,
+            ddl::preview_table_action,
+            ddl::rename_table,
+            ddl::truncate_table,
+            ddl::drop_table,
+            ddl::preview_table_ddl,
+            ddl::apply_table_ddl,
             query::execute_sql_cursor,
             query::execute_sql_script,
             query::cancel_sql_execution,
