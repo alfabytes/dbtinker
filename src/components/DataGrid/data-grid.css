@@ -103,11 +103,11 @@
 }
 .grid-cell.selected {
   z-index: 2;
-  background: color-mix(in srgb, #14b8a6 10%, transparent);
-  box-shadow: inset 0 0 0 1.5px #14b8a6;
+  background: color-mix(in srgb, var(--selection) 11%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--selection);
 }
 .grid-cell.selected:hover {
-  background: color-mix(in srgb, #14b8a6 14%, transparent);
+  background: color-mix(in srgb, var(--selection) 16%, transparent);
 }
 .cell-value {
   display: flex;
@@ -178,7 +178,7 @@
   opacity: 0.6;
 }
 .grid-row.row-selected {
-  background: color-mix(in srgb, #14b8a6 8%, var(--surface));
+  background: color-mix(in srgb, var(--selection) 9%, var(--surface));
 }
 .row-select-cell {
   display: flex;
@@ -233,7 +233,7 @@
   display: flex;
   align-items: center;
   background: var(--bg);
-  box-shadow: inset 0 0 0 1.5px #14b8a6;
+  box-shadow: inset 0 0 0 1.5px var(--selection);
 }
 .cell-inline-editor.has-error {
   box-shadow: inset 0 0 0 1.5px var(--destructive);
