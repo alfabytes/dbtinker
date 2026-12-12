@@ -140,7 +140,7 @@ async function editName() {
   fireEvent.change(screen.getByLabelText("Edit name"), {
     target: { value: "Bob" },
   });
-  fireEvent.keyDown(screen.getByLabelText("Edit name"), { key: "Enter" });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
 }
 it("distinguishes lossless cell kinds and fetches truncated content with the exact row key", async () => {
   page.rows[0][1] = text("short…", true);
@@ -520,7 +520,7 @@ it.each([
     fireEvent.change(screen.getByLabelText("Edit name"), {
       target: { value: input },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.keyDown(screen.getByLabelText("Edit name"), { key: "Enter" });
     expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toEqual([
       {
         op: "update",
@@ -1200,4 +1200,130 @@ it("spins the StructureView refresh icon for at least one full turn on manual re
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("edits short varchar and numeric cells flush inline with blur-save, validation, and expand-to-modal", async () => {
+  page.columns[1].dataType = "varchar(64)";
+  render(<DataGridTab tab={tab} />);
+
+  // 1. Short varchar edits inline (no Save/Cancel bar, no modal)
+  fireEvent.doubleClick(
+    await screen.findByRole("gridcell", { name: "name: Alice" }),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+  // Unchanged blur closes without staging a no-op edit
+  const nameInput = screen.getByLabelText("Edit name") as HTMLInputElement;
+  fireEvent.blur(nameInput);
+  expect(screen.queryByLabelText("Edit name")).toBeNull();
+  expect(useStagedEditsStore.getState().pendingCount(tab.id)).toBe(0);
+
+  // Changed blur stages the edit cleanly
+  fireEvent.doubleClick(screen.getByRole("gridcell", { name: "name: Alice" }));
+  const nameInput2 = screen.getByLabelText("Edit name") as HTMLInputElement;
+  fireEvent.change(nameInput2, { target: { value: "Alicia" } });
+  fireEvent.blur(nameInput2);
+  expect(screen.queryByLabelText("Edit name")).toBeNull();
+  expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toEqual([
+    {
+      op: "update",
+      pk: [["id", { kind: "int", value: "9007199254740993" }]],
+      changes: [["name", text("Alicia")]],
+    },
+  ]);
+
+  // Expand inline draft to modal editor while preserving typed text
+  fireEvent.doubleClick(screen.getByRole("gridcell", { name: "name: Alicia" }));
+  fireEvent.change(screen.getByLabelText("Edit name"), {
+    target: { value: "Expanded draft" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Open name in modal editor" }),
+  );
+  const dialog = await screen.findByRole("dialog", {
+    name: "Edit value · name",
+  });
+  expect(
+    (within(dialog).getByLabelText("Edit name") as HTMLTextAreaElement).value,
+  ).toBe("Expanded draft");
+  fireEvent.change(within(dialog).getByLabelText("Edit name"), {
+    target: { value: "Line 1\nLine 2" },
+  });
+  fireEvent.keyDown(within(dialog).getByLabelText("Edit name"), {
+    key: "Enter",
+    metaKey: true,
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toEqual([
+    {
+      op: "update",
+      pk: [["id", { kind: "int", value: "9007199254740993" }]],
+      changes: [["name", text("Line 1\nLine 2")]],
+    },
+  ]);
+
+  // Invalid numeric blur keeps editor open and shows inline error alert
+  fireEvent.doubleClick(
+    screen.getByRole("gridcell", { name: "id: 9007199254740993" }),
+  );
+  const idInput = screen.getByLabelText("Edit id") as HTMLInputElement;
+  fireEvent.change(idInput, { target: { value: "not-a-number" } });
+  fireEvent.blur(idInput);
+  expect(screen.getByRole("alert").textContent).toContain("whole number");
+  expect(screen.getByLabelText("Edit id")).toBeTruthy();
+  fireEvent.keyDown(idInput, { key: "Escape" });
+  expect(screen.queryByLabelText("Edit id")).toBeNull();
+});
+
+it("opens modal automatically for TEXT, JSON, and long varchar values and formats JSON", async () => {
+  page.columns[1].dataType = "jsonb";
+  page.rows[0][1] = {
+    kind: "json",
+    value: { value: '{"a":1}', truncated: false, byteLen: 7 },
+  };
+  page.columns[2].dataType = "varchar(500)";
+  page.rows[0][2] = text("x".repeat(120));
+  render(<DataGridTab tab={tab} />);
+
+  // JSON cell opens modal directly and supports Format JSON + Save
+  fireEvent.doubleClick(
+    await screen.findByRole("gridcell", { name: 'name: {"a":1}' }),
+  );
+  const jsonModal = await screen.findByRole("dialog", {
+    name: "Edit value · name",
+  });
+  fireEvent.click(within(jsonModal).getByRole("button", { name: "Format JSON" }));
+  expect(
+    (within(jsonModal).getByLabelText("Edit name") as HTMLTextAreaElement).value,
+  ).toBe('{\n  "a": 1\n}');
+  fireEvent.click(within(jsonModal).getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // Long (>100 char) varchar opens modal automatically too
+  fireEvent.doubleClick(
+    screen.getByRole("gridcell", { name: `empty: ${"x".repeat(120)}` }),
+  );
+  expect(
+    await screen.findByRole("dialog", { name: "Edit value · empty" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+  // Backspace on focused nullable cell sets NULL directly
+  const emptyCell = screen.getByRole("gridcell", {
+    name: `empty: ${"x".repeat(120)}`,
+  });
+  fireEvent.keyDown(emptyCell, { key: "Backspace" });
+  expect(
+    useStagedEditsStore
+      .getState()
+      .toStagedOps(tab.id)
+      .some(
+        (op) =>
+          op.op === "update" &&
+          op.changes.some(
+            ([col, val]) => col === "empty" && val.kind === "null",
+          ),
+      ),
+  ).toBe(true);
 });

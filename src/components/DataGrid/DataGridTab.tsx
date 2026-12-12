@@ -30,12 +30,19 @@ import {
   type CellInspectorPopoverProps,
 } from "./CellInspectorPopover";
 import { CellEditor } from "./CellEditor";
+import { CellEditorModal } from "./CellEditorModal";
 import { FilterBar } from "./FilterBar";
 import { StructureView } from "./StructureView";
 import { StagedChangesBar } from "./StagedChangesBar";
 import { FkQuickPeekPopover } from "./FkQuickPeekPopover";
 import { ExportModal } from "./ExportModal";
-import { cellText, errorText, isTruncated, needsFullValue } from "./cells";
+import {
+  cellText,
+  errorText,
+  isTruncated,
+  needsFullValue,
+  shouldUseTextModal,
+} from "./cells";
 import "./data-grid.css";
 
 type Editing = {
@@ -45,6 +52,8 @@ type Editing = {
   original: CellValue;
   pk: RowKey;
   insertId?: string;
+  mode: "inline" | "modal";
+  draft?: string;
 };
 type Peek = { foreignKey: ForeignKeyInfo; row: CellValue[]; pk: RowKey };
 const emptyKey: RowKey = [];
@@ -272,14 +281,17 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
           original: full,
           pk,
           insertId,
+          mode: shouldUseTextModal(column, full) ? "modal" : "inline",
         });
     } catch (reason) {
       if (mounted.current && requestId === editRequest.current)
         setError(errorText(reason));
     }
   }
-  function saveCell(value: CellValue) {
+  function saveCell(value: CellValue, move?: "next" | "prev") {
     if (!editing || !editable || busyRef.current || locked()) return;
+    const targetRow = editing.row;
+    const targetCol = editing.column;
     const store = useStagedEditsStore.getState();
     if (editing.insertId)
       store.updateInsertedCell(
@@ -297,6 +309,8 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
         value,
       );
     cancelEdit();
+    if (move === "next") focusCell(targetRow, targetCol + 1);
+    else if (move === "prev") focusCell(targetRow, targetCol - 1);
   }
   function sort(column: ColumnInfo, additive: boolean) {
     const previous = request.sorts?.find((sort) => sort.column === column.name);
@@ -578,7 +592,8 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                         const changed = edits?.edits[id]?.cells[column.name];
                         const value = changed?.value ?? row[colIndex];
                         const active =
-                          editing?.row === rowIndex &&
+                          editing?.mode === "inline" &&
+                          editing.row === rowIndex &&
                           editing.column === colIndex;
                         const fks = inserted
                           ? []
@@ -675,25 +690,34 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                 );
                               }
                               if (
-                                event.key === "Delete" &&
-                                event.altKey &&
+                                (event.key === "Delete" ||
+                                  event.key === "Backspace") &&
                                 column.nullable &&
                                 editable &&
-                                pk.length &&
+                                (inserted || pk.length) &&
                                 !deleted &&
                                 !column.isGenerated &&
                                 !disabled
                               ) {
+                                event.preventDefault();
                                 cancelEdit();
-                                useStagedEditsStore
-                                  .getState()
-                                  .stageCellEdit(
+                                const store = useStagedEditsStore.getState();
+                                if (inserted) {
+                                  store.updateInsertedCell(
+                                    tab.id,
+                                    inserted.id,
+                                    column.name,
+                                    { kind: "null" },
+                                  );
+                                } else {
+                                  store.stageCellEdit(
                                     tab.id,
                                     pk,
                                     column.name,
                                     value,
                                     { kind: "null" },
                                   );
+                                }
                               }
                             }}
                           >
@@ -703,6 +727,13 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                 column={column}
                                 onSave={saveCell}
                                 onCancel={cancelEdit}
+                                onExpandToModal={(draft) =>
+                                  setEditing((prev) =>
+                                    prev
+                                      ? { ...prev, mode: "modal", draft }
+                                      : prev,
+                                  )
+                                }
                               />
                             ) : (
                               <>
@@ -920,6 +951,19 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             </Button>
           </div>
         </Modal>
+      )}
+      {editing?.mode === "modal" && columns[editing.column] && (
+        <CellEditorModal
+          value={editing.value}
+          column={columns[editing.column]!}
+          initialDraft={editing.draft}
+          onSave={(val) => saveCell(val)}
+          onSaveAndCommit={(val) => {
+            saveCell(val);
+            void commit();
+          }}
+          onCancel={cancelEdit}
+        />
       )}
       {inspector && (
         <CellInspectorPopover

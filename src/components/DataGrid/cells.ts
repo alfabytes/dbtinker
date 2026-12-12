@@ -1,5 +1,46 @@
 import type { CellValue, ColumnInfo } from "../../lib/ipc";
 
+export const INLINE_TEXT_MAX_CHARS = 100;
+
+export function isLongTextColumn(column: ColumnInfo): boolean {
+  return /\b(text|tinytext|mediumtext|longtext|clob|nclob|ntext|json|jsonb|xml)\b/i.test(
+    column.dataType,
+  );
+}
+
+export function shouldUseTextModal(
+  column: ColumnInfo,
+  value: CellValue,
+): boolean {
+  if (value.kind === "json") return true;
+  if (isLongTextColumn(column)) return true;
+  if (
+    value.kind === "text" &&
+    (value.value.truncated ||
+      value.value.value.includes("\n") ||
+      value.value.value.length > INLINE_TEXT_MAX_CHARS)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isNumericCell(column: ColumnInfo, value: CellValue): boolean {
+  if (
+    value.kind === "int" ||
+    value.kind === "float" ||
+    value.kind === "decimal"
+  ) {
+    return true;
+  }
+  if (value.kind === "null") {
+    return /\b(tinyint|smallint|mediumint|bigint|integer|int[248]?|serial|bigserial|decimal|numeric|money|float[48]?|real|double)\b/i.test(
+      column.dataType,
+    );
+  }
+  return false;
+}
+
 export function cellText(cell: CellValue): string {
   switch (cell.kind) {
     case "null":

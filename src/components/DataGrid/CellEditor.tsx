@@ -1,31 +1,32 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Maximize2 } from "lucide-react";
 import type { CellValue, ColumnInfo } from "../../lib/ipc";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { cellText, errorText, parseCellInput } from "./cells";
+import { cellText, errorText, isNumericCell, parseCellInput } from "./cells";
 
 export function CellEditor({
   value,
   column,
   onSave,
   onCancel,
+  onExpandToModal,
 }: {
   value: CellValue;
   column: ColumnInfo;
-  onSave: (value: CellValue) => void;
+  onSave: (value: CellValue, move?: "next" | "prev") => void;
   onCancel: () => void;
+  onExpandToModal?: (draft: string) => void;
 }) {
-  const [input, setInput] = useState(
-    value.kind === "null" ? "" : cellText(value),
-  );
+  const initialInput = value.kind === "null" ? "" : cellText(value);
+  const [input, setInput] = useState(initialInput);
   const [error, setError] = useState("");
-  const multiline =
-    value.kind === "json" || input.includes("\n") || input.length > 200;
+  const settledRef = useRef(false);
+  const numeric = isNumericCell(column, value);
 
-  function save() {
+  function commit(move?: "next" | "prev"): boolean {
     try {
-      onSave(parseCellInput(input, value, column));
+      const parsed = parseCellInput(input, value, column);
+      settledRef.current = true;
+      onSave(parsed, move);
       return true;
     } catch (reason) {
       setError(errorText(reason));
@@ -33,63 +34,88 @@ export function CellEditor({
     }
   }
 
-  const props = {
-    autoFocus: true,
-    "aria-label": `Edit ${column.name}`,
-    value: input,
-    onChange: (
-      event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
-    ) => setInput(event.target.value),
-    onKeyDown: (event: React.KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        if (!save()) event.stopPropagation();
-      }
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onCancel();
-      }
-      if (
-        event.key === "Enter" &&
-        (!multiline || event.ctrlKey || event.metaKey)
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        save();
-      }
-      if (event.key === "Tab") {
-        event.preventDefault();
-        save();
-      }
-    },
-  };
+  function handleCancel() {
+    settledRef.current = true;
+    onCancel();
+  }
+
+  function handleBlur() {
+    if (settledRef.current) return;
+    if (input === initialInput) {
+      handleCancel();
+      return;
+    }
+    commit();
+  }
 
   return (
-    <div className="cell-editor" onClick={(event) => event.stopPropagation()}>
-      {multiline ? (
-        <Textarea {...props} className="min-h-16 text-xs" />
-      ) : (
-        <Input {...props} className="h-7 min-h-7 text-xs" />
-      )}
-      <div className="flex items-center gap-1">
-        <Button type="button" size="xs" onClick={save}>
-          Save
-        </Button>
-        <Button
+    <div
+      className={`cell-inline-editor ${error ? "has-error" : ""}`}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <input
+        autoFocus
+        type="text"
+        autoCapitalize="none"
+        autoCorrect="off"
+        autoComplete="off"
+        spellCheck={false}
+        aria-label={`Edit ${column.name}`}
+        aria-invalid={!!error}
+        className={`cell-inline-input ${numeric ? "numeric" : ""}`}
+        value={input}
+        placeholder={value.kind === "null" ? "NULL" : undefined}
+        onChange={(event) => {
+          setInput(event.target.value);
+          if (error) setError("");
+        }}
+        onBlur={handleBlur}
+        onKeyDown={(event) => {
+          if (
+            (event.metaKey || event.ctrlKey) &&
+            event.key.toLowerCase() === "s"
+          ) {
+            event.preventDefault();
+            if (!commit()) event.stopPropagation();
+            return;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            handleCancel();
+            return;
+          }
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.stopPropagation();
+            commit();
+            return;
+          }
+          if (event.key === "Tab") {
+            event.preventDefault();
+            event.stopPropagation();
+            commit(event.shiftKey ? "prev" : "next");
+          }
+        }}
+      />
+      {onExpandToModal && (
+        <button
           type="button"
-          size="xs"
-          variant="outline"
-          disabled={!column.nullable}
-          onClick={() => onSave({ kind: "null" })}
+          tabIndex={-1}
+          className="cell-inline-expand"
+          aria-label={`Open ${column.name} in modal editor`}
+          title="Open in modal editor"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            settledRef.current = true;
+            onExpandToModal(input);
+          }}
         >
-          Set NULL
-        </Button>
-        <Button type="button" size="xs" variant="ghost" onClick={onCancel}>
-          Cancel
-        </Button>
-      </div>
+          <Maximize2 size={11} aria-hidden="true" />
+        </button>
+      )}
       {error && (
-        <span role="alert" className="text-xs text-destructive">
+        <span role="alert" className="cell-inline-error">
           {error}
         </span>
       )}
