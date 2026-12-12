@@ -496,9 +496,11 @@ export function SchemaSidebar({
                               }}
                               className={cn(
                                 "group/row flex items-center rounded-md transition-colors",
-                                active || menuOpen
-                                  ? "bg-zinc-200/80 font-medium text-foreground dark:bg-accent"
-                                  : "text-foreground/85 hover:bg-zinc-200/50 dark:hover:bg-accent/50",
+                                active
+                                  ? "bg-primary font-medium text-primary-foreground"
+                                  : menuOpen
+                                    ? "bg-zinc-200/80 font-medium text-foreground dark:bg-accent"
+                                    : "text-foreground/85 hover:bg-zinc-200/50 dark:hover:bg-accent/50",
                               )}
                             >
                               {expandable && (
@@ -512,7 +514,12 @@ export function SchemaSidebar({
                                       [entityKey]: !expanded,
                                     }))
                                   }
-                                  className="flex h-7 min-h-0 w-5 shrink-0 cursor-pointer items-center justify-center rounded-none rounded-l-md border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
+                                  className={cn(
+                                    "flex h-7 min-h-0 w-5 shrink-0 cursor-pointer items-center justify-center rounded-none rounded-l-md border-0 bg-transparent p-0",
+                                    active
+                                      ? "text-primary-foreground/80 hover:text-primary-foreground"
+                                      : "text-muted-foreground hover:text-foreground",
+                                  )}
                                 >
                                   {expanded ? (
                                     <ChevronDown size={12} aria-hidden="true" />
@@ -546,21 +553,36 @@ export function SchemaSidebar({
                                   <Grid3x3
                                     size={14}
                                     aria-hidden="true"
-                                    className="shrink-0 text-amber-500 dark:text-amber-400"
+                                    className={cn(
+                                      "shrink-0",
+                                      active
+                                        ? "text-primary-foreground"
+                                        : "text-amber-500 dark:text-amber-400",
+                                    )}
                                   />
                                 )}
                                 {item.kind === "view" && (
                                   <Grid3x3
                                     size={14}
                                     aria-hidden="true"
-                                    className="shrink-0 text-sky-500 dark:text-sky-400"
+                                    className={cn(
+                                      "shrink-0",
+                                      active
+                                        ? "text-primary-foreground"
+                                        : "text-sky-500 dark:text-sky-400",
+                                    )}
                                   />
                                 )}
                                 {item.kind === "function" && (
                                   <Sigma
                                     size={14}
                                     aria-hidden="true"
-                                    className="shrink-0 text-emerald-500 dark:text-emerald-400"
+                                    className={cn(
+                                      "shrink-0",
+                                      active
+                                        ? "text-primary-foreground"
+                                        : "text-emerald-500 dark:text-emerald-400",
+                                    )}
                                   />
                                 )}
                                 <span className="truncate">{name}</span>
@@ -588,7 +610,10 @@ export function SchemaSidebar({
                                     });
                                   }}
                                   className={cn(
-                                    "mr-1 flex size-5 min-h-0 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-opacity hover:text-foreground",
+                                    "mr-1 flex size-5 min-h-0 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 transition-opacity",
+                                    active
+                                      ? "text-primary-foreground/80 hover:text-primary-foreground"
+                                      : "text-muted-foreground hover:text-foreground",
                                     menuOpen
                                       ? "opacity-100"
                                       : "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100",
@@ -688,14 +713,19 @@ export function SchemaSidebar({
                     className={cn(
                       "flex h-7 min-h-0 w-full cursor-pointer items-center justify-start gap-2 rounded-md border-0 px-2 py-0 text-left text-xs transition-colors",
                       queryActive
-                        ? "bg-zinc-200/80 font-medium text-foreground dark:bg-accent"
+                        ? "bg-primary font-medium text-primary-foreground"
                         : "bg-transparent text-foreground/85 hover:bg-zinc-200/50 dark:hover:bg-accent/50",
                     )}
                   >
                     <FileCode2
                       size={14}
                       aria-hidden="true"
-                      className="shrink-0 text-muted-foreground"
+                      className={cn(
+                        "shrink-0",
+                        queryActive
+                          ? "text-primary-foreground"
+                          : "text-muted-foreground",
+                      )}
                     />
                     <span className="truncate">{query.title}</span>
                   </button>

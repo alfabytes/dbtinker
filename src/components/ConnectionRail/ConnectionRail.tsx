@@ -16,7 +16,7 @@ function connectionTileColor(connection: ActiveConnection): string {
   if (connection.envTag?.color) return connection.envTag.color;
   if (connection.engine === "mysql") return "#d97706";
   if (connection.engine === "sqlite") return "#6366f1";
-  return "#0891b2";
+  return "#8c0dce";
 }
 
 export interface ConnectionRailProps {

@@ -554,13 +554,8 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             {selectedRows.length > 0 && (
               <Button
                 type="button"
-                variant="outline"
+                variant={allSelectedDeleted ? "outline" : "destructive"}
                 size="sm"
-                className={
-                  allSelectedDeleted
-                    ? undefined
-                    : "border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                }
                 disabled={disabled || deletableSelectedRows.length === 0}
                 aria-label={
                   allSelectedDeleted
@@ -591,7 +586,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             )}
             <Button
               type="button"
-              variant="outline"
+              variant="default"
               size="sm"
               disabled={disabled || !editable}
               onClick={() =>

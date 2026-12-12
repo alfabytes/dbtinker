@@ -6,15 +6,15 @@
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
   font-synthesis: none;
 
-  /* shadcn/ui Neutral / Zinc Light tokens */
+  /* Brand Purple (#8C0DCE) + Neutral Light tokens */
   --background: #ffffff;
   --foreground: #09090b;
   --card: #ffffff;
   --card-foreground: #09090b;
   --popover: #ffffff;
   --popover-foreground: #09090b;
-  --primary: #18181b;
-  --primary-foreground: #fafafa;
+  --primary: #8c0dce;
+  --primary-foreground: #ffffff;
   --secondary: #f4f4f5;
   --secondary-foreground: #18181b;
   --muted-surface: #f4f4f5;
@@ -22,13 +22,13 @@
   --accent-surface: #f4f4f5;
   --accent-foreground: #18181b;
   --destructive: #dc2626;
-  --destructive-foreground: #fafafa;
+  --destructive-foreground: #ffffff;
   --border: #e4e4e7;
   --input: #e4e4e7;
-  --ring: #a1a1aa;
+  --ring: #8c0dce;
   --radius: 0.5rem;
 
-  /* Legacy app tokens mapped onto shadcn Neutral/Zinc */
+  /* Legacy app tokens */
   --bg: var(--background);
   --surface: #fafafa;
   --raised: var(--card);
@@ -36,7 +36,7 @@
   --muted: var(--muted-foreground);
   --hover: #f4f4f5;
   --accent: var(--primary);
-  --accent-soft: #f4f4f5;
+  --accent-soft: color-mix(in srgb, #8c0dce 10%, #ffffff);
   --focus: var(--ring);
   --selection: #8c0dce;
 }
@@ -44,36 +44,36 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* shadcn/ui Neutral / Zinc Dark tokens */
-  --background: #09090b;
-  --foreground: #fafafa;
-  --card: #111113;
-  --card-foreground: #fafafa;
-  --popover: #111113;
-  --popover-foreground: #fafafa;
-  --primary: #fafafa;
-  --primary-foreground: #18181b;
-  --secondary: #27272a;
-  --secondary-foreground: #fafafa;
-  --muted-surface: #18181b;
-  --muted-foreground: #a1a1aa;
-  --accent-surface: #27272a;
-  --accent-foreground: #fafafa;
-  --destructive: #ef4444;
-  --destructive-foreground: #fafafa;
-  --border: #27272a;
-  --input: #27272a;
-  --ring: #71717a;
+  /* Brand Purple (#8C0DCE) + Soft Charcoal Dark tokens */
+  --background: #17171a;
+  --foreground: #f4f4f5;
+  --card: #1f1f24;
+  --card-foreground: #f4f4f5;
+  --popover: #222228;
+  --popover-foreground: #f4f4f5;
+  --primary: #8c0dce;
+  --primary-foreground: #ffffff;
+  --secondary: #28282f;
+  --secondary-foreground: #f4f4f5;
+  --muted-surface: #1e1e23;
+  --muted-foreground: #9b9ba6;
+  --accent-surface: #2a2a32;
+  --accent-foreground: #f4f4f5;
+  --destructive: #e5484d;
+  --destructive-foreground: #ffffff;
+  --border: #2e2e36;
+  --input: #34343e;
+  --ring: #a855f7;
 
-  /* Legacy app tokens mapped onto shadcn Neutral/Zinc */
+  /* Legacy app tokens */
   --bg: var(--background);
-  --surface: #111113;
-  --raised: #18181b;
+  --surface: #1d1d21;
+  --raised: #24242a;
   --text: var(--foreground);
   --muted: var(--muted-foreground);
-  --hover: #27272a;
-  --accent: var(--primary);
-  --accent-soft: #27272a;
+  --hover: #2a2a32;
+  --accent: #b455f7;
+  --accent-soft: color-mix(in srgb, #8c0dce 18%, #1d1d21);
   --focus: var(--ring);
   --selection: #8c0dce;
 }
