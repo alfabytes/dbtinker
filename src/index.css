@@ -338,10 +338,6 @@ kbd {
   padding: 12px 9px;
   line-height: 1.6;
 }
-.sidebar-empty button {
-  width: auto;
-  border: 1px solid var(--border);
-}
 .sidebar-footer {
   display: flex;
   justify-content: space-between;

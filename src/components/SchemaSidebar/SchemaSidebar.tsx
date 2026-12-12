@@ -10,6 +10,7 @@ import {
   KeyRound,
   RefreshCw,
   Sigma,
+  X,
 } from "lucide-react";
 import type {
   ActiveConnection,
@@ -255,17 +256,28 @@ export function SchemaSidebar({
           <div className="relative min-w-0 flex-1">
             <Input
               type="search"
-              className="h-7 min-h-7 pr-7 text-xs"
+              className="h-7 min-h-7 appearance-none pr-7 text-xs [&::-webkit-search-cancel-button]:hidden"
               aria-label="Filter schema"
               placeholder="Filter"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
             />
-            <Filter
-              size={12}
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground"
-            />
+            {filter ? (
+              <button
+                type="button"
+                aria-label="Clear filter"
+                onClick={() => setFilter("")}
+                className="absolute top-1/2 right-1.5 flex size-4 min-h-0 -translate-y-1/2 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            ) : (
+              <Filter
+                size={12}
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground"
+              />
+            )}
           </div>
           {!supportsDatabaseSwitch && (
             <Button
@@ -296,7 +308,7 @@ export function SchemaSidebar({
             </Button>
           </div>
         )}
-        {connection && schema && totalUnfilteredObjects > 0 && (
+        {connection && schema && objectCount > 0 && (
           <section aria-label="Entities" className="space-y-1">
             <div className="flex items-center gap-2 px-1.5 pt-1 pb-0.5">
               <span className="text-[11px] font-semibold tracking-wider text-foreground uppercase">
@@ -314,13 +326,14 @@ export function SchemaSidebar({
                   <button
                     type="button"
                     aria-expanded={!isCollapsed}
-                    onClick={() =>
+                    onClick={() => {
+                      if (normalizedFilter) return;
                       setCollapsedSchemas((prev) => ({
                         ...prev,
                         [group.name]: !isCollapsed,
-                      }))
-                    }
-                    className="flex h-7 min-h-0 w-full cursor-pointer items-center justify-start gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-left text-xs font-medium text-foreground/90 transition-colors hover:bg-accent/50"
+                      }));
+                    }}
+                    className="flex h-7 min-h-0 w-full cursor-pointer items-center justify-start gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-0 text-left text-xs font-medium text-foreground/90 transition-colors hover:bg-zinc-200/50 dark:hover:bg-accent/50"
                   >
                     {isCollapsed ? (
                       <ChevronRight
@@ -367,11 +380,11 @@ export function SchemaSidebar({
                               className={cn(
                                 "flex items-center rounded-md transition-colors",
                                 active
-                                  ? "bg-accent font-medium text-foreground"
-                                  : "text-foreground/85 hover:bg-accent/50",
+                                  ? "bg-zinc-200/80 font-medium text-foreground dark:bg-accent"
+                                  : "text-foreground/85 hover:bg-zinc-200/50 dark:hover:bg-accent/50",
                               )}
                             >
-                              {expandable ? (
+                              {expandable && (
                                 <button
                                   type="button"
                                   aria-label={`Toggle columns for ${name}`}
@@ -382,7 +395,7 @@ export function SchemaSidebar({
                                       [entityKey]: !expanded,
                                     }))
                                   }
-                                  className="flex h-7 min-h-0 w-5 shrink-0 cursor-pointer items-center justify-center rounded-l-md border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
+                                  className="flex h-7 min-h-0 w-5 shrink-0 cursor-pointer items-center justify-center rounded-none rounded-l-md border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
                                 >
                                   {expanded ? (
                                     <ChevronDown size={12} aria-hidden="true" />
@@ -393,11 +406,6 @@ export function SchemaSidebar({
                                     />
                                   )}
                                 </button>
-                              ) : (
-                                <span
-                                  aria-hidden="true"
-                                  className="w-5 shrink-0"
-                                />
                               )}
                               <button
                                 type="button"
@@ -410,7 +418,12 @@ export function SchemaSidebar({
                                     name,
                                   )
                                 }
-                                className="flex h-7 min-h-0 min-w-0 flex-1 cursor-pointer items-center justify-start gap-2 rounded-r-md border-0 bg-transparent pr-2 pl-0.5 text-left text-xs text-inherit"
+                                className={cn(
+                                  "flex h-7 min-h-0 min-w-0 flex-1 cursor-pointer items-center justify-start gap-2 border-0 bg-transparent py-0 pr-2 text-left text-xs text-inherit",
+                                  expandable
+                                    ? "rounded-none rounded-r-md pl-0.5"
+                                    : "rounded-md pl-5",
+                                )}
                               >
                                 {item.kind === "table" && (
                                   <Grid3x3
@@ -524,10 +537,10 @@ export function SchemaSidebar({
                     aria-current={queryActive ? "true" : undefined}
                     onClick={() => openSavedQuery(query, connection)}
                     className={cn(
-                      "flex h-7 min-h-0 w-full cursor-pointer items-center justify-start gap-2 rounded-md border-0 px-2 text-left text-xs transition-colors",
+                      "flex h-7 min-h-0 w-full cursor-pointer items-center justify-start gap-2 rounded-md border-0 px-2 py-0 text-left text-xs transition-colors",
                       queryActive
-                        ? "bg-accent font-medium text-foreground"
-                        : "bg-transparent text-foreground/85 hover:bg-accent/50",
+                        ? "bg-zinc-200/80 font-medium text-foreground dark:bg-accent"
+                        : "bg-transparent text-foreground/85 hover:bg-zinc-200/50 dark:hover:bg-accent/50",
                     )}
                   >
                     <FileCode2

@@ -303,54 +303,97 @@ it("renders database selector for Postgres/MySQL, omits it for SQLite, and shows
   expect(screen.queryByLabelText("Database")).toBeNull();
 });
 
-it("renders Beekeeper-style flat ENTITIES list, highlights active table/view/function, and expands inline columns with PK indicator", () => {
-  render(
+it("renders Beekeeper-style flat ENTITIES list, highlights active table/view/function/query, expands inline columns, and resets state on DB switch", () => {
+  const multiSchema: SchemaTree = {
+    engine: "postgres",
+    schemas: [
+      ...schema.schemas,
+      {
+        name: "analytics",
+        tables: [{ name: "users", kind: "table", columns: [], primaryKey: [] }],
+        views: [],
+        functions: [],
+      },
+    ],
+  };
+  const saved = [{ id: "q", title: "Revenue", sql: "SELECT 1;", updatedAt: "" }];
+  const { rerender } = render(
     <SchemaSidebar
-      connection={connection}
-      schema={schema}
-      savedQueries={[
-        { id: "q", title: "Revenue", sql: "SELECT 1;", updatedAt: "" },
-      ]}
+      connection={{ ...connection, database: "postgres" }}
+      schema={multiSchema}
+      savedQueries={saved}
     />,
   );
 
   // ENTITIES header with count badge and flat folder layout (no Tables/Views/Functions sub-folders)
   expect(screen.getByText("Entities")).toBeTruthy();
-  expect(screen.getByText("3")).toBeTruthy();
+  expect(screen.getByText("4")).toBeTruthy();
   expect(screen.queryByText("Tables")).toBeNull();
   expect(screen.queryByText("Views")).toBeNull();
   expect(screen.queryByText("Functions")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Toggle columns for calculate_total" }),
+  ).toBeNull();
 
-  // Expand inline columns for users without opening or activating a tab
-  fireEvent.click(
-    screen.getByRole("button", { name: "Toggle columns for users" }),
-  );
+  // Expand inline columns for public.users (has PK) and analytics.users (empty columns fallback)
+  const toggleButtons = screen.getAllByRole("button", {
+    name: "Toggle columns for users",
+  });
+  fireEvent.click(toggleButtons[0]!);
   expect(screen.getByRole("list", { name: "users columns" })).toBeTruthy();
   expect(screen.getByText("email")).toBeTruthy();
   expect(screen.getByText("PK")).toBeTruthy();
   expect(Object.keys(useWorkspaceStore.getState().tabs)).toHaveLength(0);
 
-  // Collapse inline columns
-  fireEvent.click(
-    screen.getByRole("button", { name: "Toggle columns for users" }),
-  );
-  expect(screen.queryByRole("list", { name: "users columns" })).toBeNull();
+  fireEvent.click(toggleButtons[1]!);
+  expect(screen.getByText("No columns")).toBeTruthy();
 
-  // Clicking users opens tab and marks ONLY users as active
-  const usersBtn = screen.getByRole("button", { name: "users" });
+  // Collapse inline columns
+  fireEvent.click(toggleButtons[0]!);
+  expect(screen.queryByText("email")).toBeNull();
+
+  // Clicking public.users opens tab and highlights ONLY public.users (not analytics.users)
+  const userButtons = screen.getAllByRole("button", { name: "users" });
   const viewBtn = screen.getByRole("button", { name: "active_users" });
   const fnBtn = screen.getByRole("button", { name: "calculate_total" });
-  fireEvent.click(usersBtn);
-  expect(usersBtn.getAttribute("aria-current")).toBe("true");
+  const queryBtn = screen.getByRole("button", { name: "Revenue" });
+  fireEvent.click(userButtons[0]!);
+  expect(userButtons[0]!.getAttribute("aria-current")).toBe("true");
+  expect(userButtons[1]!.getAttribute("aria-current")).toBeNull();
   expect(viewBtn.getAttribute("aria-current")).toBeNull();
   expect(fnBtn.getAttribute("aria-current")).toBeNull();
 
-  // Clicking active_users moves active highlight to the view
+  // Clicking view, function, and saved query moves active highlight accurately
   fireEvent.click(viewBtn);
-  expect(usersBtn.getAttribute("aria-current")).toBeNull();
+  expect(userButtons[0]!.getAttribute("aria-current")).toBeNull();
   expect(viewBtn.getAttribute("aria-current")).toBe("true");
 
-  // Opening a separate FK-filtered tab for users still highlights users
+  fireEvent.click(fnBtn);
+  expect(viewBtn.getAttribute("aria-current")).toBeNull();
+  expect(fnBtn.getAttribute("aria-current")).toBe("true");
+
+  expect(screen.getByText("Saved queries")).toBeTruthy();
+  fireEvent.click(queryBtn);
+  expect(fnBtn.getAttribute("aria-current")).toBeNull();
+  expect(queryBtn.getAttribute("aria-current")).toBe("true");
+
+  // Non-matching connectionId tab does not highlight anything
+  act(() => {
+    useWorkspaceStore.getState().openTab({
+      id: "other-conn-users",
+      type: "table",
+      title: "users",
+      table: "users",
+      objectKind: "table",
+      schema: "public",
+      profileId: "other",
+      connectionId: "other-live",
+      disconnected: false,
+    });
+  });
+  expect(userButtons[0]!.getAttribute("aria-current")).toBeNull();
+
+  // Opening a separate FK-filtered tab for public.users still highlights public.users
   act(() => {
     useWorkspaceStore.getState().openTab({
       id: "fk-filtered-users",
@@ -364,16 +407,37 @@ it("renders Beekeeper-style flat ENTITIES list, highlights active table/view/fun
       disconnected: false,
     });
   });
-  expect(usersBtn.getAttribute("aria-current")).toBe("true");
-  expect(viewBtn.getAttribute("aria-current")).toBeNull();
+  expect(userButtons[0]!.getAttribute("aria-current")).toBe("true");
+  expect(userButtons[1]!.getAttribute("aria-current")).toBeNull();
 
-  // Collapsing schema hides children; typing a filter auto-reveals matching entities and updates count
-  const schemaToggle = screen.getByRole("button", { name: "public" });
-  fireEvent.click(schemaToggle);
-  expect(screen.queryByRole("button", { name: "users" })).toBeNull();
+  // Filtering reveals collapsed schema without corrupting collapse state when clicked during filter
+  const publicToggle = screen.getByRole("button", { name: "public" });
   fireEvent.change(screen.getByRole("searchbox", { name: "Filter schema" }), {
     target: { value: "calculate" },
   });
   expect(screen.getByRole("button", { name: "calculate_total" })).toBeTruthy();
-  expect(screen.getByText("1")).toBeTruthy();
+  fireEvent.click(publicToggle);
+  fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+  expect(screen.getByRole("button", { name: "active_users" })).toBeTruthy();
+
+  // Filtering to a saved-query-only term hides empty ENTITIES header
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter schema" }), {
+    target: { value: "rev" },
+  });
+  expect(screen.queryByText("Entities")).toBeNull();
+  expect(screen.getByRole("button", { name: "Revenue" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+
+  // Collapse schema & expand table, then switch database and verify local tree state resets
+  fireEvent.click(screen.getByRole("button", { name: "public" }));
+  expect(screen.queryByRole("button", { name: "active_users" })).toBeNull();
+  rerender(
+    <SchemaSidebar
+      connection={{ ...connection, database: "dbtinker_demo" }}
+      schema={multiSchema}
+      savedQueries={saved}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "active_users" })).toBeTruthy();
+  expect(screen.queryByText("No columns")).toBeNull();
 });
