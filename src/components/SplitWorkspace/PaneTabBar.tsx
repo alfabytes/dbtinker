@@ -1,4 +1,4 @@
-import { Code2, Columns2, Rows2, X } from "lucide-react";
+import { Code2, X } from "lucide-react";
 import type {
   ActiveConnection,
   ConnectionProfile,
@@ -130,22 +130,9 @@ export function PaneTabBar({
           className="icon-button"
           onClick={() => onNewQuery(pane.id)}
           aria-label="New query tab"
+          title="New SQL query"
         >
           <Code2 size={15} />
-        </button>
-        <button
-          className="icon-button"
-          aria-label="Split right"
-          onClick={() => workspace.splitPane(pane.id, "horizontal")}
-        >
-          <Columns2 size={14} />
-        </button>
-        <button
-          className="icon-button"
-          aria-label="Split down"
-          onClick={() => workspace.splitPane(pane.id, "vertical")}
-        >
-          <Rows2 size={14} />
         </button>
         {canClosePane && onClosePane && (
           <button

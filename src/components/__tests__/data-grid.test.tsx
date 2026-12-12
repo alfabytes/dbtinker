@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DataGridTab, reasonLabel } from "../DataGrid/DataGridTab";
+import { ExportModal } from "../DataGrid/ExportModal";
 import { DefinitionView } from "../DefinitionView/DefinitionView";
 import { SplitWorkspace } from "../SplitWorkspace/SplitWorkspace";
 import {
@@ -312,7 +313,7 @@ it("renders tabbed read-only structure metadata with column search, refresh, emp
   // Default Columns sub-tab with search filter & badges
   expect(await screen.findByRole("rowheader", { name: "id" })).toBeTruthy();
   expect(screen.getByText("PK")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "+ Add Row" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "+ Insert Data" })).toBeNull();
 
   const colFilter = screen.getByRole("searchbox", { name: "Filter columns" });
   fireEvent.change(colFilter, { target: { value: "name" } });
@@ -376,14 +377,13 @@ it("exports through native Save, reports progress and cancels the running export
     return new Promise(() => {});
   });
   vi.spyOn(ipc, "cancelExport").mockResolvedValue(undefined);
-  render(<DataGridTab tab={tab} />);
-  await waitFor(() =>
-    expect(
-      (screen.getByRole("button", { name: "Export" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(false),
+  render(
+    <ExportModal
+      connectionId="live"
+      request={{ schema: "public", table: "users", page: 1, pageSize: 100 }}
+      onClose={vi.fn()}
+    />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Export" }));
   fireEvent.click(
     screen.getByRole("button", { name: "Choose destination & export" }),
   );
@@ -539,7 +539,7 @@ it("blocks generated columns and distinguishes omitted insert values from NULL",
     await screen.findByRole("gridcell", { name: "id: 9007199254740993" }),
   );
   expect(screen.queryByLabelText("Edit id")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "+ Add Row" }));
+  fireEvent.click(screen.getByRole("button", { name: "+ Insert Data" }));
   expect(screen.getAllByText("DEFAULT").length).toBe(6);
   fireEvent.doubleClick(
     screen.getAllByRole("gridcell", { name: "name: NULL" })[0],
@@ -596,7 +596,7 @@ it("commits only the active table when the global Save shortcut is used", async 
 it("applies structured filters, page size and additive sorting on the server without Raw WHERE", async () => {
   render(<DataGridTab tab={tab} />);
   await screen.findByRole("gridcell", { name: "name: Alice" });
-  fireEvent.click(screen.getByRole("button", { name: "+ Filter" }));
+  expect(screen.getByLabelText("Filter column 1").textContent).toContain("id");
   fireEvent.click(screen.getByLabelText("Filter column 1"));
   fireEvent.click(screen.getByRole("option", { name: "name" }));
   fireEvent.change(screen.getByLabelText("Filter value 1"), {
@@ -843,8 +843,11 @@ it.each(["success", "failure"])(
     fireEvent.doubleClick(screen.getByRole("gridcell", { name: "name: Bob" }));
     expect(screen.queryByLabelText("Edit name")).toBeNull();
     expect(
-      (screen.getByRole("button", { name: "+ Add Row" }) as HTMLButtonElement)
-        .disabled,
+      (
+        screen.getByRole("button", {
+          name: "+ Insert Data",
+        }) as HTMLButtonElement
+      ).disabled,
     ).toBe(true);
     fireEvent.keyDown(document, { key: "s", metaKey: true });
     expect(ipc.commitStagedChanges).toHaveBeenCalledTimes(1);
@@ -921,7 +924,6 @@ it("restores accepted structured filters after the table remounts and omits Raw 
   const first = render(<DataGridTab tab={tab} />);
   await screen.findByRole("gridcell", { name: "name: Alice" });
   expect(screen.queryByLabelText("Raw WHERE")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "+ Filter" }));
   fireEvent.change(screen.getByLabelText("Filter value 1"), {
     target: { value: "100" },
   });
@@ -1418,4 +1420,78 @@ it("supports row selection checkboxes, select-all indeterminate state, Shift+Cli
   expect(restoreBtn.textContent).toContain("Restore (3)");
   fireEvent.click(restoreBtn);
   expect(useStagedEditsStore.getState().toStagedOps(tab.id)).toHaveLength(0);
+});
+
+it("defaults inline filter to primary key, hides Export button, and renders Data/Structure with centered First/Prev/Next/Last pagination", async () => {
+  // Primary key is not the first column -> default filter should still pick PK
+  page.columns = [
+    column("label"),
+    column("pk_code", "bigint", true),
+    column("notes"),
+  ];
+  page.primaryKey = ["pk_code"];
+  page.rows = [[text("alpha"), { kind: "int", value: "7" }, text("ok")]];
+  page.rowKeys = [[["pk_code", { kind: "int", value: "7" }]]];
+  page.totalRows = 250;
+  page.totalRowsEstimated = false;
+
+  render(<DataGridTab tab={tab} />);
+  await screen.findByRole("gridcell", { name: "label: alpha" });
+
+  // Export button is hidden from table view; + Insert Data is inside the filter bar
+  expect(screen.queryByRole("button", { name: "Export" })).toBeNull();
+  const filterForm = screen.getByRole("form", { name: "Table filters" });
+  expect(
+    within(filterForm).getByRole("button", { name: "+ Insert Data" }),
+  ).toBeTruthy();
+
+  // Default filter pre-selects the primary key column
+  expect(
+    within(filterForm).getByLabelText("Filter column 1").textContent,
+  ).toContain("pk_code");
+
+  // Submitting empty value applies no filters (clears cleanly)
+  fireEvent.click(
+    within(filterForm).getByRole("button", { name: "Apply filters" }),
+  );
+  await waitFor(() =>
+    expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+      "live",
+      expect.objectContaining({ filters: [], page: 1 }),
+    ),
+  );
+
+  // Pagination displays Page 1 of 3 with First/Previous/Next/Last buttons
+  expect(screen.getByText("Page 1 of 3")).toBeTruthy();
+  expect(
+    (screen.getByRole("button", { name: "First page" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(
+    (screen.getByRole("button", { name: "Previous page" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Last page" }));
+  await waitFor(() =>
+    expect(ipc.fetchTablePage).toHaveBeenLastCalledWith(
+      "live",
+      expect.objectContaining({ page: 3 }),
+    ),
+  );
+
+  // Data and Structure tabs live in the bottom bar and remain accessible from Structure view
+  vi.spyOn(ipc, "getTableStructure").mockResolvedValue({
+    name: "users",
+    kind: "table",
+    columns: page.columns,
+    indexes: [],
+    foreignKeys: [],
+    checkConstraints: [],
+    ddl: "CREATE TABLE users (pk_code bigint PRIMARY KEY);",
+  });
+  fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
+  expect(await screen.findByRole("rowheader", { name: "pk_code" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Data" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Structure" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "First page" })).toBeNull();
 });

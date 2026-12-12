@@ -721,8 +721,17 @@ it("closes an empty split pane on Cmd+W without closing the sole root pane", asy
   render(<App />);
   await connectLocalFromStartScreen();
 
-  // Split right creates an empty focused pane
-  fireEvent.click(screen.getByRole("button", { name: "Split right" }));
+  // Split view buttons are hidden from the tab bar, while New query tab remains visible
+  expect(screen.queryByRole("button", { name: "Split right" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Split down" })).toBeNull();
+  expect(screen.getByRole("button", { name: "New query tab" })).toBeTruthy();
+
+  // Splitting via workspace state creates an empty focused pane
+  act(() => {
+    useWorkspaceStore
+      .getState()
+      .splitPane(useWorkspaceStore.getState().activePaneId, "horizontal");
+  });
   expect(useWorkspaceStore.getState().layout.type).toBe("split");
   expect(useWorkspaceStore.getState().activeTabId).toBeNull();
 

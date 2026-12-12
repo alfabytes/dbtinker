@@ -4,6 +4,10 @@ import {
   Binary,
   Braces,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Hash,
   KeyRound,
   Link2,
@@ -48,7 +52,6 @@ import { FilterBar } from "./FilterBar";
 import { StructureView } from "./StructureView";
 import { StagedChangesBar } from "./StagedChangesBar";
 import { FkQuickPeekPopover } from "./FkQuickPeekPopover";
-import { ExportModal } from "./ExportModal";
 import {
   cellText,
   errorText,
@@ -142,7 +145,6 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   const [inspector, setInspector] =
     useState<Omit<CellInspectorPopoverProps, "onClose">>();
   const [peek, setPeek] = useState<Peek>();
-  const [exportOpen, setExportOpen] = useState(false);
   const [preview, setPreview] = useState<string[]>();
   const [transition, setTransition] = useState<() => void>();
   const viewport = useRef<HTMLDivElement>(null);
@@ -500,129 +502,22 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
         ?.focus(),
     );
   }
+  const totalPages =
+    page?.totalRows != null
+      ? Math.max(1, Math.ceil(page.totalRows / request.pageSize))
+      : null;
+  const isLastPage =
+    disabled ||
+    !page ||
+    (page.totalRows != null && !page.totalRowsEstimated
+      ? request.page >= (totalPages ?? 1)
+      : page.rows.length < request.pageSize);
   return (
     <section
       className="data-grid-tab"
       role="region"
       aria-label={`${tab.table} data`}
     >
-      <div className="grid-toolbar">
-        <div role="tablist" aria-label="Table view">
-          <Button
-            type="button"
-            role="tab"
-            size="sm"
-            variant="secondary"
-            aria-selected={view === "data"}
-            className={
-              view === "data"
-                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
-                : undefined
-            }
-            onClick={() => {
-              if (
-                view === "structure" &&
-                structureDirty &&
-                !window.confirm(
-                  "Discard unsaved schema changes and switch to Data?",
-                )
-              ) {
-                return;
-              }
-              cancelEdit();
-              setStructureDirty(false);
-              setView("data");
-            }}
-          >
-            Data
-          </Button>
-          <Button
-            type="button"
-            role="tab"
-            size="sm"
-            variant="secondary"
-            aria-selected={view === "structure"}
-            className={
-              view === "structure"
-                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
-                : undefined
-            }
-            onClick={() => {
-              cancelEdit();
-              setView("structure");
-            }}
-          >
-            Structure
-          </Button>
-        </div>
-        <span className="bar-spacer" />
-        {page && !editable && (
-          <span className="read-only-badge">
-            {connection?.readOnly
-              ? "Read-only (connection)"
-              : reasonLabel(
-                  tab.objectKind === "view" ? "view" : page.readOnlyReason,
-                )}
-          </span>
-        )}
-        {view === "data" && (
-          <>
-            {selectedRows.length > 0 && (
-              <Button
-                type="button"
-                variant={allSelectedDeleted ? "outline" : "destructive"}
-                size="sm"
-                disabled={disabled || deletableSelectedRows.length === 0}
-                aria-label={
-                  allSelectedDeleted
-                    ? "Restore selected rows"
-                    : "Delete selected rows"
-                }
-                title={
-                  deletableSelectedRows.length === 0
-                    ? "Read-only or primary key required"
-                    : allSelectedDeleted
-                      ? "Restore selected rows"
-                      : "Stage deletion for selected rows"
-                }
-                onClick={applySelectedRowsDeleteOrRestore}
-              >
-                {allSelectedDeleted ? (
-                  <>
-                    <RotateCcw size={13} aria-hidden="true" />
-                    Restore ({selectedRows.length})
-                  </>
-                ) : (
-                  <>
-                    <Trash2 size={13} aria-hidden="true" />
-                    Delete ({selectedRows.length})
-                  </>
-                )}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="default"
-              size="sm"
-              disabled={disabled || !editable}
-              onClick={() =>
-                useStagedEditsStore.getState().stageInsertRow(tab.id)
-              }
-            >
-              + Add Row
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={disabled || !tab.connectionId}
-              onClick={() => setExportOpen(true)}
-            >
-              Export
-            </Button>
-          </>
-        )}
-      </div>
       {error && !transition && (
         <div className="grid-error" role="alert">
           {error}
@@ -633,12 +528,61 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
       ) : (
         <>
           <FilterBar
-            key={JSON.stringify(request.filters)}
+            key={`${tab.id}:${JSON.stringify(request.filters ?? [])}`}
             columns={columns}
+            primaryKey={page?.primaryKey}
             filters={request.filters ?? []}
             disabled={disabled}
             onApply={(filters) =>
               changeRequest({ ...request, filters, rawWhere: null, page: 1 })
+            }
+            actions={
+              <>
+                {selectedRows.length > 0 && (
+                  <Button
+                    type="button"
+                    variant={allSelectedDeleted ? "outline" : "destructive"}
+                    size="sm"
+                    disabled={disabled || deletableSelectedRows.length === 0}
+                    aria-label={
+                      allSelectedDeleted
+                        ? "Restore selected rows"
+                        : "Delete selected rows"
+                    }
+                    title={
+                      deletableSelectedRows.length === 0
+                        ? "Read-only or primary key required"
+                        : allSelectedDeleted
+                          ? "Restore selected rows"
+                          : "Stage deletion for selected rows"
+                    }
+                    onClick={applySelectedRowsDeleteOrRestore}
+                  >
+                    {allSelectedDeleted ? (
+                      <>
+                        <RotateCcw size={13} aria-hidden="true" />
+                        Restore ({selectedRows.length})
+                      </>
+                    ) : (
+                      <>
+                        <Trash2 size={13} aria-hidden="true" />
+                        Delete ({selectedRows.length})
+                      </>
+                    )}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={disabled || !editable}
+                  onClick={() =>
+                    useStagedEditsStore.getState().stageInsertRow(tab.id)
+                  }
+                >
+                  + Insert Data
+                </Button>
+              </>
             }
           />
           {loading && (
@@ -1045,79 +989,184 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
               <p className="grid-empty">No rows.</p>
             )}
           </div>
-          <div className="grid-pagination">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-label="Previous page"
-              disabled={disabled || request.page <= 1}
-              onClick={() =>
-                changeRequest({ ...request, page: request.page - 1 })
-              }
-            >
-              Previous
-            </Button>
-            <span>Page {request.page}</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-label="Next page"
-              disabled={
-                disabled ||
-                !page ||
-                (page.totalRows != null && !page.totalRowsEstimated
-                  ? request.page * request.pageSize >= page.totalRows
-                  : page.rows.length < request.pageSize)
-              }
-              onClick={() =>
-                changeRequest({ ...request, page: request.page + 1 })
-              }
-            >
-              Next
-            </Button>
-            <span className="bar-spacer" />
-            <span className="muted">
-              {page?.totalRows != null
-                ? `${page.totalRowsEstimated ? "≈ " : ""}${page.totalRows} rows`
-                : page
-                  ? `${page.rows.length} rows on page`
-                  : ""}
-            </span>
-            <div className="flex items-center gap-1.5">
-              <Label
-                htmlFor={pageSizeId}
-                className="font-normal text-muted-foreground"
-              >
-                Rows per page
-              </Label>
-              <Select
-                value={String(request.pageSize)}
-                disabled={disabled}
-                onValueChange={(value) =>
-                  changeRequest({
-                    ...request,
-                    page: 1,
-                    pageSize: Number(value),
-                  })
-                }
-              >
-                <SelectTrigger id={pageSizeId} size="sm" className="w-[74px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {[50, 100, 500, 1000].map((size) => (
-                    <SelectItem key={size} value={String(size)}>
-                      {size}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
         </>
       )}
+      <div className="grid-pagination">
+        <div
+          role="tablist"
+          aria-label="Table view"
+          className="flex items-center gap-1.5 justify-self-start"
+        >
+          <Button
+            type="button"
+            role="tab"
+            size="sm"
+            variant="secondary"
+            aria-selected={view === "data"}
+            className={
+              view === "data"
+                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                : undefined
+            }
+            onClick={() => {
+              if (
+                view === "structure" &&
+                structureDirty &&
+                !window.confirm(
+                  "Discard unsaved schema changes and switch to Data?",
+                )
+              ) {
+                return;
+              }
+              cancelEdit();
+              setStructureDirty(false);
+              setView("data");
+            }}
+          >
+            Data
+          </Button>
+          <Button
+            type="button"
+            role="tab"
+            size="sm"
+            variant="secondary"
+            aria-selected={view === "structure"}
+            className={
+              view === "structure"
+                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                : undefined
+            }
+            onClick={() => {
+              cancelEdit();
+              setView("structure");
+            }}
+          >
+            Structure
+          </Button>
+        </div>
+        {view === "data" ? (
+          <>
+            <div className="flex items-center gap-1 justify-self-center">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="First page"
+                title="First page"
+                disabled={disabled || request.page <= 1}
+                onClick={() => changeRequest({ ...request, page: 1 })}
+              >
+                <ChevronsLeft size={14} aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Previous page"
+                title="Previous page"
+                disabled={disabled || request.page <= 1}
+                onClick={() =>
+                  changeRequest({ ...request, page: request.page - 1 })
+                }
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+              </Button>
+              <span className="px-2 text-xs tabular-nums text-muted-foreground select-none">
+                {totalPages != null
+                  ? `Page ${request.page} of ${page?.totalRowsEstimated ? "≈ " : ""}${totalPages}`
+                  : `Page ${request.page}`}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Next page"
+                title="Next page"
+                disabled={isLastPage}
+                onClick={() =>
+                  changeRequest({ ...request, page: request.page + 1 })
+                }
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Last page"
+                title="Last page"
+                disabled={isLastPage || totalPages == null}
+                onClick={() => {
+                  if (totalPages != null) {
+                    changeRequest({ ...request, page: totalPages });
+                  }
+                }}
+              >
+                <ChevronsRight size={14} aria-hidden="true" />
+              </Button>
+            </div>
+            <div className="flex items-center gap-2.5 justify-self-end">
+              {page && !editable && (
+                <span className="read-only-badge">
+                  {connection?.readOnly
+                    ? "Read-only (connection)"
+                    : reasonLabel(
+                        tab.objectKind === "view"
+                          ? "view"
+                          : page.readOnlyReason,
+                      )}
+                </span>
+              )}
+              <span className="muted">
+                {page?.totalRows != null
+                  ? `${page.totalRowsEstimated ? "≈ " : ""}${page.totalRows} rows`
+                  : page
+                    ? `${page.rows.length} rows on page`
+                    : ""}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Label
+                  htmlFor={pageSizeId}
+                  className="font-normal text-muted-foreground"
+                >
+                  Rows per page
+                </Label>
+                <Select
+                  value={String(request.pageSize)}
+                  disabled={disabled}
+                  onValueChange={(value) =>
+                    changeRequest({
+                      ...request,
+                      page: 1,
+                      pageSize: Number(value),
+                    })
+                  }
+                >
+                  <SelectTrigger
+                    id={pageSizeId}
+                    size="sm"
+                    className="w-[74px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[50, 100, 500, 1000].map((size) => (
+                      <SelectItem key={size} value={String(size)}>
+                        {size}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <span />
+            <span />
+          </>
+        )}
+      </div>
       <StagedChangesBar
         count={count}
         busy={busy}
@@ -1229,13 +1278,6 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
           columns={columns}
           {...peek}
           onClose={() => setPeek(undefined)}
-        />
-      )}
-      {exportOpen && tab.connectionId && (
-        <ExportModal
-          connectionId={tab.connectionId}
-          request={request}
-          onClose={() => setExportOpen(false)}
         />
       )}
     </section>
