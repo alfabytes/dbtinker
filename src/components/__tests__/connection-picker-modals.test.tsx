@@ -265,3 +265,74 @@ it("clears entered secrets when switching Engine and uses engine-appropriate def
     "connect",
   );
 });
+
+it("retains Connection URI on paste, keeps manual edits independent, shows invalid-URI hint, and hides URI for SQLite", () => {
+  const onSubmit = vi.fn();
+  render(
+    <ConnectionModal
+      isNew={true}
+      keychainAvailable={false}
+      onSubmit={onSubmit}
+      onCancel={vi.fn()}
+    />,
+  );
+
+  const uriInput = screen.getByLabelText("Connection URI") as HTMLInputElement;
+  const pasted =
+    "postgres://postgres:pg-pw@localhost:5432/dbtinker_demo?sslmode=disable";
+  fireEvent.change(uriInput, { target: { value: pasted } });
+
+  // URI stays visible in the input while fields populate below the divider
+  expect(uriInput.value).toBe(pasted);
+  expect(screen.getByRole("separator").textContent).toContain("or");
+  expect((screen.getByLabelText("Database") as HTMLInputElement).value).toBe(
+    "dbtinker_demo",
+  );
+
+  // Manual field edit wins on submit and does not get overwritten
+  fireEvent.change(screen.getByLabelText("Port"), {
+    target: { value: "5439" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(onSubmit).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      engine: "postgres",
+      host: "localhost",
+      port: 5439,
+      database: "dbtinker_demo",
+      sslMode: "disable",
+    }),
+    { dbPassword: "pg-pw" },
+    "connect",
+  );
+
+  // Passwordless URI edit preserves manually typed password
+  fireEvent.change(uriInput, {
+    target: { value: "postgres://postgres@localhost:5432/other_db" },
+  });
+  expect((screen.getByLabelText("Database") as HTMLInputElement).value).toBe(
+    "other_db",
+  );
+  expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe(
+    "pg-pw",
+  );
+
+  // Invalid URI displays a non-blocking hint that clears when emptied
+  fireEvent.change(uriInput, { target: { value: "not-a-uri" } });
+  expect(screen.getByText(/postgres:\/\/|mysql:\/\//i)).toBeTruthy();
+  fireEvent.change(uriInput, { target: { value: "" } });
+  expect(screen.queryByText(/Enter a valid postgres:\/\//i)).toBeNull();
+
+  // Switching to SQLite hides Connection URI and divider; switching back starts with empty URI
+  fireEvent.change(uriInput, { target: { value: pasted } });
+  fireEvent.click(screen.getByLabelText("Engine"));
+  fireEvent.click(screen.getByRole("option", { name: "SQLite" }));
+  expect(screen.queryByLabelText("Connection URI")).toBeNull();
+  expect(screen.queryByRole("separator")).toBeNull();
+
+  fireEvent.click(screen.getByLabelText("Engine"));
+  fireEvent.click(screen.getByRole("option", { name: "PostgreSQL" }));
+  expect(
+    (screen.getByLabelText("Connection URI") as HTMLInputElement).value,
+  ).toBe("");
+});

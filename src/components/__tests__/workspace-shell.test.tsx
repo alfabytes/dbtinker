@@ -68,12 +68,14 @@ it("prefills a postgres URI without offering unavailable keychain storage", () =
       onCancel={vi.fn()}
     />,
   );
-  fireEvent.change(screen.getByLabelText("Connection URI"), {
-    target: {
-      value:
-        "postgres://alice:secret@db.example:5440/warehouse?sslmode=require",
-    },
+  const sampleUri =
+    "postgres://alice:secret@db.example:5440/warehouse?sslmode=require";
+  const uriInput = screen.getByLabelText("Connection URI") as HTMLInputElement;
+  fireEvent.change(uriInput, {
+    target: { value: sampleUri },
   });
+  expect(uriInput.value).toBe(sampleUri);
+  expect(screen.getByRole("separator")).toBeTruthy();
   expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe(
     "db.example",
   );

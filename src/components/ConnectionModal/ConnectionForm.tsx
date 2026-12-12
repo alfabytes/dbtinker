@@ -93,6 +93,8 @@ export function ConnectionForm({
   const [uri, setUri] = useState("");
   const [pickerError, setPickerError] = useState("");
   const uriInputRef = useRef<HTMLInputElement>(null);
+  const uriInvalid =
+    uri.trim().length > 0 && !parseConnectionUri(uri.trim());
 
   useEffect(() => {
     if (initialMode === "uri") {
@@ -202,31 +204,6 @@ export function ConnectionForm({
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <fieldset disabled={busy} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
-            <div className="col-span-2 flex flex-col gap-1.5">
-              <Label htmlFor={fieldId("uri")}>Connection URI</Label>
-              <Input
-                id={fieldId("uri")}
-                ref={uriInputRef}
-                type="text"
-                value={uri}
-                placeholder="postgres://user@host/database"
-                autoComplete="off"
-                onChange={(event) => {
-                  setUri(event.target.value);
-                  const parsed = parseConnectionUri(event.target.value);
-                  if (parsed) {
-                    const { password, ...rest } = parsed;
-                    patch(rest);
-                    setSecrets((current) => ({
-                      ...current,
-                      ...(password ? { dbPassword: password } : {}),
-                    }));
-                    setUri("");
-                  }
-                }}
-              />
-            </div>
-
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={fieldId("name")}>Name</Label>
               <Input
@@ -244,6 +221,7 @@ export function ConnectionForm({
                 disabled={busy}
                 onValueChange={(next) => {
                   const engine = next as Engine;
+                  setUri("");
                   setSecrets({});
                   patch({
                     engine,
@@ -300,6 +278,48 @@ export function ConnectionForm({
               </div>
             ) : (
               <>
+                <div className="col-span-2 flex flex-col gap-1.5">
+                  <Label htmlFor={fieldId("uri")}>Connection URI</Label>
+                  <Input
+                    id={fieldId("uri")}
+                    ref={uriInputRef}
+                    type="text"
+                    value={uri}
+                    placeholder="postgres://user:password@host:5432/database"
+                    autoComplete="off"
+                    aria-invalid={uriInvalid || undefined}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setUri(next);
+                      const parsed = parseConnectionUri(next.trim());
+                      if (parsed) {
+                        const { password, ...rest } = parsed;
+                        patch(rest);
+                        if (password) {
+                          setSecrets((current) => ({
+                            ...current,
+                            dbPassword: password,
+                          }));
+                        }
+                      }
+                    }}
+                  />
+                  {uriInvalid && (
+                    <p className="text-[11px] text-destructive">
+                      Enter a valid postgres://, postgresql://, or mysql:// URI.
+                    </p>
+                  )}
+                </div>
+
+                <div
+                  className="col-span-2 flex items-center gap-3 py-0.5 text-[11px] text-muted-foreground select-none"
+                  role="separator"
+                >
+                  <span className="h-px flex-1 bg-border" />
+                  <span>or</span>
+                  <span className="h-px flex-1 bg-border" />
+                </div>
+
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={fieldId("host")}>Host</Label>
                   <Input
