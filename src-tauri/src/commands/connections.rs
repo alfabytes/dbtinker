@@ -354,12 +354,18 @@ pub(crate) async fn connect_profile(
         expected_fingerprint,
     )
     .await?;
-    let database = profile
+    let profile_database = profile
         .database
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let database = driver
+        .current_database()
+        .await
+        .ok()
+        .flatten()
+        .or(profile_database);
     let connection = ActiveConnection {
         connection_id: Uuid::new_v4().to_string(),
         profile_id: profile.id.clone(),
@@ -397,4 +403,29 @@ pub(crate) async fn disconnect_profile(
     connection_id: String,
 ) -> Result<(), AppError> {
     state.registry.disconnect(&connection_id).await
+}
+
+#[tauri::command]
+pub(crate) async fn list_databases(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<Vec<String>, AppError> {
+    state
+        .registry
+        .get_driver(&connection_id)?
+        .list_databases()
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn switch_database(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+) -> Result<ActiveConnection, AppError> {
+    state.lifecycle()?.ensure_open()?;
+    state
+        .registry
+        .switch_database(&connection_id, &database)
+        .await
 }

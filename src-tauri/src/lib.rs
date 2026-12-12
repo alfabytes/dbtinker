@@ -159,6 +159,8 @@ pub fn run() {
             connections::test_connection,
             connections::connect_profile,
             connections::disconnect_profile,
+            connections::list_databases,
+            connections::switch_database,
             schema::introspect_schema,
             schema::get_table_structure,
             schema::get_object_definition,

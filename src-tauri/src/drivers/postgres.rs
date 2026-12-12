@@ -35,19 +35,34 @@ const ENGINE: Engine = Engine::Postgres;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Settings {
-    config: Config,
+    config: std::sync::RwLock<Config>,
     tls: MakeRustlsConnect,
     read_only: bool,
 }
 
 impl Settings {
+    fn config_snapshot(&self) -> Result<Config, AppError> {
+        self.config
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| AppError::Connection("PostgreSQL config lock poisoned".into()))
+    }
+
     async fn open(&self) -> Result<Client, AppError> {
         self.open_with_transport().await.map(|(client, _)| client)
     }
 
     async fn open_with_transport(&self) -> Result<(Client, tokio::task::AbortHandle), AppError> {
+        let config = self.config_snapshot()?;
+        self.open_with_config(&config).await
+    }
+
+    async fn open_with_config(
+        &self,
+        config: &Config,
+    ) -> Result<(Client, tokio::task::AbortHandle), AppError> {
         let (client, connection) =
-            tokio::time::timeout(CONNECT_TIMEOUT, self.config.connect(self.tls.clone()))
+            tokio::time::timeout(CONNECT_TIMEOUT, config.connect(self.tls.clone()))
                 .await
                 .map_err(|_| AppError::Connection("PostgreSQL handshake timed out".into()))?
                 .map_err(connection_error)?;
@@ -68,7 +83,7 @@ impl Settings {
 pub struct PostgresDriver {
     settings: Settings,
     browse: Mutex<Option<Client>>,
-    browsing_transport: tokio::task::AbortHandle,
+    browsing_transport: std::sync::Mutex<tokio::task::AbortHandle>,
     sessions: Sessions<PostgresSession>,
     tunnel: Mutex<Option<SshTunnel>>,
 }
@@ -111,7 +126,7 @@ impl PostgresDriver {
     ) -> Result<Self, AppError> {
         let config = build_config(profile, db_password, tunnel.as_ref().map(SshTunnel::local_port))?;
         let settings = Settings {
-            config,
+            config: std::sync::RwLock::new(config),
             tls: tls::connector(profile)?,
             read_only: profile.read_only,
         };
@@ -119,7 +134,7 @@ impl PostgresDriver {
         Ok(Self {
             settings,
             browse: Mutex::new(Some(client)),
-            browsing_transport,
+            browsing_transport: std::sync::Mutex::new(browsing_transport),
             sessions: Sessions::default(),
             tunnel: Mutex::new(tunnel),
         })
@@ -453,6 +468,91 @@ impl DatabaseDriver for PostgresDriver {
 
     fn is_read_only(&self) -> bool {
         self.settings.read_only
+    }
+
+    async fn current_database(&self) -> Result<Option<String>, AppError> {
+        let client = self.browsing().await?;
+        let name: Option<String> = client
+            .query_one("SELECT current_database()::text", &[])
+            .await
+            .map_err(map_error)?
+            .try_get(0)
+            .map_err(map_error)?;
+        Ok(name.filter(|value| !value.is_empty()))
+    }
+
+    async fn list_databases(&self) -> Result<Vec<String>, AppError> {
+        let client = self.browsing().await?;
+        let rows = client
+            .query(
+                "SELECT datname FROM pg_database \
+                 WHERE datistemplate = false AND datallowconn = true \
+                 ORDER BY datname",
+                &[],
+            )
+            .await
+            .map_err(map_error)?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+
+    async fn switch_database(&self, database: &str) -> Result<Option<String>, AppError> {
+        let database = database.trim();
+        if database.is_empty() {
+            return Err(AppError::Validation("Database name is required".into()));
+        }
+        self.sessions.check_open()?;
+        let mut next_config = self.settings.config_snapshot()?;
+        next_config.dbname(database);
+        let (new_client, new_transport) = self.settings.open_with_config(&next_config).await?;
+        let resolved = match new_client
+            .query_one("SELECT current_database()::text", &[])
+            .await
+            .map_err(map_error)
+            .and_then(|row| row.try_get::<_, Option<String>>(0).map_err(map_error))
+        {
+            Ok(name) => name
+                .filter(|value| !value.is_empty())
+                .or_else(|| Some(database.to_owned())),
+            Err(err) => {
+                new_transport.abort();
+                return Err(err);
+            }
+        };
+
+        let old_transport = {
+            let mut browse = self.browse.lock().await;
+            if browse.is_none() || self.sessions.check_open().is_err() {
+                new_transport.abort();
+                return Err(AppError::Connection(
+                    "PostgreSQL connection is closed".into(),
+                ));
+            }
+            {
+                let mut config = self
+                    .settings
+                    .config
+                    .write()
+                    .map_err(|_| AppError::Connection("PostgreSQL config lock poisoned".into()))?;
+                *config = next_config;
+            }
+            let prev = {
+                let mut transport = self.browsing_transport.lock().map_err(|_| {
+                    AppError::Connection("PostgreSQL transport lock poisoned".into())
+                })?;
+                std::mem::replace(&mut *transport, new_transport)
+            };
+            *browse = Some(new_client);
+            prev
+        };
+        old_transport.abort();
+
+        if let Ok(old_sessions) = self.sessions.drain() {
+            let _ = futures_util::future::join_all(
+                old_sessions.iter().map(|session| session.close()),
+            )
+            .await;
+        }
+        Ok(resolved)
     }
 
     async fn introspect_schema(&self) -> Result<SchemaTree, AppError> {
@@ -823,7 +923,9 @@ impl DatabaseDriver for PostgresDriver {
         let sessions = self.sessions.take()?;
         let _ =
             futures_util::future::join_all(sessions.iter().map(|session| session.close())).await;
-        self.browsing_transport.abort();
+        if let Ok(transport) = self.browsing_transport.lock() {
+            transport.abort();
+        }
         if let Ok(mut browse) = tokio::time::timeout(CLOSE_TIMEOUT, self.browse.lock()).await {
             browse.take();
         }

@@ -941,6 +941,20 @@ impl DatabaseDriver for SqliteDriver {
         self.read_only
     }
 
+    async fn current_database(&self) -> Result<Option<String>, AppError> {
+        Ok(None)
+    }
+
+    async fn list_databases(&self) -> Result<Vec<String>, AppError> {
+        Ok(Vec::new())
+    }
+
+    async fn switch_database(&self, _database: &str) -> Result<Option<String>, AppError> {
+        Err(AppError::Validation(
+            "SQLite connections are bound to a single file".into(),
+        ))
+    }
+
     async fn introspect_schema(&self) -> Result<SchemaTree, AppError> {
         self.worker
             .call(|conn| {
@@ -1981,5 +1995,19 @@ mod tests {
             }
             conn.execute_batch("ROLLBACK").unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn sqlite_database_listing_and_switching_reflect_single_file_semantics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("single.db");
+        let driver = SqliteDriver::connect(&path, false).unwrap();
+        assert_eq!(driver.current_database().await.unwrap(), None);
+        assert!(driver.list_databases().await.unwrap().is_empty());
+        assert!(matches!(
+            driver.switch_database("other").await,
+            Err(AppError::Validation(_))
+        ));
+        driver.disconnect().await.unwrap();
     }
 }

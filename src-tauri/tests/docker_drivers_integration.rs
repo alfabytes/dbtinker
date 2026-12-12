@@ -863,3 +863,99 @@ async fn mysql_refuses_to_cancel_a_thread_without_its_marker() {
     assert_eq!(batch.results[0].rows[0][0], CellValue::Int("0".into()));
     db.disconnect().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL fixture"]
+async fn postgres_lists_and_switches_databases_when_database_is_optional() {
+    let target_db = env("DB_NAME");
+    let mut p = profile(Engine::Postgres, "PG_PORT");
+    p.database = None;
+    let dir = tempfile::tempdir().unwrap();
+    let db = connect_profile(
+        &p,
+        &secrets(),
+        &dir.path().join("hosts"),
+        HostKeyPolicy::Strict,
+    )
+    .await
+    .unwrap();
+
+    let initial = db.current_database().await.unwrap();
+    assert!(initial.is_some(), "expected resolved default PG database");
+    let dbs = db.list_databases().await.unwrap();
+    assert!(dbs.contains(&target_db), "expected {target_db} in {dbs:?}");
+
+    // Failed switch must leave the active connection usable.
+    assert!(db
+        .switch_database("dbtinker_missing_database_xyz")
+        .await
+        .is_err());
+    assert_eq!(db.current_database().await.unwrap(), initial);
+
+    // Switch to target database and verify SQL session & introspection follow.
+    let switched = db.switch_database(&target_db).await.unwrap();
+    assert_eq!(switched.as_deref(), Some(target_db.as_str()));
+    assert_eq!(
+        db.current_database().await.unwrap().as_deref(),
+        Some(target_db.as_str())
+    );
+    let session = db.open_sql_session("after-switch".into()).await.unwrap();
+    let res = run(&session, "SELECT current_database()::text").await;
+    assert!(matches!(
+        &res.rows[0][0],
+        CellValue::Text { value, .. } if value == &target_db
+    ));
+    let _tree = db.introspect_schema().await.unwrap();
+    db.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL fixture"]
+async fn mysql_lists_and_switches_databases_when_database_is_optional() {
+    let target_db = env("DB_NAME");
+    let mut p = profile(Engine::Mysql, "MYSQL_PORT");
+    p.database = None;
+    let dir = tempfile::tempdir().unwrap();
+    let db = connect_profile(
+        &p,
+        &secrets(),
+        &dir.path().join("hosts"),
+        HostKeyPolicy::Strict,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(db.current_database().await.unwrap(), None);
+    let empty_tree = db.introspect_schema().await.unwrap();
+    assert!(
+        empty_tree.schemas.is_empty(),
+        "expected empty schema tree before selecting a MySQL database"
+    );
+    let dbs = db.list_databases().await.unwrap();
+    assert!(dbs.contains(&target_db), "expected {target_db} in {dbs:?}");
+
+    // Failed switch must leave the active connection usable.
+    assert!(db
+        .switch_database("dbtinker_missing_database_xyz")
+        .await
+        .is_err());
+    assert_eq!(db.current_database().await.unwrap(), None);
+
+    // Switch to target database and verify schema is scoped to it.
+    let switched = db.switch_database(&target_db).await.unwrap();
+    assert_eq!(switched.as_deref(), Some(target_db.as_str()));
+    assert_eq!(
+        db.current_database().await.unwrap().as_deref(),
+        Some(target_db.as_str())
+    );
+    let scoped = db.introspect_schema().await.unwrap();
+    assert_eq!(scoped.schemas.len(), 1);
+    assert_eq!(scoped.schemas[0].name, target_db);
+    let session = db.open_sql_session("after-switch".into()).await.unwrap();
+    let res = run(&session, "SELECT DATABASE()").await;
+    assert!(matches!(
+        &res.rows[0][0],
+        CellValue::Text { value, .. } if value == &target_db
+    ));
+    db.disconnect().await.unwrap();
+}

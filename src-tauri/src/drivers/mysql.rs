@@ -34,9 +34,14 @@ use cell::{bind, row_cells};
 const ENGINE: Engine = Engine::Mysql;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-pub struct MysqlDriver {
+struct MysqlPoolState {
+    builder: OptsBuilder,
     opts: Opts,
     pool: Pool,
+}
+
+pub struct MysqlDriver {
+    state: std::sync::RwLock<MysqlPoolState>,
     sessions: Sessions<MysqlSession>,
     read_only: bool,
     tunnel: Mutex<Option<SshTunnel>>,
@@ -86,7 +91,7 @@ impl MysqlDriver {
         db_password: Option<&str>,
         tunnel: Option<SshTunnel>,
     ) -> Result<Self, AppError> {
-        let builder = build_opts_builder(
+        let mut builder = build_opts_builder(
             profile,
             db_password,
             tunnel.as_ref().map(SshTunnel::local_port),
@@ -99,7 +104,8 @@ impl MysqlDriver {
             {
                 // Prefer may downgrade only when the greeting advertises no TLS.
                 pool.disconnect().await.map_err(connection_error)?;
-                opts = builder.ssl_opts(None).into();
+                builder = builder.ssl_opts(None);
+                opts = builder.clone().into();
                 pool = Pool::new(opts.clone());
                 timed_browse(&pool).await.map_err(connection_error)?;
             }
@@ -108,17 +114,42 @@ impl MysqlDriver {
             }
         }
         Ok(Self {
-            opts,
-            pool,
+            state: std::sync::RwLock::new(MysqlPoolState {
+                builder,
+                opts,
+                pool,
+            }),
             sessions: Sessions::default(),
             read_only: profile.read_only,
             tunnel: Mutex::new(tunnel),
         })
     }
 
+    fn pool_snapshot(&self) -> Result<Pool, AppError> {
+        self.state
+            .read()
+            .map(|guard| guard.pool.clone())
+            .map_err(|_| AppError::Connection("MySQL state lock poisoned".into()))
+    }
+
+    fn opts_snapshot(&self) -> Result<Opts, AppError> {
+        self.state
+            .read()
+            .map(|guard| guard.opts.clone())
+            .map_err(|_| AppError::Connection("MySQL state lock poisoned".into()))
+    }
+
+    fn builder_snapshot(&self) -> Result<OptsBuilder, AppError> {
+        self.state
+            .read()
+            .map(|guard| guard.builder.clone())
+            .map_err(|_| AppError::Connection("MySQL state lock poisoned".into()))
+    }
+
     async fn browsing(&self) -> Result<Conn, AppError> {
         self.sessions.check_open()?;
-        timed_browse(&self.pool).await.map_err(connection_error)
+        let pool = self.pool_snapshot()?;
+        timed_browse(&pool).await.map_err(connection_error)
     }
 }
 
@@ -343,41 +374,140 @@ impl DatabaseDriver for MysqlDriver {
         self.read_only
     }
 
+    async fn current_database(&self) -> Result<Option<String>, AppError> {
+        let mut conn = self.browsing().await?;
+        Ok(conn
+            .query_first::<Option<String>, _>("SELECT DATABASE()")
+            .await
+            .map_err(map_error)?
+            .flatten()
+            .filter(|value| !value.is_empty()))
+    }
+
+    async fn list_databases(&self) -> Result<Vec<String>, AppError> {
+        let mut conn = self.browsing().await?;
+        let names: Vec<String> = conn
+            .query(
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA \
+                 WHERE SCHEMA_NAME NOT IN ('mysql','information_schema','performance_schema','sys') \
+                 ORDER BY SCHEMA_NAME",
+            )
+            .await
+            .map_err(map_error)?;
+        Ok(names)
+    }
+
+    async fn switch_database(&self, database: &str) -> Result<Option<String>, AppError> {
+        let database = database.trim();
+        if database.is_empty() {
+            return Err(AppError::Validation("Database name is required".into()));
+        }
+        self.sessions.check_open()?;
+        let next_builder = self.builder_snapshot()?.db_name(Some(database.to_owned()));
+        let next_opts: Opts = next_builder.clone().into();
+        let next_pool = Pool::new(next_opts.clone());
+        let resolved = match timed_browse(&next_pool).await {
+            Ok(mut conn) => {
+                let active = conn
+                    .query_first::<Option<String>, _>("SELECT DATABASE()")
+                    .await
+                    .map_err(map_error);
+                drop(conn);
+                match active {
+                    Ok(name) => name
+                        .flatten()
+                        .filter(|value| !value.is_empty())
+                        .or_else(|| Some(database.to_owned())),
+                    Err(err) => {
+                        let _ = tokio::time::timeout(CLOSE_TIMEOUT, next_pool.disconnect()).await;
+                        return Err(err);
+                    }
+                }
+            }
+            Err(err) => {
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, next_pool.disconnect()).await;
+                return Err(connection_error(err));
+            }
+        };
+
+        let old_pool = {
+            if self.sessions.check_open().is_err() {
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, next_pool.disconnect()).await;
+                return Err(AppError::Connection("MySQL connection is closed".into()));
+            }
+            let mut state = self
+                .state
+                .write()
+                .map_err(|_| AppError::Connection("MySQL state lock poisoned".into()))?;
+            let prev = std::mem::replace(
+                &mut *state,
+                MysqlPoolState {
+                    builder: next_builder,
+                    opts: next_opts,
+                    pool: next_pool,
+                },
+            );
+            prev.pool
+        };
+
+        if let Ok(old_sessions) = self.sessions.drain() {
+            let _ = futures_util::future::join_all(
+                old_sessions.iter().map(|session| session.close()),
+            )
+            .await;
+        }
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, old_pool.disconnect()).await;
+        Ok(resolved)
+    }
+
     async fn introspect_schema(&self) -> Result<SchemaTree, AppError> {
         let mut conn = self.browsing().await?;
-        const USER_SCHEMA: &str =
-            "NOT IN ('mysql','information_schema','performance_schema','sys')";
+        let Some(active_db) = conn
+            .query_first::<Option<String>, _>("SELECT DATABASE()")
+            .await
+            .map_err(map_error)?
+            .flatten()
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(SchemaTree {
+                engine: ENGINE,
+                schemas: Vec::new(),
+            });
+        };
         let mut schemas = BTreeMap::new();
-        for name in conn.query::<String, _>(format!("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME {USER_SCHEMA}"))
-            .await.map_err(map_error)? {
-            schemas.insert(name.clone(), new_schema(name));
-        }
+        schemas.insert(active_db.clone(), new_schema(active_db.clone()));
         let mut columns: HashMap<(String, String), Vec<String>> = HashMap::new();
         for (schema, table, column) in conn
-            .query::<(String, String, String), _>(format!(
-                "
-            SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS
-            WHERE TABLE_SCHEMA {USER_SCHEMA} ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION"
-            ))
+            .exec::<(String, String, String), _, _>(
+                "SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA=? ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION",
+                (&active_db,),
+            )
             .await
             .map_err(map_error)?
         {
             columns.entry((schema, table)).or_default().push(column);
         }
         let mut keys: HashMap<(String, String), Vec<String>> = HashMap::new();
-        for (schema, table, column) in conn.query::<(String, String, String), _>(format!("
-            SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA {USER_SCHEMA} AND CONSTRAINT_NAME='PRIMARY' ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION"
-        )).await.map_err(map_error)? {
+        for (schema, table, column) in conn
+            .exec::<(String, String, String), _, _>(
+                "SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+                 WHERE TABLE_SCHEMA=? AND CONSTRAINT_NAME='PRIMARY' \
+                 ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION",
+                (&active_db,),
+            )
+            .await
+            .map_err(map_error)?
+        {
             keys.entry((schema, table)).or_default().push(column);
         }
         for (schema, name, kind, estimated_rows) in conn
-            .query::<(String, String, String, Option<u64>), _>(format!(
-                "
-            SELECT TABLE_SCHEMA,TABLE_NAME,TABLE_TYPE,TABLE_ROWS FROM information_schema.TABLES
-            WHERE TABLE_SCHEMA {USER_SCHEMA} AND TABLE_TYPE IN ('BASE TABLE','VIEW','SYSTEM VIEW')
-            ORDER BY TABLE_SCHEMA,TABLE_NAME"
-            ))
+            .exec::<(String, String, String, Option<u64>), _, _>(
+                "SELECT TABLE_SCHEMA,TABLE_NAME,TABLE_TYPE,TABLE_ROWS FROM information_schema.TABLES \
+                 WHERE TABLE_SCHEMA=? AND TABLE_TYPE IN ('BASE TABLE','VIEW','SYSTEM VIEW') \
+                 ORDER BY TABLE_SCHEMA,TABLE_NAME",
+                (&active_db,),
+            )
             .await
             .map_err(map_error)?
         {
@@ -405,11 +535,11 @@ impl DatabaseDriver for MysqlDriver {
             }
         }
         for (schema, name) in conn
-            .query::<(String, String), _>(format!(
-                "
-            SELECT ROUTINE_SCHEMA,ROUTINE_NAME FROM information_schema.ROUTINES
-            WHERE ROUTINE_SCHEMA {USER_SCHEMA} ORDER BY ROUTINE_SCHEMA,ROUTINE_NAME"
-            ))
+            .exec::<(String, String), _, _>(
+                "SELECT ROUTINE_SCHEMA,ROUTINE_NAME FROM information_schema.ROUTINES \
+                 WHERE ROUTINE_SCHEMA=? ORDER BY ROUTINE_SCHEMA,ROUTINE_NAME",
+                (&active_db,),
+            )
             .await
             .map_err(map_error)?
         {
@@ -618,7 +748,8 @@ impl DatabaseDriver for MysqlDriver {
         on_progress: ExportProgressFn,
     ) -> Result<ExportSummary, AppError> {
         self.sessions.check_open()?;
-        let mut conn = open_conn(self.opts.clone()).await?;
+        let opts = self.opts_snapshot()?;
+        let mut conn = open_conn(opts.clone()).await?;
         let mut req = req.clone();
         req.schema = Some(effective_schema(&mut conn, req.schema.as_deref()).await?);
         let query = build_export_query(ENGINE, &req)?;
@@ -626,7 +757,7 @@ impl DatabaseDriver for MysqlDriver {
         let params = bind(&query.params)?;
         let mut stream = tokio::select! {
             _ = wait_for_cancel(&cancel) => {
-                target.kill(&self.opts, false).await?;
+                target.kill(&opts, false).await?;
                 return Err(AppError::QueryCancelled);
             }
             result = conn.exec_iter(query.sql, params) => result.map_err(map_error)?,
@@ -640,7 +771,7 @@ impl DatabaseDriver for MysqlDriver {
         loop {
             let row = tokio::select! {
                 _ = wait_for_cancel(&cancel) => {
-                    if let Err(error) = target.kill(&self.opts, false).await {
+                    if let Err(error) = target.kill(&opts, false).await {
                         drop(send);
                         let _ = finish_export(writer).await;
                         return Err(error);
@@ -668,14 +799,15 @@ impl DatabaseDriver for MysqlDriver {
 
     async fn open_sql_session(&self, _session_id: String) -> Result<Arc<dyn SqlSession>, AppError> {
         self.sessions.check_open()?;
-        let mut conn = open_conn(self.opts.clone()).await?;
+        let opts = self.opts_snapshot()?;
+        let mut conn = open_conn(opts.clone()).await?;
         let target = CancelTarget::mark(&mut conn).await?;
         let session = Arc::new(MysqlSession {
             conn: Mutex::new(Some(conn)),
             active: Mutex::default(),
             in_transaction: AtomicBool::default(),
             buffer: ResultBufferStore::new(),
-            opts: self.opts.clone(),
+            opts,
             target,
             read_only: self.read_only,
             closed: AtomicBool::new(false),
@@ -689,7 +821,8 @@ impl DatabaseDriver for MysqlDriver {
         let sessions = self.sessions.take()?;
         let _ =
             futures_util::future::join_all(sessions.iter().map(|session| session.close())).await;
-        let result = tokio::time::timeout(CLOSE_TIMEOUT, self.pool.clone().disconnect())
+        let pool = self.pool_snapshot()?;
+        let result = tokio::time::timeout(CLOSE_TIMEOUT, pool.disconnect())
             .await
             .map_err(|_| AppError::Connection("MySQL pool disconnect timed out".into()))
             .and_then(|result| result.map_err(connection_error));

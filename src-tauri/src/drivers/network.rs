@@ -374,6 +374,15 @@ impl<T> Sessions<T> {
         Ok(())
     }
 
+    pub(super) fn drain(&self) -> Result<Vec<Arc<T>>, AppError> {
+        let mut sessions = self.0.lock().map_err(|_| Self::closed())?;
+        let sessions = sessions.as_mut().ok_or_else(Self::closed)?;
+        Ok(std::mem::take(sessions)
+            .into_iter()
+            .filter_map(|entry| entry.upgrade())
+            .collect())
+    }
+
     pub(super) fn take(&self) -> Result<Vec<Arc<T>>, AppError> {
         let mut sessions = self.0.lock().map_err(|_| Self::closed())?;
         Ok(sessions
@@ -861,6 +870,25 @@ mod tests {
         assert_eq!(non_empty(Some("")), None);
         assert_eq!(non_empty(Some("   \t\n ")), None);
         assert_eq!(non_empty(Some("  app_db  ")), Some("app_db"));
+    }
+
+    #[test]
+    fn sessions_drain_clears_entries_without_closing_registry() {
+        let sessions = Sessions::<u32>::default();
+        let first = Arc::new(1u32);
+        sessions.register(&first).unwrap();
+
+        let drained = sessions.drain().unwrap();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(*drained[0], 1);
+        assert!(sessions.check_open().is_ok());
+
+        let second = Arc::new(2u32);
+        sessions.register(&second).unwrap();
+        let taken = sessions.take().unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(*taken[0], 2);
+        assert!(sessions.check_open().is_err());
     }
 
     #[test]

@@ -182,6 +182,9 @@ pub fn truncate_cell_for_page(cell: &CellValue) -> CellValue {
 pub trait DatabaseDriver: Send + Sync {
     fn engine(&self) -> Engine;
     fn is_read_only(&self) -> bool;
+    async fn current_database(&self) -> Result<Option<String>, AppError>;
+    async fn list_databases(&self) -> Result<Vec<String>, AppError>;
+    async fn switch_database(&self, database: &str) -> Result<Option<String>, AppError>;
     async fn introspect_schema(&self) -> Result<SchemaTree, AppError>;
     async fn get_table_structure(
         &self,
@@ -600,6 +603,55 @@ impl ConnectionRegistry {
         }
     }
 
+    pub async fn switch_database(
+        &self,
+        connection_id: &str,
+        database: &str,
+    ) -> Result<ActiveConnection, AppError> {
+        let database = database.trim();
+        if database.is_empty() {
+            return Err(AppError::Validation("Database name is required".into()));
+        }
+        let driver = self.get_driver(connection_id)?;
+        let active_db = driver.switch_database(database).await?;
+        let (updated, sessions_to_close) = {
+            let mut connections = self
+                .connections
+                .write()
+                .map_err(|_| AppError::Connection("connection registry lock poisoned".into()))?;
+            let mut sessions = self
+                .sessions
+                .write()
+                .map_err(|_| AppError::Connection("session registry lock poisoned".into()))?;
+            let entry = connections
+                .get_mut(connection_id)
+                .filter(|c| Arc::ptr_eq(&c.driver, &driver))
+                .ok_or_else(|| {
+                    AppError::Connection(format!("connection '{connection_id}' is not active"))
+                })?;
+            let meta = entry.meta.as_mut().ok_or_else(|| {
+                AppError::Connection(format!("connection '{connection_id}' metadata unavailable"))
+            })?;
+            meta.database = active_db;
+            let updated = meta.clone();
+
+            let mut removed = Vec::new();
+            sessions.retain(|_, slot| {
+                if slot.connection_id.as_deref() != Some(connection_id) {
+                    return true;
+                }
+                removed.extend(slot.session.take());
+                false
+            });
+            (updated, removed)
+        };
+
+        let _ =
+            futures_util::future::join_all(sessions_to_close.iter().map(|session| session.close()))
+                .await;
+        Ok(updated)
+    }
+
     pub async fn disconnect(&self, connection_id: &str) -> Result<(), AppError> {
         let (driver, sessions_to_close) = {
             let mut connections = self
@@ -782,5 +834,181 @@ mod tests {
             reg.get_session("missing"),
             Err(AppError::Connection(_))
         ));
+    }
+
+    struct MockSession {
+        closed: AtomicBool,
+    }
+
+    #[async_trait]
+    impl SqlSession for MockSession {
+        async fn execute_statements(
+            &self,
+            _exec_id: &str,
+            _statements: Vec<String>,
+            _row_limit: usize,
+        ) -> Result<ExecutionBatchResult, AppError> {
+            unreachable!()
+        }
+        async fn cancel_execution(&self, _exec_id: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn in_transaction(&self) -> bool {
+            false
+        }
+        async fn fetch_buffered_cell(
+            &self,
+            _result_id: &str,
+            _row_idx: usize,
+            _col_idx: usize,
+        ) -> Result<CellValue, AppError> {
+            unreachable!()
+        }
+        async fn export_buffered_result(
+            &self,
+            _result_id: &str,
+            _format: ExportFormat,
+            _table_name: &str,
+            _dest_path: &Path,
+        ) -> Result<ExportSummary, AppError> {
+            unreachable!()
+        }
+        async fn close(&self) -> Result<(), AppError> {
+            self.closed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct MockSwitchDriver {
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl DatabaseDriver for MockSwitchDriver {
+        fn engine(&self) -> Engine {
+            Engine::Postgres
+        }
+        fn is_read_only(&self) -> bool {
+            false
+        }
+        async fn current_database(&self) -> Result<Option<String>, AppError> {
+            Ok(Some("postgres".into()))
+        }
+        async fn list_databases(&self) -> Result<Vec<String>, AppError> {
+            Ok(vec!["dbtinker_demo".into(), "postgres".into()])
+        }
+        async fn switch_database(&self, database: &str) -> Result<Option<String>, AppError> {
+            if self.fail {
+                Err(AppError::Connection("permission denied".into()))
+            } else {
+                Ok(Some(database.to_owned()))
+            }
+        }
+        async fn introspect_schema(&self) -> Result<SchemaTree, AppError> {
+            unreachable!()
+        }
+        async fn get_table_structure(
+            &self,
+            _schema: Option<&str>,
+            _table: &str,
+        ) -> Result<TableStructure, AppError> {
+            unreachable!()
+        }
+        async fn get_object_definition(
+            &self,
+            _kind: ObjectKind,
+            _schema: Option<&str>,
+            _name: &str,
+        ) -> Result<ObjectDefinition, AppError> {
+            unreachable!()
+        }
+        async fn fetch_table_page(&self, _req: &TablePageRequest) -> Result<TablePage, AppError> {
+            unreachable!()
+        }
+        async fn fetch_table_cell_value(
+            &self,
+            _req: &TableCellFetchRequest,
+        ) -> Result<CellValue, AppError> {
+            unreachable!()
+        }
+        async fn peek_foreign_key(
+            &self,
+            _req: &FkPeekRequest,
+        ) -> Result<Option<RowRecord>, AppError> {
+            unreachable!()
+        }
+        async fn commit_staged_changes(
+            &self,
+            _schema: Option<&str>,
+            _table: &str,
+            _ops: &[StagedOp],
+        ) -> Result<CommitSummary, AppError> {
+            unreachable!()
+        }
+        async fn stream_table_export(
+            &self,
+            _req: &TableExportRequest,
+            _cancel: Arc<AtomicBool>,
+            _on_progress: ExportProgressFn,
+        ) -> Result<ExportSummary, AppError> {
+            unreachable!()
+        }
+        async fn open_sql_session(
+            &self,
+            _session_id: String,
+        ) -> Result<Arc<dyn SqlSession>, AppError> {
+            Ok(Arc::new(MockSession {
+                closed: AtomicBool::new(false),
+            }))
+        }
+        async fn disconnect(&self) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn registry_switch_database_updates_meta_and_closes_sessions_only_on_success() {
+        let reg = ConnectionRegistry::new();
+        let meta = ActiveConnection {
+            connection_id: "c1".into(),
+            profile_id: "p1".into(),
+            name: "Local".into(),
+            engine: Engine::Postgres,
+            read_only: false,
+            env_tag: None,
+            database: Some("postgres".into()),
+        };
+
+        // Failed switch keeps metadata and existing sessions intact
+        reg.register_connection(meta.clone(), Arc::new(MockSwitchDriver { fail: true }));
+        let s_fail = Arc::new(MockSession {
+            closed: AtomicBool::new(false),
+        });
+        reg.register_session(Some("c1".into()), "sql-1".into(), s_fail.clone());
+        assert!(matches!(
+            reg.switch_database("c1", "other_db").await,
+            Err(AppError::Connection(_))
+        ));
+        assert!(!s_fail.closed.load(Ordering::SeqCst));
+        assert!(reg.get_session("sql-1").is_ok());
+        assert_eq!(
+            reg.list_active_connections()[0].database.as_deref(),
+            Some("postgres")
+        );
+
+        // Successful switch updates metadata and drains + closes sessions
+        reg.register_connection(meta, Arc::new(MockSwitchDriver { fail: false }));
+        let s_ok = Arc::new(MockSession {
+            closed: AtomicBool::new(false),
+        });
+        reg.register_session(Some("c1".into()), "sql-2".into(), s_ok.clone());
+        let updated = reg.switch_database("c1", " dbtinker_demo ").await.unwrap();
+        assert_eq!(updated.database.as_deref(), Some("dbtinker_demo"));
+        assert!(s_ok.closed.load(Ordering::SeqCst));
+        assert!(reg.get_session("sql-2").is_err());
+        assert_eq!(
+            reg.list_active_connections()[0].database.as_deref(),
+            Some("dbtinker_demo")
+        );
     }
 }
