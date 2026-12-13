@@ -527,6 +527,7 @@ export function ResultPane({
                   rows={activeResult.rows}
                   tableName="query_result"
                   engine={engine}
+                  align="end"
                   disabled={running}
                 />
                 <Button
