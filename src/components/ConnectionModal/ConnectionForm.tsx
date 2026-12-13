@@ -147,6 +147,8 @@ export function ConnectionForm({
 
   function submit(intent: ConnectionIntent) {
     setActiveIntent(intent);
+    const isFileEngine =
+      profile.engine === "sqlite" || profile.engine === "duckdb";
     const cleanSsh = profile.ssh
       ? {
           ...profile.ssh,
@@ -156,7 +158,7 @@ export function ConnectionForm({
         }
       : null;
     const cleanSecrets: ResolvedSecrets = {};
-    if (profile.engine !== "sqlite") {
+    if (!isFileEngine) {
       if (secrets.dbPassword) cleanSecrets.dbPassword = secrets.dbPassword;
       if (cleanSsh?.authMethod === "password" && secrets.sshPassword)
         cleanSecrets.sshPassword = secrets.sshPassword;
@@ -166,38 +168,29 @@ export function ConnectionForm({
     const defaultName =
       profile.engine === "sqlite"
         ? "SQLite"
-        : normalizeOptional(profile.database) ||
-          normalizeOptional(profile.host) ||
-          "Connection";
+        : profile.engine === "duckdb"
+          ? "DuckDB"
+          : normalizeOptional(profile.database) ||
+            normalizeOptional(profile.host) ||
+            "Connection";
     const cleanProfile: ConnectionProfile = {
       ...profile,
       name: profile.name.trim() || defaultName,
-      host:
-        profile.engine === "sqlite"
-          ? undefined
-          : normalizeOptional(profile.host),
-      port: profile.engine === "sqlite" ? undefined : profile.port,
-      database:
-        profile.engine === "sqlite"
-          ? undefined
-          : normalizeOptional(profile.database),
-      username:
-        profile.engine === "sqlite"
-          ? undefined
-          : normalizeOptional(profile.username),
-      filePath:
-        profile.engine === "sqlite"
-          ? normalizeOptional(profile.filePath)
-          : undefined,
-      caCertPath:
-        profile.engine === "sqlite"
-          ? undefined
-          : normalizeOptional(profile.caCertPath),
-      ssh: profile.engine === "sqlite" ? null : cleanSsh,
-      saveSecret:
-        profile.engine === "sqlite"
-          ? false
-          : keychainAvailable === true && profile.saveSecret,
+      folder: normalizeOptional(profile.folder) ?? null,
+      host: isFileEngine ? undefined : normalizeOptional(profile.host),
+      port: isFileEngine ? undefined : profile.port,
+      database: isFileEngine ? undefined : normalizeOptional(profile.database),
+      username: isFileEngine ? undefined : normalizeOptional(profile.username),
+      filePath: isFileEngine
+        ? normalizeOptional(profile.filePath)
+        : undefined,
+      caCertPath: isFileEngine
+        ? undefined
+        : normalizeOptional(profile.caCertPath),
+      ssh: isFileEngine ? null : cleanSsh,
+      saveSecret: isFileEngine
+        ? false
+        : keychainAvailable === true && profile.saveSecret,
     };
     onSubmit(cleanProfile, cleanSecrets, intent);
   }
@@ -230,28 +223,33 @@ export function ConnectionForm({
                 disabled={busy}
                 onValueChange={(next) => {
                   const engine = next as Engine;
+                  const nextIsFile = engine === "sqlite" || engine === "duckdb";
+                  const prevIsFile =
+                    profile.engine === "sqlite" || profile.engine === "duckdb";
                   setUri("");
                   setSecrets({});
                   patch({
                     engine,
-                    host:
-                      engine === "sqlite"
-                        ? profile.host
-                        : profile.host || "localhost",
-                    port:
-                      engine === "sqlite"
-                        ? undefined
-                        : engine === "postgres"
-                          ? 5432
-                          : engine === "redis"
-                            ? 6379
-                            : engine === "mongo"
-                              ? 27017
-                              : 3306,
+                    host: nextIsFile
+                      ? profile.host
+                      : profile.host || "localhost",
+                    port: nextIsFile
+                      ? undefined
+                      : engine === "postgres"
+                        ? 5432
+                        : engine === "redis"
+                          ? 6379
+                          : engine === "mongo"
+                            ? 27017
+                            : 3306,
+                    filePath:
+                      engine === "duckdb"
+                        ? profile.filePath || ":memory:"
+                        : profile.filePath,
                     sslMode:
-                      engine === "sqlite" || engine === "redis" || engine === "mongo"
+                      nextIsFile || engine === "redis" || engine === "mongo"
                         ? "disable"
-                        : profile.engine === "sqlite" ||
+                        : prevIsFile ||
                             profile.engine === "redis" ||
                             profile.engine === "mongo"
                           ? "prefer"
@@ -267,21 +265,27 @@ export function ConnectionForm({
                   <SelectItem value="postgres">PostgreSQL</SelectItem>
                   <SelectItem value="mysql">MySQL / MariaDB</SelectItem>
                   <SelectItem value="sqlite">SQLite</SelectItem>
+                  <SelectItem value="duckdb">DuckDB</SelectItem>
                   <SelectItem value="redis">Redis</SelectItem>
                   <SelectItem value="mongo">MongoDB</SelectItem>
                 </SelectContent>
               </Select>
             </div>
 
-            {profile.engine === "sqlite" ? (
+            {profile.engine === "sqlite" || profile.engine === "duckdb" ? (
               <div className="col-span-2 flex flex-col gap-1.5">
                 <Label htmlFor={fieldId("file")}>Database file</Label>
                 <div className="flex items-center gap-1.5">
                   <Input
                     id={fieldId("file")}
                     value={profile.filePath ?? ""}
+                    placeholder={
+                      profile.engine === "duckdb"
+                        ? ":memory: or /path/to/analytics.duckdb"
+                        : "/path/to/database.sqlite"
+                    }
                     onChange={(event) => patch({ filePath: event.target.value })}
-                    required
+                    required={profile.engine === "sqlite"}
                   />
                   <Button
                     type="button"
@@ -292,6 +296,12 @@ export function ConnectionForm({
                     Choose file
                   </Button>
                 </div>
+                {profile.engine === "duckdb" && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Leave blank or use <code>:memory:</code> for an in-memory
+                    session (can query local CSV/Parquet files directly).
+                  </p>
+                )}
               </div>
             ) : (
               <>
@@ -419,7 +429,7 @@ export function ConnectionForm({
             )}
           </div>
 
-          {profile.engine !== "sqlite" && (
+          {profile.engine !== "sqlite" && profile.engine !== "duckdb" && (
             <>
               <details open className="border-t border-border pt-3">
                 <summary className="mb-2.5 cursor-pointer text-[11px] font-semibold tracking-wide text-muted-foreground uppercase select-none">
@@ -608,6 +618,15 @@ export function ConnectionForm({
           )}
 
           <div className="grid grid-cols-2 gap-3 border-t border-border pt-3">
+            <div className="col-span-2 flex flex-col gap-1.5">
+              <Label htmlFor={fieldId("folder")}>Folder (optional)</Label>
+              <Input
+                id={fieldId("folder")}
+                value={profile.folder ?? ""}
+                placeholder="e.g. Local, Analytics, Production"
+                onChange={(event) => patch({ folder: event.target.value })}
+              />
+            </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={fieldId("env-label")}>Environment</Label>
               <Input
@@ -663,6 +682,7 @@ export function ConnectionForm({
             </div>
 
             {profile.engine !== "sqlite" &&
+              profile.engine !== "duckdb" &&
               (keychainAvailable === true ? (
                 <div className="flex items-center gap-2">
                   <Checkbox

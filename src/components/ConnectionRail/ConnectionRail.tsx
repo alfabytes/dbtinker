@@ -17,6 +17,7 @@ function connectionTileColor(connection: ActiveConnection): string {
   if (connection.envTag?.color) return connection.envTag.color;
   if (connection.engine === "mysql") return "#d97706";
   if (connection.engine === "sqlite") return "#6366f1";
+  if (connection.engine === "duckdb") return "#eab308";
   if (connection.engine === "redis") return "#dc2626";
   if (connection.engine === "mongo") return "#16a34a";
   return "#8c0dce";
@@ -61,7 +62,9 @@ export function ConnectionRail({
           const isActive =
             !showingHome && activeId === connection.connectionId;
           const dbLabel =
-            connection.engine !== "sqlite" && connection.database
+            connection.engine !== "sqlite" &&
+            connection.engine !== "duckdb" &&
+            connection.database
               ? connection.database
               : undefined;
           const dbInfo = formatDbEngineInfo(

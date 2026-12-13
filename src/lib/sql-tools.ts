@@ -26,7 +26,7 @@ export function buildExplainStatement(rawSql: string, engine?: Engine): string {
   if (engine === "sqlite") {
     return `EXPLAIN QUERY PLAN ${trimmed}`;
   }
-  if (engine === "mysql") {
+  if (engine === "mysql" || engine === "duckdb") {
     return `EXPLAIN ${trimmed}`;
   }
   return `EXPLAIN (FORMAT TEXT) ${trimmed}`;

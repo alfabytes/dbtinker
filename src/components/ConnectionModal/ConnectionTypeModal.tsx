@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Database, FileCode2, Layers, Leaf, Server } from "lucide-react";
+import { Database, FileCode2, Layers, Leaf, Server, Sparkles } from "lucide-react";
 import type { Engine } from "../../lib/ipc";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "./Modal";
 
 export interface ConnectionTypeOption {
-  id: "postgres" | "mysql" | "mariadb" | "sqlite" | "redis" | "mongo";
+  id: "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb" | "redis" | "mongo";
   label: string;
   subtitle: string;
   engine: Engine;
@@ -42,6 +42,12 @@ export const CONNECTION_TYPE_OPTIONS: ConnectionTypeOption[] = [
     engine: "sqlite",
   },
   {
+    id: "duckdb",
+    label: "DuckDB",
+    subtitle: "Embedded analytics & Parquet/CSV",
+    engine: "duckdb",
+  },
+  {
     id: "redis",
     label: "Redis",
     subtitle: "Default port 6379",
@@ -59,6 +65,7 @@ export const CONNECTION_TYPE_OPTIONS: ConnectionTypeOption[] = [
 
 function TypeIcon({ id }: { id: ConnectionTypeOption["id"] }) {
   if (id === "sqlite") return <FileCode2 size={15} />;
+  if (id === "duckdb") return <Sparkles size={15} />;
   if (id === "postgres") return <Database size={15} />;
   if (id === "redis") return <Layers size={15} />;
   if (id === "mongo") return <Leaf size={15} />;

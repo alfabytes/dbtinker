@@ -11,6 +11,7 @@ const DEFAULT_ENGINE_NAME: Record<Engine, string> = {
   postgres: "PostgreSQL",
   mysql: "MySQL",
   sqlite: "SQLite",
+  duckdb: "DuckDB",
   redis: "Redis",
   mongo: "MongoDB",
 };
@@ -18,7 +19,7 @@ const DEFAULT_ENGINE_NAME: Record<Engine, string> = {
 function extractShortVersion(raw: string): string | null {
   const normalized = raw.replace(/^5\.5\.5-(?=\d+\.\d+.*mariadb)/i, "");
   const leading = normalized.match(
-    /^(?:(?:PostgreSQL|Redis|Valkey|MongoDB)\s+)?v?(\d+(?:\.\d+){0,2}(?:(?:alpha|beta|rc)\d+)?)/i,
+    /^(?:(?:PostgreSQL|Redis|Valkey|MongoDB|DuckDB)\s+)?v?(\d+(?:\.\d+){0,2}(?:(?:alpha|beta|rc)\d+)?)/i,
   );
   if (leading?.[1]) return leading[1];
   const fallback = normalized.match(/\bv?(\d+(?:\.\d+){1,2})\b/i);

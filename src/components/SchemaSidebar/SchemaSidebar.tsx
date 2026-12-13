@@ -246,8 +246,8 @@ export function SchemaSidebar({
 
   const footerLabel = !connection
     ? ""
-    : connection.engine === "sqlite"
-      ? "sqlite"
+    : connection.engine === "sqlite" || connection.engine === "duckdb"
+      ? connection.engine
       : connection.database
         ? `${connection.engine} · ${connection.database}`
         : `${connection.engine} · no database`;

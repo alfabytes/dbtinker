@@ -33,6 +33,8 @@ function defaultIdType(engine: Engine): string {
       return "bigint";
     case "sqlite":
       return "INTEGER";
+    case "duckdb":
+      return "BIGINT";
     case "redis":
     case "mongo":
       return "bigint";
@@ -47,6 +49,8 @@ function defaultTextType(engine: Engine): string {
       return "varchar(255)";
     case "sqlite":
       return "TEXT";
+    case "duckdb":
+      return "VARCHAR";
     case "redis":
     case "mongo":
       return "text";

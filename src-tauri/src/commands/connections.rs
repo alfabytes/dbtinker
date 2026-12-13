@@ -53,7 +53,7 @@ const SECRET_KINDS: [SecretKind; 3] = [
 ];
 
 fn uses_secret(profile: &ConnectionProfile, kind: SecretKind) -> bool {
-    if profile.engine == Engine::Sqlite {
+    if matches!(profile.engine, Engine::Sqlite | Engine::Duckdb) {
         return false;
     }
     match kind {
@@ -98,6 +98,7 @@ pub(super) fn normalize_profile(profile: &mut ConnectionProfile) {
     normalize_optional_field(&mut profile.username);
     normalize_optional_field(&mut profile.file_path);
     normalize_optional_field(&mut profile.ca_cert_path);
+    normalize_optional_field(&mut profile.folder);
     if let Some(ssh) = profile.ssh.as_mut() {
         ssh.host = ssh.host.trim().to_owned();
         ssh.username = ssh.username.trim().to_owned();
@@ -158,7 +159,7 @@ pub(super) fn prompt_for_db_password(
             Engine::Mysql => message.starts_with("MySQL: Server error: `ERROR 1045 (28000): ") && message.contains("(using password: NO)"),
             Engine::Redis => message.starts_with("Redis: ") && (message.contains("NOAUTH") || message.contains("Authentication required")),
             Engine::Mongo => message.starts_with("MongoDB: ") && (message.contains("Authentication failed") || message.contains("requires authentication")),
-            Engine::Sqlite => false,
+            Engine::Sqlite | Engine::Duckdb => false,
         })
     {
         AppError::SecretRequired {

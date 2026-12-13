@@ -43,6 +43,7 @@ export function buildCodeMirrorSchema(tree: SchemaTree): SQLNamespace {
 export function dialectForEngine(engine?: Engine): SQLDialect {
   switch (engine) {
     case "postgres":
+    case "duckdb":
       return PostgreSQL;
     case "mysql":
       return MySQL;
@@ -71,7 +72,7 @@ export function resolveDefaultSchema(
     return "public";
   }
   if (
-    tree.engine === "sqlite" &&
+    (tree.engine === "sqlite" || tree.engine === "duckdb") &&
     tree.schemas.some((schema) => schema.name === "main")
   ) {
     return "main";

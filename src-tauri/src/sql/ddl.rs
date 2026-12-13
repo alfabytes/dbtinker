@@ -176,8 +176,8 @@ pub fn render_create_database(
     let name = req.name.trim();
     validate_ident("database name", name)?;
     match engine {
-        Engine::Sqlite => Err(AppError::Validation(
-            "SQLite databases are single files; create a new SQLite connection instead".into(),
+        Engine::Sqlite | Engine::Duckdb => Err(AppError::Validation(
+            "Embedded file databases cannot use CREATE DATABASE; create a new connection instead".into(),
         )),
         Engine::Redis | Engine::Mongo => Err(AppError::Validation(
             "Redis uses numeric database indexes (db0-db15) rather than CREATE DATABASE".into(),
@@ -212,8 +212,8 @@ pub fn render_drop_database(engine: Engine, name: &str) -> Result<Vec<String>, A
     let name = name.trim();
     validate_ident("database name", name)?;
     match engine {
-        Engine::Sqlite => Err(AppError::Validation(
-            "SQLite databases are single files and cannot be dropped via SQL".into(),
+        Engine::Sqlite | Engine::Duckdb => Err(AppError::Validation(
+            "Embedded file databases cannot be dropped via SQL".into(),
         )),
         Engine::Redis | Engine::Mongo => Err(AppError::Validation(
             "Redis databases cannot be dropped via SQL".into(),
@@ -296,7 +296,7 @@ pub fn render_rename_table(
     }
     let old_qualified = quote_qualified(engine, schema, old_name);
     let sql = match engine {
-        Engine::Postgres | Engine::Sqlite => format!(
+        Engine::Postgres | Engine::Sqlite | Engine::Duckdb => format!(
             "ALTER TABLE {} RENAME TO {}",
             old_qualified,
             quote_ident(engine, new_name)
@@ -325,7 +325,7 @@ pub fn render_truncate_table(
     validate_ident("table name", table)?;
     let qualified = quote_qualified(engine, schema, table);
     let sql = match engine {
-        Engine::Postgres | Engine::Mysql => format!("TRUNCATE TABLE {qualified}"),
+        Engine::Postgres | Engine::Mysql | Engine::Duckdb => format!("TRUNCATE TABLE {qualified}"),
         Engine::Sqlite => format!("DELETE FROM {qualified}"),
         Engine::Redis | Engine::Mongo => {
             return Err(AppError::Validation(
@@ -415,7 +415,7 @@ pub fn render_table_ddl(
                 let new_comment = trim_non_empty(column.comment.as_deref());
 
                 match engine {
-                    Engine::Postgres => {
+                    Engine::Postgres | Engine::Duckdb => {
                         let mut target_name = old_name;
                         if old_name != new_name {
                             statements.push(format!(
@@ -577,7 +577,7 @@ pub fn render_table_ddl(
                             quoted_cols.join(", ")
                         )
                     }
-                    Engine::Postgres | Engine::Mysql => format!(
+                    Engine::Postgres | Engine::Mysql | Engine::Duckdb => format!(
                         "CREATE {unique_kw}INDEX {} ON {qualified} ({})",
                         quote_ident(engine, name),
                         quoted_cols.join(", ")
@@ -594,7 +594,7 @@ pub fn render_table_ddl(
                 let name = name.trim();
                 validate_ident("index name", name)?;
                 let sql = match engine {
-                    Engine::Postgres => {
+                    Engine::Postgres | Engine::Duckdb => {
                         format!("DROP INDEX {}", quote_qualified(engine, schema, name))
                     }
                     Engine::Sqlite => format!(
@@ -673,7 +673,7 @@ pub fn render_table_ddl(
                 let name = name.trim();
                 validate_ident("constraint name", name)?;
                 match engine {
-                    Engine::Postgres => statements.push(format!(
+                    Engine::Postgres | Engine::Duckdb => statements.push(format!(
                         "ALTER TABLE {qualified} DROP CONSTRAINT {}",
                         quote_ident(engine, name)
                     )),

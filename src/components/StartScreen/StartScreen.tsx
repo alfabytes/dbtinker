@@ -1,16 +1,27 @@
 import { useMemo, useState } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Folder,
   Link2,
   Loader2,
   Moon,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Sun,
   Trash2,
+  Upload,
 } from "lucide-react";
 import type { ConnectionProfile, Engine } from "../../lib/ipc";
 import { resolveTheme, type ThemePreference } from "../../lib/themes";
+import {
+  APP_VERSION,
+  checkForUpdates,
+  type UpdateCheckResult,
+} from "../../lib/update-checker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatRelativeTime } from "./relative-time";
@@ -31,6 +42,8 @@ export interface StartScreenProps {
   onConnectProfile: (profileId: string) => void;
   onCancelConnect?: () => void;
   onDeleteProfile: (profileId: string) => void;
+  onImportProfiles?: () => void;
+  onExportProfiles?: () => void;
   onToggleTheme: () => void;
   onDismissNotice: () => void;
 }
@@ -40,16 +53,20 @@ const MAX_RECENT = 6;
 function engineBadge(engine: Engine): string {
   if (engine === "postgres") return "postgresql";
   if (engine === "mysql") return "mysql";
+  if (engine === "duckdb") return "duckdb";
   if (engine === "redis") return "redis";
   if (engine === "mongo") return "mongodb";
   return "sqlite";
 }
 
 function profileSubtitle(profile: ConnectionProfile): string {
-  if (profile.engine === "sqlite") {
-    const path = profile.filePath ?? "";
+  if (profile.engine === "sqlite" || profile.engine === "duckdb") {
+    const path = profile.filePath?.trim() ?? "";
+    if (!path || path === ":memory:") {
+      return profile.engine === "duckdb" ? ":memory:" : "SQLite file";
+    }
     const parts = path.split(/[\\/]/).filter(Boolean);
-    return parts[parts.length - 1] ?? (path || "SQLite file");
+    return parts[parts.length - 1] ?? path;
   }
   const host = profile.host ?? "localhost";
   if (host.startsWith("mongodb://") || host.startsWith("mongodb+srv://")) {
@@ -79,6 +96,7 @@ function matchesFilter(profile: ConnectionProfile, query: string): boolean {
     profile.database,
     profile.username,
     profile.filePath,
+    profile.folder,
     profile.envTag?.label,
   ]
     .filter(Boolean)
@@ -102,10 +120,19 @@ export function StartScreen({
   onConnectProfile,
   onCancelConnect,
   onDeleteProfile,
+  onImportProfiles,
+  onExportProfiles,
   onToggleTheme,
   onDismissNotice,
 }: StartScreenProps) {
   const [filter, setFilter] = useState("");
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
+    null,
+  );
   const normalizedFilter = filter.trim().toLowerCase();
   const connectingProfile = useMemo(
     () =>
@@ -119,6 +146,133 @@ export function StartScreen({
     () => profiles.filter((p) => matchesFilter(p, normalizedFilter)),
     [profiles, normalizedFilter],
   );
+
+  const hasFolders = useMemo(
+    () => savedProfiles.some((p) => Boolean(p.folder?.trim())),
+    [savedProfiles],
+  );
+
+  const folderGroups = useMemo(() => {
+    if (!hasFolders) return null;
+    const named = new Map<string, ConnectionProfile[]>();
+    const ungrouped: ConnectionProfile[] = [];
+    for (const profile of savedProfiles) {
+      const folder = profile.folder?.trim();
+      if (folder) {
+        const list = named.get(folder) ?? [];
+        list.push(profile);
+        named.set(folder, list);
+      } else {
+        ungrouped.push(profile);
+      }
+    }
+    const groups = Array.from(named.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, items]) => ({ key: `folder:${name}`, name, items }));
+    if (ungrouped.length > 0) {
+      groups.push({ key: "folder:__ungrouped__", name: "Ungrouped", items: ungrouped });
+    }
+    return groups;
+  }, [hasFolders, savedProfiles]);
+
+  function toggleFolder(key: string) {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  async function handleCheckUpdates() {
+    if (checkingUpdates) return;
+    setCheckingUpdates(true);
+    try {
+      const result = await checkForUpdates();
+      setUpdateResult(result);
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }
+
+  function renderSavedItem(profile: ConnectionProfile) {
+    const selected = editingProfileId === profile.id;
+    const isConnecting = connectingProfileId === profile.id;
+    return (
+      <li
+        key={profile.id}
+        className={`start-item start-item-saved${selected ? " selected" : ""}${isConnecting ? " connecting" : ""}`}
+      >
+        <button
+          type="button"
+          className="start-item-main"
+          disabled={busy}
+          aria-label={`Connect ${profile.name}`}
+          onClick={() => onConnectProfile(profile.id)}
+        >
+          <span
+            className="start-item-bar"
+            style={{
+              backgroundColor: isConnecting
+                ? "var(--primary)"
+                : (profile.envTag?.color ?? "var(--border)"),
+            }}
+          />
+          <span className="start-item-copy">
+            <span className="flex items-center gap-1.5">
+              <span className="start-item-name">{profile.name}</span>
+              {isConnecting ? (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                  <Loader2
+                    size={10}
+                    className="animate-spin"
+                    aria-hidden="true"
+                  />
+                  Connecting…
+                </span>
+              ) : (
+                connectedProfileIds?.has(profile.id) && (
+                  <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
+                    Connected
+                  </span>
+                )
+              )}
+            </span>
+            <span className="start-item-sub">{profileSubtitle(profile)}</span>
+          </span>
+          <span className="start-engine-pill">
+            {engineBadge(profile.engine)}
+          </span>
+        </button>
+        <span className="start-item-actions">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-6 min-h-6"
+            disabled={busy}
+            aria-label={`Edit ${profile.name}`}
+            title={`Edit ${profile.name}`}
+            onClick={() => onEditProfile(profile)}
+          >
+            <Pencil size={12} />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-6 min-h-6"
+            disabled={busy}
+            aria-label={`Delete ${profile.name}`}
+            title={`Delete ${profile.name}`}
+            onClick={() => onDeleteProfile(profile.id)}
+          >
+            <Trash2 size={12} />
+          </Button>
+        </span>
+      </li>
+    );
+  }
 
   const recentProfiles = useMemo(
     () =>
@@ -177,90 +331,42 @@ export function StartScreen({
                   ? "No saved connections yet."
                   : "No matching connections."}
               </p>
-            ) : (
-              <ul className="start-list">
-                {savedProfiles.map((profile) => {
-                  const selected = editingProfileId === profile.id;
-                  const isConnecting = connectingProfileId === profile.id;
+            ) : folderGroups ? (
+              <div className="flex flex-col gap-1.5">
+                {folderGroups.map((group) => {
+                  const collapsed =
+                    !normalizedFilter && collapsedFolders.has(group.key);
                   return (
-                    <li
-                      key={profile.id}
-                      className={`start-item start-item-saved${selected ? " selected" : ""}${isConnecting ? " connecting" : ""}`}
-                    >
+                    <div key={group.key} className="flex flex-col gap-0.5">
                       <button
                         type="button"
-                        className="start-item-main"
-                        disabled={busy}
-                        aria-label={`Connect ${profile.name}`}
-                        onClick={() => onConnectProfile(profile.id)}
+                        className="flex items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] font-medium text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                        aria-expanded={!collapsed}
+                        onClick={() => toggleFolder(group.key)}
                       >
-                        <span
-                          className="start-item-bar"
-                          style={{
-                            backgroundColor: isConnecting
-                              ? "var(--primary)"
-                              : (profile.envTag?.color ?? "var(--border)"),
-                          }}
-                        />
-                        <span className="start-item-copy">
-                          <span className="flex items-center gap-1.5">
-                            <span className="start-item-name">
-                              {profile.name}
-                            </span>
-                            {isConnecting ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                                <Loader2
-                                  size={10}
-                                  className="animate-spin"
-                                  aria-hidden="true"
-                                />
-                                Connecting…
-                              </span>
-                            ) : (
-                              connectedProfileIds?.has(profile.id) && (
-                                <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
-                                  Connected
-                                </span>
-                              )
-                            )}
-                          </span>
-                          <span className="start-item-sub">
-                            {profileSubtitle(profile)}
-                          </span>
-                        </span>
-                        <span className="start-engine-pill">
-                          {engineBadge(profile.engine)}
+                        {collapsed ? (
+                          <ChevronRight size={12} aria-hidden="true" />
+                        ) : (
+                          <ChevronDown size={12} aria-hidden="true" />
+                        )}
+                        <Folder size={12} aria-hidden="true" />
+                        <span className="truncate">{group.name}</span>
+                        <span className="ml-auto text-[10px] opacity-70">
+                          {group.items.length}
                         </span>
                       </button>
-                      <span className="start-item-actions">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="size-6 min-h-6"
-                          disabled={busy}
-                          aria-label={`Edit ${profile.name}`}
-                          title={`Edit ${profile.name}`}
-                          onClick={() => onEditProfile(profile)}
-                        >
-                          <Pencil size={12} />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="size-6 min-h-6"
-                          disabled={busy}
-                          aria-label={`Delete ${profile.name}`}
-                          title={`Delete ${profile.name}`}
-                          onClick={() => onDeleteProfile(profile.id)}
-                        >
-                          <Trash2 size={12} />
-                        </Button>
-                      </span>
-                    </li>
+                      {!collapsed && (
+                        <ul className="start-list pl-2">
+                          {group.items.map(renderSavedItem)}
+                        </ul>
+                      )}
+                    </div>
                   );
                 })}
+              </div>
+            ) : (
+              <ul className="start-list">
+                {savedProfiles.map(renderSavedItem)}
               </ul>
             )}
           </section>
@@ -340,7 +446,7 @@ export function StartScreen({
           )}
         </div>
 
-        <footer className="start-sidebar-footer">
+        <footer className="start-sidebar-footer flex items-center justify-between gap-1">
           <Button
             type="button"
             variant="ghost"
@@ -352,6 +458,38 @@ export function StartScreen({
           >
             {resolvedTheme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
           </Button>
+          {(onImportProfiles || onExportProfiles) && (
+            <div className="flex items-center gap-0.5">
+              {onImportProfiles && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                  disabled={busy}
+                  title="Import connection profiles from JSON (no secrets)"
+                  onClick={onImportProfiles}
+                >
+                  <Upload size={12} aria-hidden="true" />
+                  Import
+                </Button>
+              )}
+              {onExportProfiles && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                  disabled={busy || profiles.length === 0}
+                  title="Export connection profiles to JSON (passwords are never exported)"
+                  onClick={onExportProfiles}
+                >
+                  <Download size={12} aria-hidden="true" />
+                  Export
+                </Button>
+              )}
+            </div>
+          )}
         </footer>
       </aside>
 
@@ -422,7 +560,51 @@ export function StartScreen({
           </div>
         )}
 
-        <footer className="start-main-footer">dbtinker 0.1.0</footer>
+        <footer className="start-main-footer flex items-center justify-center gap-3">
+          <span>dbtinker {APP_VERSION}</span>
+          <span aria-hidden="true" className="opacity-40">
+            ·
+          </span>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-50"
+            disabled={checkingUpdates}
+            onClick={() => void handleCheckUpdates()}
+          >
+            <RefreshCw
+              size={11}
+              className={checkingUpdates ? "animate-spin" : ""}
+              aria-hidden="true"
+            />
+            {checkingUpdates ? "Checking…" : "Check for updates"}
+          </button>
+          {updateResult && (
+            <span
+              role="status"
+              className={`text-[11px] ${
+                updateResult.status === "update-available"
+                  ? "font-medium text-primary"
+                  : "text-muted-foreground"
+              }`}
+            >
+              {updateResult.message}
+              {updateResult.status === "update-available" &&
+                updateResult.releaseUrl && (
+                  <>
+                    {" "}
+                    <a
+                      href={updateResult.releaseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline"
+                    >
+                      Download
+                    </a>
+                  </>
+                )}
+            </span>
+          )}
+        </footer>
       </main>
     </div>
   );

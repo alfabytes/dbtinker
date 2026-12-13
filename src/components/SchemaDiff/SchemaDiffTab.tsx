@@ -26,7 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-const SQL_ENGINES = new Set(["postgres", "mysql", "sqlite"]);
+const SQL_ENGINES = new Set(["postgres", "mysql", "sqlite", "duckdb"]);
 
 export function openSchemaDiffTab(
   connection: ActiveConnection,

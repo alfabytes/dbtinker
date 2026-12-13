@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Pencil, Trash2, Unplug } from "lucide-react";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   ipc,
   type AppCloseRequest,
@@ -11,6 +12,10 @@ import {
   type SecretKind,
   type SplitNode,
 } from "./lib/ipc";
+import {
+  parseImportedProfiles,
+  serializeProfilesForExport,
+} from "./lib/profiles-io";
 import { resolveTheme, watchTheme } from "./lib/themes";
 import { useConnectionsStore } from "./state/connections";
 import {
@@ -257,13 +262,17 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         id: crypto.randomUUID(),
         name: "",
         engine: option.engine,
-        host: option.engine === "sqlite" ? undefined : "localhost",
+        host:
+          option.engine === "sqlite" || option.engine === "duckdb"
+            ? undefined
+            : "localhost",
         port: option.defaultPort,
         database: undefined,
         username: undefined,
-        filePath: undefined,
+        filePath: option.engine === "duckdb" ? ":memory:" : undefined,
         sslMode:
           option.engine === "sqlite" ||
+          option.engine === "duckdb" ||
           option.engine === "redis" ||
           option.engine === "mongo"
             ? "disable"
@@ -411,7 +420,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             .getState()
             .refreshSchema(connection.connectionId)
             .catch(report);
-          if (connection.engine !== "sqlite") {
+          if (
+            connection.engine !== "sqlite" &&
+            connection.engine !== "duckdb"
+          ) {
             void useConnectionsStore
               .getState()
               .refreshDatabases(connection.connectionId)
@@ -966,7 +978,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     try {
       if (active) {
         await connections.refreshSchema(active.connectionId);
-        if (active.engine !== "sqlite") {
+        if (active.engine !== "sqlite" && active.engine !== "duckdb") {
           await connections.refreshDatabases(active.connectionId);
         }
       }
@@ -1057,7 +1069,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     const isSqlEngine =
       active.engine === "postgres" ||
       active.engine === "mysql" ||
-      active.engine === "sqlite";
+      active.engine === "sqlite" ||
+      active.engine === "duckdb";
 
     if (isSqlEngine) {
       commands.push(
@@ -1220,6 +1233,50 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           (entry) => entry.id === profileId,
         );
         if (target) void deleteProfile(target);
+      }}
+      onExportProfiles={() => {
+        void (async () => {
+          try {
+            const path = await saveDialog({
+              title: "Export Connection Profiles",
+              defaultPath: "dbtinker-profiles.json",
+              filters: [{ name: "JSON", extensions: ["json"] }],
+            });
+            if (!path) return;
+            const json = serializeProfilesForExport(
+              useConnectionsStore.getState().profiles,
+            );
+            await ipc.writeTextFile(path, json);
+            toast.success(
+              `Exported ${useConnectionsStore.getState().profiles.length} profiles (no passwords included)`,
+            );
+          } catch (error) {
+            report(error);
+          }
+        })();
+      }}
+      onImportProfiles={() => {
+        void (async () => {
+          try {
+            const picked = await openDialog({
+              title: "Import Connection Profiles",
+              multiple: false,
+              directory: false,
+              filters: [{ name: "JSON", extensions: ["json"] }],
+            });
+            if (typeof picked !== "string") return;
+            const content = await ipc.readImportFile(picked);
+            const imported = parseImportedProfiles(content);
+            for (const profile of imported) {
+              await useConnectionsStore.getState().saveProfile(profile);
+            }
+            toast.success(
+              `Imported ${imported.length} connection profile${imported.length === 1 ? "" : "s"}`,
+            );
+          } catch (error) {
+            report(error);
+          }
+        })();
       }}
       onToggleTheme={toggleTheme}
       onDismissNotice={() => setNotice("")}
@@ -1551,8 +1608,9 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                           )}
                         </div>
                         <small>
-                          {profile.engine === "sqlite"
-                            ? profile.filePath
+                          {profile.engine === "sqlite" ||
+                          profile.engine === "duckdb"
+                            ? profile.filePath || ":memory:"
                             : `${profile.username ? `${profile.username}@` : ""}${profile.host ?? ""}${displayDb ? ` / ${displayDb}` : ""}`}
                         </small>
                       </div>

@@ -27,6 +27,7 @@ pub enum Engine {
     Sqlite,
     Redis,
     Mongo,
+    Duckdb,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -98,6 +99,8 @@ pub struct ConnectionProfile {
     pub ssh: Option<SshConfig>,
     #[serde(default)]
     pub env_tag: Option<EnvTag>,
+    #[serde(default)]
+    pub folder: Option<String>,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default = "default_true")]

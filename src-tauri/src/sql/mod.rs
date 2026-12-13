@@ -18,7 +18,7 @@ pub struct ParameterizedQuery {
 /// Quotes a single SQL identifier (`"` doubled on Postgres/SQLite, `` ` `` doubled on MySQL).
 pub fn quote_ident(engine: Engine, ident: &str) -> String {
     match engine {
-        Engine::Postgres | Engine::Sqlite | Engine::Redis | Engine::Mongo => {
+        Engine::Postgres | Engine::Sqlite | Engine::Redis | Engine::Mongo | Engine::Duckdb => {
             format!("\"{}\"", ident.replace('"', "\"\""))
         }
         Engine::Mysql => format!("`{}`", ident.replace('`', "``")),
@@ -36,7 +36,7 @@ pub fn quote_qualified(engine: Engine, schema: Option<&str>, name: &str) -> Stri
 pub(crate) fn placeholder(engine: Engine, one_based_index: usize) -> String {
     match engine {
         Engine::Postgres => format!("${one_based_index}"),
-        Engine::Mysql | Engine::Sqlite | Engine::Redis | Engine::Mongo => "?".to_string(),
+        Engine::Mysql | Engine::Sqlite | Engine::Redis | Engine::Mongo | Engine::Duckdb => "?".to_string(),
     }
 }
 
@@ -111,7 +111,7 @@ pub(crate) fn quote_string_literal(engine: Engine, s: &str) -> String {
                 .collect();
             format!("({})", parts.join(" || char(0) || "))
         }
-        Engine::Postgres | Engine::Sqlite | Engine::Redis | Engine::Mongo => format!("'{}'", s.replace('\'', "''")),
+        Engine::Postgres | Engine::Sqlite | Engine::Redis | Engine::Mongo | Engine::Duckdb => format!("'{}'", s.replace('\'', "''")),
         Engine::Mysql => {
             let mut out = String::with_capacity(s.len() + 2);
             out.push('\'');
@@ -134,7 +134,7 @@ pub fn format_sql_literal(engine: Engine, val: &CellValue) -> String {
     match val {
         CellValue::Null => "NULL".to_string(),
         CellValue::Bool(b) => match engine {
-            Engine::Postgres | Engine::Mysql | Engine::Redis | Engine::Mongo => {
+            Engine::Postgres | Engine::Mysql | Engine::Redis | Engine::Mongo | Engine::Duckdb => {
                 if *b {
                     "TRUE".to_string()
                 } else {
@@ -162,7 +162,7 @@ pub fn format_sql_literal(engine: Engine, val: &CellValue) -> String {
             } else {
                 match engine {
                     Engine::Postgres => quote_string_literal(engine, &f.to_string()),
-                    Engine::Mysql | Engine::Sqlite | Engine::Redis | Engine::Mongo => "NULL".to_string(),
+                    Engine::Mysql | Engine::Sqlite | Engine::Redis | Engine::Mongo | Engine::Duckdb => "NULL".to_string(),
                 }
             }
         }
@@ -175,7 +175,7 @@ pub fn format_sql_literal(engine: Engine, val: &CellValue) -> String {
             {
                 match engine {
                     Engine::Postgres => format!("'\\x{preview_hex}'"),
-                    Engine::Mysql | Engine::Sqlite | Engine::Redis | Engine::Mongo => format!("X'{preview_hex}'"),
+                    Engine::Mysql | Engine::Sqlite | Engine::Redis | Engine::Mongo | Engine::Duckdb => format!("X'{preview_hex}'"),
                 }
             } else {
                 quote_string_literal(engine, preview_hex)
@@ -297,6 +297,7 @@ fn build_where_clause(
                     FilterOperator::ILike => match engine {
                         Engine::Postgres => "ILIKE",
                         Engine::Mysql | Engine::Sqlite | Engine::Redis | Engine::Mongo => "LIKE",
+                        Engine::Duckdb => "ILIKE",
                     },
                     FilterOperator::IsNull
                     | FilterOperator::IsNotNull

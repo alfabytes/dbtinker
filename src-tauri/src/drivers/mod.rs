@@ -1,3 +1,4 @@
+pub mod duckdb;
 pub mod mongodb;
 pub mod mysql;
 mod network;
@@ -56,6 +57,19 @@ pub async fn connect_profile_with_fingerprint(
         )?));
     }
 
+    if profile.engine == Engine::Duckdb {
+        let path = profile
+            .file_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .unwrap_or(":memory:");
+        return Ok(Arc::new(duckdb::DuckdbDriver::connect(
+            path,
+            profile.read_only,
+        )?));
+    }
+
     let (host, port) = network::endpoint(profile)?;
     let tunnel = if let Some(config) = &profile.ssh {
         crate::ssh::validate_trust_approval(trust_policy, expected_fingerprint)?;
@@ -100,7 +114,7 @@ pub async fn connect_profile_with_fingerprint(
         Engine::Mongo => Ok(Arc::new(
             mongodb::MongoDriver::connect(profile, pwd, tunnel).await?,
         )),
-        Engine::Sqlite => unreachable!(),
+        Engine::Sqlite | Engine::Duckdb => unreachable!(),
     }
 }
 

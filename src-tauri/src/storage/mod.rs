@@ -234,6 +234,7 @@ mod tests {
             ca_cert_path: None,
             ssh: None,
             env_tag: None,
+            folder: None,
             read_only: false,
             save_secret: true,
             last_connected_at: None,

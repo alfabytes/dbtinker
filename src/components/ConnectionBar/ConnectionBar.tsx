@@ -38,7 +38,10 @@ export function ConnectionBar({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const dbLabel =
-    active && active.engine !== "sqlite" && active.database
+    active &&
+    active.engine !== "sqlite" &&
+    active.engine !== "duckdb" &&
+    active.database
       ? active.database
       : undefined;
   const dbInfo = active
@@ -153,7 +156,8 @@ export function ConnectionBar({
                 {onSqlDump &&
                   (active.engine === "postgres" ||
                     active.engine === "mysql" ||
-                    active.engine === "sqlite") && (
+                    active.engine === "sqlite" ||
+                    active.engine === "duckdb") && (
                     <button type="button" onClick={() => runAction(onSqlDump)}>
                       Export SQL dump…
                     </button>

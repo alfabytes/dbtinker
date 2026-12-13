@@ -1451,6 +1451,7 @@ mod tests {
             ca_cert_path: Some("  ".into()),
             ssh: None,
             env_tag: None,
+            folder: None,
             read_only: false,
             save_secret: false,
             last_connected_at: None,

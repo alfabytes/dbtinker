@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ThemePreference } from './themes';
 
-export type Engine = 'postgres' | 'mysql' | 'sqlite' | 'redis' | 'mongo';
+export type Engine = 'postgres' | 'mysql' | 'sqlite' | 'duckdb' | 'redis' | 'mongo';
 export type SslMode = 'disable' | 'prefer' | 'require' | 'verify-ca' | 'verify-full';
 export type HostKeyPolicy = 'strict' | 'trust_once' | 'trust_and_save';
 export type SecretKind = 'db_password' | 'ssh_password' | 'ssh_passphrase';
@@ -31,6 +31,7 @@ export interface ConnectionProfile {
   caCertPath?: string | null;
   ssh?: SshConfig | null;
   envTag?: EnvTag | null;
+  folder?: string | null;
   readOnly: boolean;
   saveSecret: boolean;
   lastConnectedAt?: number | null;
