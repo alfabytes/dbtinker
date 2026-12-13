@@ -41,6 +41,7 @@
   --selection: var(--primary);
   --row-alt: #f4f4f6;
   --grid-header-bg: #e5e5ea;
+  --grid-header-border: #c8c8d2;
 }
 
 :root[data-theme="dark"] {
@@ -80,6 +81,7 @@
   --selection: var(--primary);
   --row-alt: #1e1e24;
   --grid-header-bg: #2b2b33;
+  --grid-header-border: #3f3f4c;
 }
 
 @theme inline {

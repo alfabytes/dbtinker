@@ -60,11 +60,11 @@
   z-index: 3;
   min-width: 100%;
   background: var(--grid-header-bg);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--grid-header-border);
 }
 .grid-header-cell {
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--grid-header-border);
+  border-bottom: 1px solid var(--grid-header-border);
   display: flex;
   align-items: center;
 }
