@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { AlignLeft, FolderOpen, GitBranch, Play } from "lucide-react";
+import { AlignLeft, FileSpreadsheet, FolderOpen, GitBranch, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   autocompletion,
@@ -1001,6 +1001,48 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [tab.id, runtime]);
 
+  async function openDuckdbFileQuery() {
+    try {
+      const picked = await openFileDialog({
+        title: "Query local Parquet / CSV / JSON file in DuckDB",
+        multiple: false,
+        directory: false,
+        filters: [
+          {
+            name: "Data files",
+            extensions: ["parquet", "csv", "tsv", "json", "jsonl", "ndjson"],
+          },
+        ],
+      });
+      if (typeof picked !== "string" || !picked) return;
+      const escaped = picked.replace(/'/g, "''");
+      const lower = picked.toLowerCase();
+      const reader = lower.endsWith(".parquet")
+        ? `read_parquet('${escaped}')`
+        : lower.endsWith(".json") ||
+            lower.endsWith(".jsonl") ||
+            lower.endsWith(".ndjson")
+          ? `read_json_auto('${escaped}')`
+          : `read_csv_auto('${escaped}')`;
+      const query = `SELECT * FROM ${reader} LIMIT 100;\n`;
+      const view = viewRef.current;
+      if (view) {
+        const len = view.state.doc.length;
+        const prefix = len > 0 && !view.state.doc.toString().endsWith("\n") ? "\n" : "";
+        view.dispatch({
+          changes: { from: len, to: len, insert: `${prefix}${query}` },
+        });
+      } else {
+        useWorkspaceStore
+          .getState()
+          .updateTab(tab.id, { sql: `${currentTab.sql}\n${query}`.trimStart() });
+      }
+      toast.success("Inserted DuckDB file query");
+    } catch (err) {
+      toast.error(errorText(err));
+    }
+  }
+
   const running = runtime.activeExecId !== null;
   const inTransaction = runtime.inTransaction;
   const currentSql = () =>
@@ -1091,6 +1133,20 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
           <FolderOpen size={12} aria-hidden="true" />
           <span>Open .sql</span>
         </Button>
+
+        {connection?.engine === "duckdb" && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={running}
+            title="Insert a DuckDB query for a local Parquet, CSV, or JSON file"
+            onClick={() => void openDuckdbFileQuery()}
+          >
+            <FileSpreadsheet size={12} aria-hidden="true" />
+            <span>Query File</span>
+          </Button>
+        )}
 
         {inTransaction && (
           <>

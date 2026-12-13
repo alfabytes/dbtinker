@@ -19,6 +19,7 @@ import {
   KeyRound,
   Link2,
   PanelRight,
+  Pin,
   RotateCcw,
   ToggleLeft,
   Trash2,
@@ -65,9 +66,11 @@ import { StructureView } from "./StructureView";
 import { StagedChangesBar } from "./StagedChangesBar";
 import { FkQuickPeekPopover } from "./FkQuickPeekPopover";
 import { CopyAsMenu } from "./CopyAsMenu";
+import { ColumnPickerMenu } from "./ColumnPickerMenu";
 import { ImportDataModal } from "./ImportDataModal";
 import { RowInspectorDrawer } from "./RowInspectorDrawer";
 import { confirmProductionWrite } from "../../lib/safety-guard";
+import { computeColumnStats, formatStatNumber } from "../../lib/grid-stats";
 import { DEFAULT_COLUMN_WIDTH, useColumnWidths } from "./useColumnWidths";
 import {
   cellText,
@@ -199,6 +202,12 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   const [preview, setPreview] = useState<string[]>();
   const [importOpen, setImportOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [pinnedColumns, setPinnedColumns] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [transition, setTransition] = useState<() => void>();
   const viewport = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
@@ -275,6 +284,18 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     };
   }, [tab.connectionId, request, revision, refreshTick]);
   const columns = page?.columns ?? emptyColumns;
+  const displayColumns = useMemo(() => {
+    const entries = columns
+      .map((column, rawIndex) => ({
+        column,
+        rawIndex,
+        pinned: pinnedColumns.has(column.name),
+      }))
+      .filter((entry) => !hiddenColumns.has(entry.column.name));
+    const pinned = entries.filter((e) => e.pinned);
+    const unpinned = entries.filter((e) => !e.pinned);
+    return [...pinned, ...unpinned];
+  }, [columns, hiddenColumns, pinnedColumns]);
   const {
     widths: columnWidths,
     resizingKey: resizingColumn,
@@ -291,12 +312,12 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   });
   const columnVirtualizer = useVirtualizer({
     horizontal: true,
-    count: columns.length + 1,
+    count: displayColumns.length + 1,
     getScrollElement: () => viewport.current,
     estimateSize: (index) => {
       if (index === 0) return 42;
-      const column = columns[index - 1];
-      return column ? getColumnWidth(column.name) : columnWidth;
+      const entry = displayColumns[index - 1];
+      return entry ? getColumnWidth(entry.column.name) : columnWidth;
     },
     overscan: 2,
   });
@@ -304,7 +325,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   columnVirtualizerRef.current = columnVirtualizer;
   useLayoutEffect(() => {
     columnVirtualizerRef.current.measure();
-  }, [columnWidths, columns]);
+  }, [columnWidths, displayColumns]);
   const rowDescriptors = useMemo(() => {
     const existingCount = page?.rows.length ?? 0;
     const inserts = edits?.inserts ?? [];
@@ -355,6 +376,34 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   const allSelectedDeleted =
     deletableSelectedRows.length > 0 &&
     deletableSelectedRows.every((entry) => entry.deleted);
+
+  const activeColStats = useMemo(() => {
+    if (!page || selectedCell == null) return null;
+    const col = columns[selectedCell.column];
+    if (!col) return null;
+    const existingCount = page.rows.length;
+    const targetEntries =
+      selectedRows.length > 0 ? selectedRows : rowDescriptors;
+    const values: Array<CellValue | undefined> = targetEntries.map((entry) => {
+      if (entry.insertId) {
+        const ins = edits?.inserts[entry.index - existingCount];
+        return (
+          ins?.values.find(([name]) => name === col.name)?.[1] ?? {
+            kind: "null",
+          }
+        );
+      }
+      return (
+        edits?.edits[entry.id]?.cells[col.name]?.value ??
+        page.rows[entry.index]?.[selectedCell.column]
+      );
+    });
+    return {
+      columnName: col.name,
+      scope: selectedRows.length > 0 ? "selected" : "page",
+      stats: computeColumnStats(values),
+    };
+  }, [page, columns, selectedCell, selectedRows, rowDescriptors, edits]);
 
   const copyPayload = useMemo(() => {
     const colNames = columns.map((col) => col.name);
@@ -682,6 +731,38 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                   engine={connection?.engine}
                   disabled={disabled}
                 />
+                <ColumnPickerMenu
+                  columns={columns}
+                  hiddenColumns={hiddenColumns}
+                  pinnedColumns={pinnedColumns}
+                  disabled={disabled}
+                  onToggleHidden={(name) => {
+                    setHiddenColumns((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(name)) next.delete(name);
+                      else next.add(name);
+                      return next;
+                    });
+                    setPinnedColumns((prev) => {
+                      if (!prev.has(name)) return prev;
+                      const next = new Set(prev);
+                      next.delete(name);
+                      return next;
+                    });
+                  }}
+                  onTogglePinned={(name) => {
+                    setPinnedColumns((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(name)) next.delete(name);
+                      else next.add(name);
+                      return next;
+                    });
+                  }}
+                  onReset={() => {
+                    setHiddenColumns(new Set());
+                    setPinnedColumns(new Set());
+                  }}
+                />
                 <Button
                   type="button"
                   variant={inspectorOpen ? "secondary" : "outline"}
@@ -769,7 +850,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             aria-label={tab.table}
             aria-busy={loading}
             aria-rowcount={totalRowCount + 1}
-            aria-colcount={columns.length + 1}
+            aria-colcount={displayColumns.length + 1}
           >
             <div
               style={{
@@ -788,7 +869,10 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                 }}
               >
                 {columnVirtualizer.getVirtualItems().map((virtual) => {
-                  const column = columns[virtual.index - 1];
+                  const displayEntry = displayColumns[virtual.index - 1];
+                  const column = displayEntry?.column;
+                  const rawColIdx = displayEntry?.rawIndex ?? -1;
+                  const isPinned = Boolean(displayEntry?.pinned);
                   const spec = request.sorts?.find(
                     (item) => item.column === column?.name,
                   );
@@ -808,7 +892,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                             : "ascending"
                           : undefined
                       }
-                      className="grid-header-cell"
+                      className={`grid-header-cell${isPinned ? " bg-primary/5" : ""}`}
                       style={{
                         position: "absolute",
                         left: virtual.start,
@@ -823,7 +907,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                             !!page?.foreignKeys.some((fk) =>
                               fk.columns.includes(column.name),
                             );
-                          const headerTooltip = `${column.name} · ${column.dataType}${column.nullable ? "" : " NOT NULL"}${column.isPrimaryKey ? " · PK" : ""}${isFk ? " · FK" : ""} — Click to sort; Shift+Click adds a sort column`;
+                          const headerTooltip = `${column.name} · ${column.dataType}${column.nullable ? "" : " NOT NULL"}${column.isPrimaryKey ? " · PK" : ""}${isFk ? " · FK" : ""}${isPinned ? " · Pinned" : ""} — Click to sort; Shift+Click adds a sort column`;
                           return (
                             <>
                               <button
@@ -832,6 +916,13 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                 aria-label={`Sort ${column.name}`}
                                 onClick={(event) => sort(column, event.shiftKey)}
                               >
+                                {isPinned && (
+                                  <Pin
+                                    size={10}
+                                    aria-hidden="true"
+                                    className="shrink-0 text-primary"
+                                  />
+                                )}
                                 {column.isPrimaryKey && (
                                   <KeyRound
                                     size={11}
@@ -872,11 +963,10 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                 onClick={(event) => event.stopPropagation()}
                                 onDoubleClick={(event) => {
                                   event.stopPropagation();
-                                  const colIdx = virtual.index - 1;
                                   const samples = (page?.rows ?? [])
                                     .slice(0, 100)
                                     .map((r) => {
-                                      const cell = r[colIdx];
+                                      const cell = r[rawColIdx];
                                       return cell ? cellText(cell) : "";
                                     });
                                   autoFitColumn(
@@ -947,8 +1037,10 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                     {columnVirtualizer
                       .getVirtualItems()
                       .map((virtualColumn) => {
-                        const colIndex = virtualColumn.index - 1;
-                        const column = columns[colIndex];
+                        const displayEntry = displayColumns[virtualColumn.index - 1];
+                        const colIndex = displayEntry?.rawIndex ?? -1;
+                        const column = displayEntry?.column;
+                        const isPinned = Boolean(displayEntry?.pinned);
                         const style = {
                           position: "absolute" as const,
                           left: virtualColumn.start,
@@ -1022,7 +1114,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                               !!column.isGenerated ||
                               value.kind === "binary"
                             }
-                            className={`grid-cell ${changed ? "modified" : ""} ${selected ? "selected" : ""} ${active ? "editing" : ""}`}
+                            className={`grid-cell ${changed ? "modified" : ""} ${selected ? "selected" : ""} ${active ? "editing" : ""} ${isPinned ? "bg-primary/[0.03]" : ""}`}
                             style={style}
                             onClick={() =>
                               setSelectedCell({ row: rowIndex, column: colIndex })
@@ -1379,6 +1471,32 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
               </Button>
             </div>
             <div className="flex items-center gap-2.5 justify-self-end">
+              {activeColStats && (
+                <span
+                  role="status"
+                  aria-label="Column quick statistics"
+                  className="hidden items-center gap-2 rounded border border-border bg-muted/40 px-2 py-0.5 font-mono text-[11px] text-muted-foreground lg:inline-flex"
+                  title={`Quick stats for ${activeColStats.columnName} (${activeColStats.scope})`}
+                >
+                  <strong className="font-medium text-foreground">
+                    {activeColStats.columnName}
+                  </strong>
+                  <span>n={activeColStats.stats.count}</span>
+                  {activeColStats.stats.nullCount > 0 && (
+                    <span>null={activeColStats.stats.nullCount}</span>
+                  )}
+                  {activeColStats.stats.sum !== null && (
+                    <>
+                      <span>sum={formatStatNumber(activeColStats.stats.sum)}</span>
+                      <span>avg={formatStatNumber(activeColStats.stats.avg!)}</span>
+                      <span>
+                        min={formatStatNumber(activeColStats.stats.min!)}/max=
+                        {formatStatNumber(activeColStats.stats.max!)}
+                      </span>
+                    </>
+                  )}
+                </span>
+              )}
               {page && !editable && (
                 <span className="read-only-badge">
                   {connection?.readOnly

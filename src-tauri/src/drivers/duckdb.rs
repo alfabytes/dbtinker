@@ -362,6 +362,29 @@ fn fetch_duckdb_table_structure(
         }
     }
 
+    // Detect PRIMARY KEY columns via duckdb_constraints()
+    let mut pk_cols: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT UNNEST(constraint_column_names) \
+         FROM duckdb_constraints() \
+         WHERE schema_name = ? AND table_name = ? AND constraint_type = 'PRIMARY KEY'",
+    ) {
+        if let Ok(mut rows) = stmt.query([schema_name, table]) {
+            while let Ok(Some(row)) = rows.next() {
+                if let Ok(col) = row.get::<_, String>(0) {
+                    if !pk_cols.contains(&col) {
+                        pk_cols.push(col);
+                    }
+                }
+            }
+        }
+    }
+    for col in &mut columns {
+        if pk_cols.iter().any(|pk| pk == &col.name) {
+            col.is_primary_key = true;
+        }
+    }
+
     let mut ddl: Option<String> = None;
     let mut is_view = false;
     if let Ok(mut stmt) = conn.prepare(
@@ -537,6 +560,7 @@ impl DatabaseDriver for DuckdbDriver {
 
     async fn fetch_table_page(&self, req: &TablePageRequest) -> Result<TablePage, AppError> {
         let req_cloned = req.clone();
+        let read_only = self.read_only;
         self.worker
             .run(move |conn| {
                 let structure = fetch_duckdb_table_structure(
@@ -571,20 +595,56 @@ impl DatabaseDriver for DuckdbDriver {
                     .query(params_from_iter(select_params.iter()))
                     .map_err(duck_err)?;
 
+                let primary_key: Vec<String> = structure
+                    .columns
+                    .iter()
+                    .filter(|c| c.is_primary_key)
+                    .map(|c| c.name.clone())
+                    .collect();
+                let pk_indices: Vec<(usize, String)> = primary_key
+                    .iter()
+                    .filter_map(|pk_name| {
+                        structure
+                            .columns
+                            .iter()
+                            .position(|c| &c.name == pk_name)
+                            .map(|idx| (idx, pk_name.clone()))
+                    })
+                    .collect();
+
                 let col_count = structure.columns.len();
                 let mut rows = Vec::new();
+                let mut row_keys = Vec::new();
                 while let Some(row) = raw_rows.next().map_err(duck_err)? {
-                    let cells = read_row_cells(row, col_count)?
+                    let full_cells = read_row_cells(row, col_count)?;
+                    let row_key: Vec<(String, CellValue)> = pk_indices
+                        .iter()
+                        .filter_map(|(idx, name)| {
+                            full_cells.get(*idx).map(|cell| (name.clone(), cell.clone()))
+                        })
+                        .collect();
+                    let display_cells = full_cells
                         .iter()
                         .map(truncate_cell_for_page)
                         .collect();
-                    rows.push(cells);
+                    rows.push(display_cells);
+                    row_keys.push(row_key);
                 }
 
-                let row_keys = vec![Vec::new(); rows.len()];
+                let editable =
+                    !read_only && structure.kind != ObjectKind::View && !primary_key.is_empty();
+                let read_only_reason = if editable {
+                    None
+                } else if read_only {
+                    Some("read_only_connection".into())
+                } else if structure.kind == ObjectKind::View {
+                    Some("view".into())
+                } else {
+                    Some("no_primary_key".into())
+                };
                 Ok(TablePage {
                     columns: structure.columns,
-                    primary_key: Vec::new(),
+                    primary_key,
                     foreign_keys: Vec::new(),
                     rows,
                     row_keys,
@@ -592,12 +652,8 @@ impl DatabaseDriver for DuckdbDriver {
                     page_size: req_cloned.page_size,
                     total_rows,
                     total_rows_estimated: false,
-                    editable: false,
-                    read_only_reason: Some(if structure.kind == ObjectKind::View {
-                        "view".into()
-                    } else {
-                        "no_primary_key".into()
-                    }),
+                    editable,
+                    read_only_reason,
                 })
             })
             .await
@@ -1085,7 +1141,7 @@ mod tests {
             .execute_statements(
                 "e1",
                 vec![
-                    "CREATE TABLE metrics (id INTEGER, name VARCHAR, score DOUBLE)".into(),
+                    "CREATE TABLE metrics (id INTEGER PRIMARY KEY, name VARCHAR, score DOUBLE)".into(),
                     "INSERT INTO metrics VALUES (1, 'alpha', 98.5), (2, 'beta', 87.0)".into(),
                     "SELECT id, name, score FROM metrics ORDER BY id".into(),
                 ],
@@ -1119,6 +1175,22 @@ mod tests {
             .unwrap();
         assert_eq!(page.total_rows, Some(2));
         assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.primary_key, vec!["id"]);
+        assert!(page.editable);
+        assert_eq!(page.row_keys.len(), 2);
+
+        let summary = driver
+            .commit_staged_changes(
+                Some("main"),
+                "metrics",
+                &[StagedOp::Update {
+                    pk: page.row_keys[0].clone(),
+                    changes: vec![("name".into(), CellValue::text_from_str("alpha_updated"))],
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.updated, 1);
 
         driver.disconnect().await.unwrap();
     }

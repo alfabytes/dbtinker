@@ -1,6 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer, type Rect } from "@tanstack/react-virtual";
 import { save } from "@tauri-apps/plugin-dialog";
+import { BarChart3, GitBranch, Table2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,6 +30,9 @@ import {
 import { CellRenderer } from "../DataGrid/CellRenderer";
 import { cellText, errorText } from "../DataGrid/cells";
 import { useColumnWidths } from "../DataGrid/useColumnWidths";
+import { parseExplainResult } from "../../lib/explain-plan";
+import { ExplainPlanView } from "./ExplainPlanView";
+import { detectNumericColumns, ResultChart } from "./ResultChart";
 import "../DataGrid/data-grid.css";
 
 function formatSqlError(error: AppError | string): string {
@@ -409,6 +413,26 @@ export function ResultPane({
   const [inspector, setInspector] =
     useState<Omit<CellInspectorPopoverProps, "onClose">>();
   const [exportResultId, setExportResultId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"table" | "chart" | "plan">("table");
+
+  const activeResult =
+    subTab.kind === "result" ? rowResults[subTab.index] : undefined;
+
+  const parsedPlan = useMemo(
+    () =>
+      isExplain && activeResult ? parseExplainResult(activeResult, engine) : null,
+    [isExplain, activeResult, engine],
+  );
+  const canChart = useMemo(
+    () =>
+      Boolean(
+        activeResult &&
+          !isExplain &&
+          activeResult.rows.length > 0 &&
+          detectNumericColumns(activeResult).length > 0,
+      ),
+    [activeResult, isExplain],
+  );
 
   useEffect(() => {
     setInspector(undefined);
@@ -427,6 +451,14 @@ export function ResultPane({
     }
   }, [batch]);
 
+  useEffect(() => {
+    if (isExplain && parsedPlan) {
+      setViewMode("plan");
+    } else {
+      setViewMode("table");
+    }
+  }, [batch, isExplain, parsedPlan]);
+
   if (!batch && !topError && !statusNote) {
     return (
       <div className="sql-result-pane sql-result-empty">
@@ -438,8 +470,6 @@ export function ResultPane({
     );
   }
 
-  const activeResult =
-    subTab.kind === "result" ? rowResults[subTab.index] : undefined;
   const alertMessage = topError
     ? formatSqlError(topError)
     : subTab.kind !== "messages" && failedStatement?.error
@@ -518,6 +548,58 @@ export function ResultPane({
             <span className="bar-spacer" />
             {activeResult ? (
               <>
+                {parsedPlan && (
+                  <div className="flex items-center gap-0.5 rounded-md border border-border p-0.5">
+                    <Button
+                      type="button"
+                      variant={viewMode === "plan" ? "secondary" : "ghost"}
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      aria-pressed={viewMode === "plan"}
+                      onClick={() => setViewMode("plan")}
+                    >
+                      <GitBranch size={11} aria-hidden="true" />
+                      Plan
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={viewMode === "table" ? "secondary" : "ghost"}
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      aria-pressed={viewMode === "table"}
+                      onClick={() => setViewMode("table")}
+                    >
+                      <Table2 size={11} aria-hidden="true" />
+                      Raw
+                    </Button>
+                  </div>
+                )}
+                {canChart && (
+                  <div className="flex items-center gap-0.5 rounded-md border border-border p-0.5">
+                    <Button
+                      type="button"
+                      variant={viewMode === "table" ? "secondary" : "ghost"}
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      aria-pressed={viewMode === "table"}
+                      onClick={() => setViewMode("table")}
+                    >
+                      <Table2 size={11} aria-hidden="true" />
+                      Table
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={viewMode === "chart" ? "secondary" : "ghost"}
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      aria-pressed={viewMode === "chart"}
+                      onClick={() => setViewMode("chart")}
+                    >
+                      <BarChart3 size={11} aria-hidden="true" />
+                      Chart
+                    </Button>
+                  </div>
+                )}
                 <span className="muted">
                   {activeResult.rows.length.toLocaleString()} rows ·{" "}
                   {activeResult.elapsedMs}ms
@@ -574,17 +656,26 @@ export function ResultPane({
                   )}
                 </div>
               )}
-              <ResultGrid
-                key={
-                  activeResult.resultId ??
-                  `result-${subTab.kind === "result" ? subTab.index : 0}`
-                }
-                result={activeResult}
-                label={`Result ${(subTab.kind === "result" ? subTab.index : 0) + 1}`}
-                onInspectCell={(value, rowIdx, colIdx) =>
-                  openInspector(activeResult.resultId, value, rowIdx, colIdx)
-                }
-              />
+              {viewMode === "plan" && parsedPlan ? (
+                <ExplainPlanView plan={parsedPlan} />
+              ) : viewMode === "chart" && canChart ? (
+                <ResultChart
+                  key={`chart-${activeResult.resultId ?? (subTab.kind === "result" ? subTab.index : 0)}`}
+                  result={activeResult}
+                />
+              ) : (
+                <ResultGrid
+                  key={
+                    activeResult.resultId ??
+                    `result-${subTab.kind === "result" ? subTab.index : 0}`
+                  }
+                  result={activeResult}
+                  label={`Result ${(subTab.kind === "result" ? subTab.index : 0) + 1}`}
+                  onInspectCell={(value, rowIdx, colIdx) =>
+                    openInspector(activeResult.resultId, value, rowIdx, colIdx)
+                  }
+                />
+              )}
             </>
           ) : (
             <div className="sql-messages-view">
