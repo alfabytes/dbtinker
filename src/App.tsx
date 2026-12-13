@@ -61,7 +61,13 @@ import {
   openRedisKeyTab,
   openRedisPubSubTab,
 } from "./components/Redis/redis-tree";
-import { openMonitorTab } from "./components/Monitor/MonitorTab";
+import {
+  openErDiagramTab,
+  openMonitorTab,
+  openSchemaDiffTab,
+} from "./lib/tab-openers";
+import { SettingsModal } from "./components/Settings/SettingsModal";
+import { ShortcutsModal } from "./components/Settings/ShortcutsModal";
 import { MongoSidebar } from "./components/Mongo/MongoSidebar";
 import {
   openMongoCollectionTab,
@@ -80,8 +86,6 @@ import { DropDatabaseModal } from "./components/DdlModals/DropDatabaseModal";
 import { CreateTableModal } from "./components/DdlModals/CreateTableModal";
 import { CreateStatementModal } from "./components/DdlModals/CreateStatementModal";
 import { SqlDumpModal } from "./components/DdlModals/SqlDumpModal";
-import { openErDiagramTab } from "./components/ErDiagram/ErDiagramTab";
-import { openSchemaDiffTab } from "./components/SchemaDiff/SchemaDiffTab";
 import { ExportModal } from "./components/DataGrid/ExportModal";
 import {
   TableActionModal,
@@ -172,6 +176,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [pickerModal, setPickerModal] = useState<"type" | "url" | null>(null);
   const [editor, setEditor] = useState<ConnectionEditorState>();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paletteRedisKeys, setPaletteRedisKeys] = useState<
     { key: string; keyType: string }[]
   >([]);
@@ -743,6 +749,14 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         event.preventDefault();
         closeActive();
       }
+      if (event.key === ",") {
+        event.preventDefault();
+        setSettingsOpen(true);
+      }
+      if (event.key === "/") {
+        event.preventDefault();
+        setShortcutsOpen(true);
+      }
     }
     document.addEventListener("keydown", keydown);
     return () => {
@@ -1035,6 +1049,18 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       onSelect: () => useQueryLogStore.getState().toggle(),
     },
     { id: "theme", label: "Toggle Theme", onSelect: toggleTheme },
+    {
+      id: "settings",
+      label: "Open Settings (⌘,)",
+      detail: "preferences & AI",
+      onSelect: () => setSettingsOpen(true),
+    },
+    {
+      id: "shortcuts",
+      label: "Keyboard Shortcuts (⌘/)",
+      detail: "help",
+      onSelect: () => setShortcutsOpen(true),
+    },
     { id: "refresh", label: "Refresh Schema", onSelect: () => void refresh() },
     {
       id: "connection",
@@ -1293,6 +1319,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           }
         })();
       }}
+      onOpenSettings={() => setSettingsOpen(true)}
       onToggleTheme={toggleTheme}
       onDismissNotice={() => setNotice("")}
     />
@@ -1358,6 +1385,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                     }
                   }}
                   onSearch={() => setPaletteOpen(true)}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  onOpenShortcuts={() => setShortcutsOpen(true)}
                   onToggleTheme={toggleTheme}
                   onToggleSidebar={toggleSidebar}
                 />
@@ -1982,6 +2011,12 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           }}
           onClose={() => setDdlModal(null)}
         />
+      )}
+      {settingsOpen && (
+        <SettingsModal onClose={() => setSettingsOpen(false)} />
+      )}
+      {shortcutsOpen && (
+        <ShortcutsModal onClose={() => setShortcutsOpen(false)} />
       )}
       <Toaster />
     </div>

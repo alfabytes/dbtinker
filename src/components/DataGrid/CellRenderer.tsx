@@ -1,4 +1,8 @@
 import type { CellValue } from "../../lib/ipc";
+import {
+  formatTemporalDisplay,
+  useSettingsStore,
+} from "../../state/settings";
 import { cellText, isTruncated } from "./cells";
 
 export interface CellRendererProps {
@@ -7,9 +11,17 @@ export interface CellRendererProps {
   onInspect?: () => void;
 }
 export function CellRenderer({ value, onInspect }: CellRendererProps) {
-  const text = cellText(value);
+  const timestampDisplay = useSettingsStore((s) => s.timestampDisplay);
+  const rawText = cellText(value);
+  const text =
+    value.kind === "temporal"
+      ? formatTemporalDisplay(rawText, timestampDisplay)
+      : rawText;
   return (
-    <span className={`cell-value cell-${value.kind}`}>
+    <span
+      className={`cell-value cell-${value.kind}`}
+      title={value.kind === "temporal" && text !== rawText ? rawText : undefined}
+    >
       <span className="cell-text">
         {value.kind === "text" && text === "" ? (
           <span className="cell-empty">""</span>

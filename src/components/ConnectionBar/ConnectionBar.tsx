@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Keyboard,
   LockKeyhole,
   MoreHorizontal,
   PanelLeft,
   Search,
+  Settings,
   ShieldAlert,
   SunMoon,
 } from "lucide-react";
@@ -22,6 +24,8 @@ export function ConnectionBar({
   onDropDatabase,
   onDisconnect,
   onSearch,
+  onOpenSettings,
+  onOpenShortcuts,
   onToggleTheme,
   onToggleSidebar,
 }: {
@@ -34,6 +38,8 @@ export function ConnectionBar({
   onDropDatabase?: () => void;
   onDisconnect: () => void;
   onSearch: () => void;
+  onOpenSettings?: () => void;
+  onOpenShortcuts?: () => void;
   onToggleTheme: () => void;
   onToggleSidebar: () => void;
 }) {
@@ -214,6 +220,32 @@ export function ConnectionBar({
           <span>Search</span>
           <kbd>⌘ / Ctrl K</kbd>
         </Button>
+        {onOpenShortcuts && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="icon-button"
+            onClick={onOpenShortcuts}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (⌘/)"
+          >
+            <Keyboard size={15} />
+          </Button>
+        )}
+        {onOpenSettings && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="icon-button"
+            onClick={onOpenSettings}
+            aria-label="Settings"
+            title="Settings (⌘,)"
+          >
+            <Settings size={15} />
+          </Button>
+        )}
         <Button
           type="button"
           variant="ghost"

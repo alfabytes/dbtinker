@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { lazy, Suspense, useRef, type ReactNode } from "react";
 import { Database } from "lucide-react";
 import type {
   DefinitionTab,
@@ -24,13 +24,32 @@ import { DefinitionView } from "../DefinitionView/DefinitionView";
 import { SqlEditorTab } from "../SqlEditor/SqlEditorTab";
 import { RedisKeyTab } from "../Redis/RedisKeyTab";
 import { RedisConsoleTab } from "../Redis/RedisConsoleTab";
-import { RedisInfoTab } from "../Redis/RedisInfoTab";
-import { RedisPubSubTab } from "../Redis/RedisPubSubTab";
-import { MonitorTab } from "../Monitor/MonitorTab";
-import { ErDiagramTab } from "../ErDiagram/ErDiagramTab";
-import { SchemaDiffTab } from "../SchemaDiff/SchemaDiffTab";
-import { MongoCollectionTab } from "../Mongo/MongoCollectionTab";
-import { MongoConsoleTab } from "../Mongo/MongoConsoleTab";
+
+const RedisInfoTab = lazy(() =>
+  import("../Redis/RedisInfoTab").then((m) => ({ default: m.RedisInfoTab })),
+);
+const RedisPubSubTab = lazy(() =>
+  import("../Redis/RedisPubSubTab").then((m) => ({ default: m.RedisPubSubTab })),
+);
+const MonitorTab = lazy(() =>
+  import("../Monitor/MonitorTab").then((m) => ({ default: m.MonitorTab })),
+);
+const ErDiagramTab = lazy(() =>
+  import("../ErDiagram/ErDiagramTab").then((m) => ({ default: m.ErDiagramTab })),
+);
+const SchemaDiffTab = lazy(() =>
+  import("../SchemaDiff/SchemaDiffTab").then((m) => ({ default: m.SchemaDiffTab })),
+);
+const MongoCollectionTab = lazy(() =>
+  import("../Mongo/MongoCollectionTab").then((m) => ({
+    default: m.MongoCollectionTab,
+  })),
+);
+const MongoConsoleTab = lazy(() =>
+  import("../Mongo/MongoConsoleTab").then((m) => ({
+    default: m.MongoConsoleTab,
+  })),
+);
 
 export interface WorkspaceSlots {
   table?: (tab: TableTab) => ReactNode;
@@ -267,7 +286,17 @@ function WorkspaceNode({
         <DefinitionView key={tab.id} tab={tab} />
       );
     return (
-      rendered ?? (
+      rendered ? (
+        <Suspense
+          fallback={
+            <div className="pane-placeholder">
+              <p className="text-xs text-muted-foreground">Loading view…</p>
+            </div>
+          }
+        >
+          {rendered}
+        </Suspense>
+      ) : (
         <div className="pane-placeholder">
           <Database size={25} strokeWidth={1.3} />
           <strong>{tab.title}</strong>

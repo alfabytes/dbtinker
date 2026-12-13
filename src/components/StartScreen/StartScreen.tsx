@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Sun,
   Trash2,
   Upload,
@@ -44,6 +45,7 @@ export interface StartScreenProps {
   onDeleteProfile: (profileId: string) => void;
   onImportProfiles?: () => void;
   onExportProfiles?: () => void;
+  onOpenSettings?: () => void;
   onToggleTheme: () => void;
   onDismissNotice: () => void;
 }
@@ -122,6 +124,7 @@ export function StartScreen({
   onDeleteProfile,
   onImportProfiles,
   onExportProfiles,
+  onOpenSettings,
   onToggleTheme,
   onDismissNotice,
 }: StartScreenProps) {
@@ -447,17 +450,32 @@ export function StartScreen({
         </div>
 
         <footer className="start-sidebar-footer flex items-center justify-between gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="icon-button"
-            aria-label="Toggle theme"
-            title="Toggle theme"
-            onClick={onToggleTheme}
-          >
-            {resolvedTheme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-          </Button>
+          <div className="flex items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="icon-button"
+              aria-label="Toggle theme"
+              title="Toggle theme"
+              onClick={onToggleTheme}
+            >
+              {resolvedTheme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+            </Button>
+            {onOpenSettings && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="icon-button"
+                aria-label="Settings"
+                title="Settings (⌘,)"
+                onClick={onOpenSettings}
+              >
+                <Settings size={14} />
+              </Button>
+            )}
+          </div>
           {(onImportProfiles || onExportProfiles) && (
             <div className="flex items-center gap-0.5">
               {onImportProfiles && (

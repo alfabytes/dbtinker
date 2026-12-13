@@ -36,6 +36,7 @@ import {
 } from "../../lib/ipc";
 import { resolveTheme, watchTheme, type Theme } from "../../lib/themes";
 import { useConnectionsStore } from "../../state/connections";
+import { useSettingsStore } from "../../state/settings";
 import { useWorkspaceStore } from "../../state/workspace";
 import { toast } from "../../state/toast";
 import { errorText } from "../DataGrid/cells";
@@ -60,7 +61,7 @@ import { buildSchemaContextForAi } from "../../lib/ai-assistant";
 import "./sql-editor.css";
 
 const SCRATCHPAD_DEBOUNCE_MS = 150;
-const DEFAULT_ROW_LIMIT = 1_000;
+const getDefaultRowLimit = () => useSettingsStore.getState().defaultRowLimit;
 const EXPANDED_ROW_LIMIT = 10_000;
 
 const setErrorLineEffect = StateEffect.define<number | null>();
@@ -114,6 +115,7 @@ function buildEditorTheme(theme: Theme) {
       ".cm-content": {
         caretColor: "var(--text)",
         padding: "8px 0",
+        fontSize: "var(--editor-font-size, 13px)",
       },
       ".cm-cursor, .cm-dropCursor": {
         borderLeftColor: "var(--text)",
@@ -423,7 +425,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
 
   async function executeSpec(
     spec: LastRunSpec,
-    rowLimit = DEFAULT_ROW_LIMIT,
+    rowLimit = getDefaultRowLimit(),
     options?: { isExplain?: boolean },
   ) {
     const connectionId = currentTab.connectionId;
@@ -575,7 +577,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
         cursorOffset: sel.head,
         selection,
       };
-      dispatchWithGuards(spec, DEFAULT_ROW_LIMIT);
+      dispatchWithGuards(spec, getDefaultRowLimit());
       return;
     }
     runScript();
@@ -588,7 +590,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
       mode: "script",
       sql: view.state.doc.toString(),
     };
-    dispatchWithGuards(spec, DEFAULT_ROW_LIMIT);
+    dispatchWithGuards(spec, getDefaultRowLimit());
   }
 
   async function openSqlFile() {
@@ -662,7 +664,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
       const explainSql = buildExplainStatement(targetSql, connection?.engine);
       const spec: LastRunSpec = { mode: "script", sql: explainSql };
       runtime.lastRun = spec;
-      void executeSpec(spec, DEFAULT_ROW_LIMIT, { isExplain: true });
+      void executeSpec(spec, getDefaultRowLimit(), { isExplain: true });
     } catch (reason) {
       toast.error(errorText(reason));
     }
@@ -670,7 +672,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
 
   function runSessionControl(statement: "COMMIT" | "ROLLBACK") {
     if (runtime.activeExecId) return;
-    void executeSpec({ mode: "script", sql: statement }, DEFAULT_ROW_LIMIT);
+    void executeSpec({ mode: "script", sql: statement }, getDefaultRowLimit());
   }
 
   function cancelExecution() {
