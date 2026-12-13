@@ -633,7 +633,7 @@ export function ResultPane({
                     aria-selected={selected}
                     className={
                       selected
-                        ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                        ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[var(--accent)] dark:hover:bg-primary/28"
                         : undefined
                     }
                     onClick={() => setSubTab({ kind: "result", index: idx })}
@@ -652,7 +652,7 @@ export function ResultPane({
                 aria-selected={subTab.kind === "messages"}
                 className={
                   subTab.kind === "messages"
-                    ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                    ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[var(--accent)] dark:hover:bg-primary/28"
                     : undefined
                 }
                 onClick={() => setSubTab({ kind: "messages" })}

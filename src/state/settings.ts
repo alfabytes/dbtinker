@@ -71,12 +71,8 @@ export function applySettingsToDocument(settings: AppSettings) {
   root.style.setProperty("--editor-font-size", `${settings.editorFontSize}px`);
   if (settings.accentColor.toLowerCase() !== DEFAULT_SETTINGS.accentColor) {
     root.style.setProperty("--primary", settings.accentColor);
-    root.style.setProperty("--ring", settings.accentColor);
-    root.style.setProperty("--selection", settings.accentColor);
   } else {
     root.style.removeProperty("--primary");
-    root.style.removeProperty("--ring");
-    root.style.removeProperty("--selection");
   }
 }
 

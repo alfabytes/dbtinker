@@ -42,7 +42,7 @@ const SOURCE_STYLE: Record<
   grid: {
     label: "GRID",
     className:
-      "bg-primary/15 text-primary dark:bg-primary/25 dark:text-[#d084ff]",
+      "bg-primary/15 text-primary dark:bg-primary/25 dark:text-[var(--accent)]",
   },
   sql: {
     label: "SQL",

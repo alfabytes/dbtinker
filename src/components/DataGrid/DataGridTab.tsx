@@ -969,7 +969,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                   <Link2
                                     size={11}
                                     aria-hidden="true"
-                                    className="shrink-0 text-[#8c0dce] dark:text-[#c064f5]"
+                                    className="shrink-0 text-[var(--accent)]"
                                   />
                                 )}
                                 <ColumnTypeIcon dataType={column.dataType} />
@@ -1406,7 +1406,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             aria-selected={view === "data"}
             className={
               view === "data"
-                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[var(--accent)] dark:hover:bg-primary/28"
                 : undefined
             }
             onClick={() => {
@@ -1434,7 +1434,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             aria-selected={view === "structure"}
             className={
               view === "structure"
-                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[#d084ff] dark:hover:bg-primary/28"
+                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/22 dark:text-[var(--accent)] dark:hover:bg-primary/28"
                 : undefined
             }
             onClick={() => {

@@ -20,7 +20,7 @@ function connectionTileColor(connection: ActiveConnection): string {
   if (connection.engine === "duckdb") return "#eab308";
   if (connection.engine === "redis") return "#dc2626";
   if (connection.engine === "mongo") return "#16a34a";
-  return "#8c0dce";
+  return "var(--primary)";
 }
 
 export interface ConnectionRailProps {

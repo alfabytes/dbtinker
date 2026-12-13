@@ -17,7 +17,7 @@ import { toast } from "../../state/toast";
 export type ChartKind = "bar" | "line" | "area" | "pie";
 
 const SERIES_COLORS = [
-  "#8c0dce",
+  "var(--primary)",
   "#6366f1",
   "#10b981",
   "#f59e0b",
@@ -304,7 +304,7 @@ export function ResultChart({ result }: { result: StatementResult }) {
                         width={barW}
                         height={barH}
                         rx={3}
-                        fill="#8c0dce"
+                        fill="var(--primary)"
                       >
                         <title>
                           {p.label}: {p.value.toLocaleString()}
@@ -344,18 +344,18 @@ export function ResultChart({ result }: { result: StatementResult }) {
                 return (
                   <g>
                     {chartType === "area" && areaPath && (
-                      <path d={areaPath} fill="#8c0dce" fillOpacity="0.2" />
+                      <path d={areaPath} fill="var(--primary)" fillOpacity="0.2" />
                     )}
                     <path
                       d={linePath}
                       fill="none"
-                      stroke="#8c0dce"
+                      stroke="var(--primary)"
                       strokeWidth="2.2"
                       strokeLinejoin="round"
                     />
                     {coords.map((c, idx) => (
                       <g key={idx}>
-                        <circle cx={c.x} cy={c.y} r="3.5" fill="#8c0dce">
+                        <circle cx={c.x} cy={c.y} r="3.5" fill="var(--primary)">
                           <title>
                             {c.label}: {c.value.toLocaleString()}
                           </title>

@@ -101,11 +101,11 @@ const errorLineField = StateField.define<DecorationSet>({
 function buildEditorTheme(theme: Theme) {
   const isDark = theme === "dark";
   const focusedSelection = isDark
-    ? "rgba(168, 85, 247, 0.45)"
-    : "rgba(140, 13, 206, 0.24)";
+    ? "color-mix(in srgb, var(--primary) 42%, transparent)"
+    : "color-mix(in srgb, var(--primary) 24%, transparent)";
   const unfocusedSelection = isDark
-    ? "rgba(168, 85, 247, 0.28)"
-    : "rgba(140, 13, 206, 0.14)";
+    ? "color-mix(in srgb, var(--primary) 26%, transparent)"
+    : "color-mix(in srgb, var(--primary) 14%, transparent)";
   return EditorView.theme(
     {
       "&": {

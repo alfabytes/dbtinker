@@ -25,7 +25,7 @@
   --destructive-foreground: #ffffff;
   --border: #e4e4e7;
   --input: #e4e4e7;
-  --ring: #8c0dce;
+  --ring: var(--primary);
   --radius: 0.5rem;
 
   /* Legacy app tokens */
@@ -36,9 +36,9 @@
   --muted: var(--muted-foreground);
   --hover: #f4f4f5;
   --accent: var(--primary);
-  --accent-soft: color-mix(in srgb, #8c0dce 10%, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--primary) 10%, #ffffff);
   --focus: var(--ring);
-  --selection: #8c0dce;
+  --selection: var(--primary);
   --row-alt: #f4f4f6;
   --grid-header-bg: #e5e5ea;
 }
@@ -65,7 +65,7 @@
   --destructive-foreground: #ffffff;
   --border: #2e2e36;
   --input: #34343e;
-  --ring: #a855f7;
+  --ring: color-mix(in srgb, var(--primary) 82%, white);
 
   /* Legacy app tokens */
   --bg: var(--background);
@@ -74,10 +74,10 @@
   --text: var(--foreground);
   --muted: var(--muted-foreground);
   --hover: #2a2a32;
-  --accent: #b455f7;
-  --accent-soft: color-mix(in srgb, #8c0dce 18%, #1d1d21);
+  --accent: color-mix(in srgb, var(--primary) 72%, white);
+  --accent-soft: color-mix(in srgb, var(--primary) 18%, #1d1d21);
   --focus: var(--ring);
-  --selection: #8c0dce;
+  --selection: var(--primary);
   --row-alt: #1e1e24;
   --grid-header-bg: #2b2b33;
 }

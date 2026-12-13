@@ -259,6 +259,10 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
           .replaceAll(">", "&gt;")
           .replaceAll('"', "&quot;");
 
+      const edgeColor =
+        getComputedStyle(document.documentElement)
+          .getPropertyValue("--primary")
+          .trim() || "#8c0dce";
       const edgePaths = edges
         .map((edge) => {
           const src = nodes[edge.fromTable];
@@ -280,7 +284,7 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
           const curve = Math.max(48, Math.abs(dx - sx) * 0.45);
           const c1x = goRight ? sx + curve : sx - curve;
           const c2x = goRight ? dx - curve : dx + curve;
-          return `<path d="M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${dy}, ${dx} ${dy}" fill="none" stroke="#8C0DCE" stroke-opacity="0.7" stroke-width="1.75"/>`;
+          return `<path d="M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${dy}, ${dx} ${dy}" fill="none" stroke="${edgeColor}" stroke-opacity="0.7" stroke-width="1.75"/>`;
         })
         .join("\n  ");
 
@@ -616,7 +620,7 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
                     <path
                       d={path}
                       fill="none"
-                      stroke={isHovered ? "#a855f7" : "var(--primary)"}
+                      stroke={isHovered ? "var(--accent)" : "var(--primary)"}
                       strokeOpacity={isHovered ? 1 : 0.55}
                       strokeWidth={isHovered ? 2.5 : 1.75}
                     />
