@@ -392,6 +392,31 @@ export interface MongoCommandResult {
   outputJson: string;
   elapsedMs: number;
 }
+
+export type AiProvider = 'ollama' | 'openai' | 'anthropic' | 'gemini';
+
+export interface AiConfigStatus {
+  provider: AiProvider;
+  model: string;
+  baseUrl?: string | null;
+  hasApiKey: boolean;
+}
+
+export interface AiQueryRequest {
+  mode: 'generate' | 'fix' | 'optimize';
+  engine: Engine;
+  prompt: string;
+  currentQuery?: string | null;
+  errorMessage?: string | null;
+  schemaContext?: string | null;
+}
+
+export interface AiQueryResponse {
+  query: string;
+  explanation: string;
+  provider: AiProvider;
+  model: string;
+}
 export interface QueryLogEntry {
   id: string;
   timestampMs: number;
@@ -694,4 +719,15 @@ export const ipc = {
     invoke<void>('mongo_drop_collection', { connectionId, name }),
   mongoRunCommand: (connectionId: string, commandJson: string) =>
     invoke<MongoCommandResult>('mongo_run_command', { connectionId, commandJson }),
+
+  aiGetConfig: () => invoke<AiConfigStatus>('ai_get_config'),
+  aiSaveConfig: (params: {
+    provider: AiProvider;
+    model: string;
+    baseUrl?: string | null;
+    apiKey?: string | null;
+    clearApiKey?: boolean;
+  }) => invoke<AiConfigStatus>('ai_save_config', params),
+  aiGenerateQuery: (request: AiQueryRequest) =>
+    invoke<AiQueryResponse>('ai_generate_query', { request }),
 };

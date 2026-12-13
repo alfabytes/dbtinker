@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Copy, Play, Terminal, Trash2 } from "lucide-react";
+import { Copy, Play, Sparkles, Terminal, Trash2 } from "lucide-react";
+import { AiPromptBar } from "../AiAssistant/AiPromptBar";
 import {
   ipc,
   type MongoCommandResult,
@@ -25,6 +26,7 @@ export function MongoConsoleTab({ tab }: { tab: MongoConsoleTabModel }) {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<MongoCommandResult | null>(null);
   const [error, setError] = useState("");
+  const [aiOpen, setAiOpen] = useState(false);
 
   async function runCommand() {
     if (!tab.connectionId || running) return;
@@ -97,6 +99,16 @@ export function MongoConsoleTab({ tab }: { tab: MongoConsoleTabModel }) {
           )}
           <Button
             type="button"
+            variant={aiOpen ? "secondary" : "outline"}
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            onClick={() => setAiOpen((v) => !v)}
+          >
+            <Sparkles size={12} />
+            AI
+          </Button>
+          <Button
+            type="button"
             variant="outline"
             size="sm"
             className="h-7 gap-1 px-2 text-xs"
@@ -110,6 +122,16 @@ export function MongoConsoleTab({ tab }: { tab: MongoConsoleTabModel }) {
           </Button>
         </div>
       </div>
+
+      {aiOpen && (
+        <AiPromptBar
+          engine="mongo"
+          currentQuery={commandJson}
+          errorMessage={error || undefined}
+          onReplace={(next) => setCommandJson(next)}
+          onClose={() => setAiOpen(false)}
+        />
+      )}
 
       <div className="border-b border-border p-3">
         <Textarea

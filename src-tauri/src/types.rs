@@ -1021,6 +1021,68 @@ pub struct QueryHistoryEntry {
     pub pinned: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AiProvider {
+    #[default]
+    Ollama,
+    Openai,
+    Anthropic,
+    Gemini,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredAiConfig {
+    #[serde(default)]
+    pub provider: AiProvider,
+    pub model: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+}
+
+impl Default for StoredAiConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProvider::Ollama,
+            model: "qwen2.5-coder:7b".into(),
+            base_url: Some("http://127.0.0.1:11434".into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConfigStatus {
+    pub provider: AiProvider,
+    pub model: String,
+    pub base_url: Option<String>,
+    pub has_api_key: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiQueryRequest {
+    pub mode: String,
+    pub engine: Engine,
+    pub prompt: String,
+    #[serde(default)]
+    pub current_query: Option<String>,
+    #[serde(default)]
+    pub error_message: Option<String>,
+    #[serde(default)]
+    pub schema_context: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiQueryResponse {
+    pub query: String,
+    pub explanation: String,
+    pub provider: AiProvider,
+    pub model: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

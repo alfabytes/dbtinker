@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { AlignLeft, FileSpreadsheet, FolderOpen, GitBranch, Play } from "lucide-react";
+import { AlignLeft, FileSpreadsheet, FolderOpen, GitBranch, Play, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   autocompletion,
@@ -55,6 +55,8 @@ import { SqlParamsModal } from "./SqlParamsModal";
 import { ResultPane } from "./ResultPane";
 import { SaveQueryModal } from "./SaveQueryModal";
 import { buildSqlExtension } from "./schema-completion";
+import { AiPromptBar } from "../AiAssistant/AiPromptBar";
+import { buildSchemaContextForAi } from "../../lib/ai-assistant";
 import "./sql-editor.css";
 
 const SCRATCHPAD_DEBOUNCE_MS = 150;
@@ -1043,6 +1045,62 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     }
   }
 
+  const [aiBar, setAiBar] = useState<{
+    mode: "generate" | "fix" | "optimize";
+    errorMessage?: string;
+    initialPrompt?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    function onAiShortcut(event: KeyboardEvent) {
+      if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.key.toLowerCase() !== "i"
+      ) {
+        return;
+      }
+      const targetElement =
+        event.target instanceof Element
+          ? event.target
+          : (event.target as Node | null)?.parentElement ?? null;
+      if (targetElement?.closest(".sql-editor-tab") !== rootRef.current) {
+        return;
+      }
+      event.preventDefault();
+      setAiBar((prev) => (prev ? null : { mode: "generate" }));
+    }
+    document.addEventListener("keydown", onAiShortcut);
+    return () => document.removeEventListener("keydown", onAiShortcut);
+  }, []);
+
+  function replaceEditorSql(nextSql: string) {
+    const view = viewRef.current;
+    if (view) {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: nextSql },
+      });
+    } else {
+      useWorkspaceStore.getState().updateTab(tab.id, { sql: nextSql });
+    }
+  }
+
+  function appendEditorSql(snippet: string) {
+    const view = viewRef.current;
+    if (view) {
+      const len = view.state.doc.length;
+      const prefix =
+        len > 0 && !view.state.doc.toString().endsWith("\n") ? "\n\n" : "";
+      view.dispatch({
+        changes: { from: len, to: len, insert: `${prefix}${snippet}` },
+      });
+    } else {
+      useWorkspaceStore.getState().updateTab(tab.id, {
+        sql: `${currentTab.sql}\n\n${snippet}`.trimStart(),
+      });
+    }
+  }
+
   const running = runtime.activeExecId !== null;
   const inTransaction = runtime.inTransaction;
   const currentSql = () =>
@@ -1134,6 +1192,21 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
           <span>Open .sql</span>
         </Button>
 
+        <Button
+          type="button"
+          variant={aiBar ? "secondary" : "outline"}
+          size="sm"
+          disabled={running}
+          title="Ask AI assistant (⌘I) — sends schema metadata only"
+          onClick={() =>
+            setAiBar((prev) => (prev ? null : { mode: "generate" }))
+          }
+        >
+          <Sparkles size={12} aria-hidden="true" />
+          <span>AI</span>
+          <kbd className="ml-0.5 text-[10px] opacity-70">⌘I</kbd>
+        </Button>
+
         {connection?.engine === "duckdb" && (
           <Button
             type="button"
@@ -1198,6 +1271,20 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
         </button>
       </div>
 
+      {aiBar && connection && (
+        <AiPromptBar
+          engine={connection.engine}
+          mode={aiBar.mode}
+          initialPrompt={aiBar.initialPrompt}
+          currentQuery={currentSql()}
+          errorMessage={aiBar.errorMessage}
+          schemaContext={buildSchemaContextForAi(schemaTree)}
+          onReplace={replaceEditorSql}
+          onInsert={appendEditorSql}
+          onClose={() => setAiBar(null)}
+        />
+      )}
+
       <div className="sql-editor-surface">
         <div className="sql-editor-mount" ref={mountRef} />
       </div>
@@ -1210,6 +1297,20 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
         topError={runtime.topError}
         statusNote={runtime.statusNote}
         running={running}
+        onFixWithAi={
+          connection
+            ? (errMsg) => setAiBar({ mode: "fix", errorMessage: errMsg })
+            : undefined
+        }
+        onOptimizeWithAi={
+          connection
+            ? (planText) =>
+                setAiBar({
+                  mode: "optimize",
+                  errorMessage: planText,
+                })
+            : undefined
+        }
         onFetchMore={
           runtime.lastRun
             ? () => {

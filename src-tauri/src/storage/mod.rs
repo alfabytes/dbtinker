@@ -7,12 +7,15 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::error::AppError;
-use crate::types::{ConnectionProfile, QueryHistoryEntry, SavedQuery, WorkspaceSnapshot};
+use crate::types::{
+    ConnectionProfile, QueryHistoryEntry, SavedQuery, StoredAiConfig, WorkspaceSnapshot,
+};
 
 const CONNECTIONS_FILE: &str = "connections.json";
 const SAVED_QUERIES_FILE: &str = "saved_queries.json";
 const QUERY_HISTORY_FILE: &str = "query_history.json";
 const WORKSPACE_FILE: &str = "workspace.json";
+const AI_CONFIG_FILE: &str = "ai_config.json";
 const MAX_QUERY_HISTORY_ENTRIES: usize = 500;
 
 /// Local JSON persistence for non-secret profiles, saved queries, and workspace layout.
@@ -76,6 +79,23 @@ impl AppStorage {
 
     fn query_history_path(&self) -> PathBuf {
         self.data_dir.join(QUERY_HISTORY_FILE)
+    }
+
+    fn ai_config_path(&self) -> PathBuf {
+        self.config_dir.join(AI_CONFIG_FILE)
+    }
+
+    pub fn load_ai_config(&self) -> Result<StoredAiConfig, AppError> {
+        let path = self.ai_config_path();
+        if !path.exists() {
+            return Ok(StoredAiConfig::default());
+        }
+        let raw = fs::read_to_string(&path)?;
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    pub fn save_ai_config(&self, config: &StoredAiConfig) -> Result<(), AppError> {
+        atomic_write_json(&self.ai_config_path(), config)
     }
 
     fn workspace_path(&self) -> PathBuf {

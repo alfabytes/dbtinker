@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer, type Rect } from "@tanstack/react-virtual";
 import { save } from "@tauri-apps/plugin-dialog";
-import { BarChart3, GitBranch, Table2 } from "lucide-react";
+import { BarChart3, GitBranch, Sparkles, Table2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -386,6 +386,8 @@ export interface ResultPaneProps {
   statusNote?: string;
   running: boolean;
   onFetchMore?: () => void;
+  onFixWithAi?: (errorMessage: string) => void;
+  onOptimizeWithAi?: (planText: string) => void;
 }
 
 type ActiveSubTab =
@@ -401,6 +403,8 @@ export function ResultPane({
   statusNote,
   running,
   onFetchMore,
+  onFixWithAi,
+  onOptimizeWithAi,
 }: ResultPaneProps) {
   const rowResults = (batch?.results ?? []).filter(
     (item) => !item.error && (item.columns.length > 0 || item.rows.length > 0),
@@ -492,8 +496,23 @@ export function ResultPane({
   return (
     <div className="sql-result-pane">
       {alertMessage && (
-        <div className="grid-error" role="alert">
-          {alertMessage}
+        <div
+          className="grid-error flex items-center justify-between gap-2"
+          role="alert"
+        >
+          <span>{alertMessage}</span>
+          {onFixWithAi && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+              onClick={() => onFixWithAi(alertMessage)}
+            >
+              <Sparkles size={11} aria-hidden="true" />
+              Fix with AI
+            </Button>
+          )}
         </div>
       )}
       {statusNote && !alertMessage && (
@@ -599,6 +618,24 @@ export function ResultPane({
                       Chart
                     </Button>
                   </div>
+                )}
+                {parsedPlan && onOptimizeWithAi && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1 px-2 text-[11px]"
+                    onClick={() =>
+                      onOptimizeWithAi(
+                        activeResult.rows
+                          .map((r) => r.map(cellText).join(" | "))
+                          .join("\n"),
+                      )
+                    }
+                  >
+                    <Sparkles size={11} aria-hidden="true" />
+                    Optimize
+                  </Button>
                 )}
                 <span className="muted">
                   {activeResult.rows.length.toLocaleString()} rows ·{" "}

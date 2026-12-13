@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Copy, Play, Terminal, Trash2 } from "lucide-react";
+import { Copy, Play, Sparkles, Terminal, Trash2 } from "lucide-react";
+import { AiPromptBar } from "../AiAssistant/AiPromptBar";
 import {
   ipc,
   type RedisCommandLineResult,
@@ -24,6 +25,7 @@ export function RedisConsoleTab({ tab }: { tab: RedisConsoleTabModel }) {
   );
   const [commandText, setCommandText] = useState(tab.commandText ?? "");
   const [running, setRunning] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [outputLog, setOutputLog] = useState<ConsoleEntry[]>([]);
@@ -102,6 +104,16 @@ export function RedisConsoleTab({ tab }: { tab: RedisConsoleTabModel }) {
           </span>
           <Button
             type="button"
+            variant={aiOpen ? "secondary" : "outline"}
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            onClick={() => setAiOpen((v) => !v)}
+          >
+            <Sparkles size={12} />
+            AI
+          </Button>
+          <Button
+            type="button"
             variant="outline"
             size="sm"
             className="h-7 gap-1 px-2 text-xs"
@@ -113,6 +125,18 @@ export function RedisConsoleTab({ tab }: { tab: RedisConsoleTabModel }) {
           </Button>
         </div>
       </div>
+
+      {aiOpen && (
+        <AiPromptBar
+          engine="redis"
+          currentQuery={commandText}
+          onReplace={(next) => updateCommand(next)}
+          onInsert={(next) =>
+            updateCommand(`${commandText}\n${next}`.trimStart())
+          }
+          onClose={() => setAiOpen(false)}
+        />
+      )}
 
       <div className="shrink-0 border-b border-border p-3">
         <Textarea

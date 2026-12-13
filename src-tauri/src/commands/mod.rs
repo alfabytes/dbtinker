@@ -1,3 +1,4 @@
+pub(crate) mod ai;
 pub(crate) mod connections;
 pub(crate) mod ddl;
 pub(crate) mod export;
