@@ -33,6 +33,7 @@ use cell::{bind, row_cells};
 
 const ENGINE: Engine = Engine::Mysql;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const BROWSE_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct MysqlPoolState {
     builder: OptsBuilder,
@@ -60,6 +61,7 @@ fn build_opts_builder(
         .tcp_port(tunnel_port.unwrap_or(port))
         .prefer_socket(false)
         .client_found_rows(true)
+        .tcp_keepalive(Some(Duration::from_secs(15)))
         .db_name(non_empty(profile.database.as_deref()).map(str::to_owned))
         .user(non_empty(profile.username.as_deref()).map(str::to_owned))
         .pass(db_password);
@@ -157,6 +159,20 @@ async fn timed_browse(pool: &Pool) -> Result<Conn, Error> {
     tokio::time::timeout(CONNECT_TIMEOUT, pool.get_conn())
         .await
         .map_err(|err| Error::Other(Box::new(err)))?
+}
+
+async fn run_browse_timed<T, F>(fut: F) -> Result<T, AppError>
+where
+    F: std::future::Future<Output = Result<T, AppError>>,
+{
+    tokio::time::timeout(BROWSE_TIMEOUT, fut)
+        .await
+        .map_err(|_| {
+            AppError::Connection(format!(
+                "MySQL: request timed out after {}s (connection lost)",
+                BROWSE_TIMEOUT.as_secs()
+            ))
+        })?
 }
 
 async fn open_conn(opts: Opts) -> Result<Conn, AppError> {
@@ -460,37 +476,46 @@ impl DatabaseDriver for MysqlDriver {
     }
 
     async fn current_database(&self) -> Result<Option<String>, AppError> {
-        let mut conn = self.browsing().await?;
-        Ok(conn
-            .query_first::<Option<String>, _>("SELECT DATABASE()")
-            .await
-            .map_err(map_error)?
-            .flatten()
-            .filter(|value| !value.is_empty()))
+        run_browse_timed(async {
+            let mut conn = self.browsing().await?;
+            Ok(conn
+                .query_first::<Option<String>, _>("SELECT DATABASE()")
+                .await
+                .map_err(map_error)?
+                .flatten()
+                .filter(|value| !value.is_empty()))
+        })
+        .await
     }
 
     async fn server_version(&self) -> Result<Option<String>, AppError> {
-        let mut conn = self.browsing().await?;
-        Ok(conn
-            .query_first::<Option<String>, _>("SELECT VERSION()")
-            .await
-            .map_err(map_error)?
-            .flatten()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty()))
+        run_browse_timed(async {
+            let mut conn = self.browsing().await?;
+            Ok(conn
+                .query_first::<Option<String>, _>("SELECT VERSION()")
+                .await
+                .map_err(map_error)?
+                .flatten()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty()))
+        })
+        .await
     }
 
     async fn list_databases(&self) -> Result<Vec<String>, AppError> {
-        let mut conn = self.browsing().await?;
-        let names: Vec<String> = conn
-            .query(
-                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA \
-                 WHERE SCHEMA_NAME NOT IN ('mysql','information_schema','performance_schema','sys') \
-                 ORDER BY SCHEMA_NAME",
-            )
-            .await
-            .map_err(map_error)?;
-        Ok(names)
+        run_browse_timed(async {
+            let mut conn = self.browsing().await?;
+            let names: Vec<String> = conn
+                .query(
+                    "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA \
+                     WHERE SCHEMA_NAME NOT IN ('mysql','information_schema','performance_schema','sys') \
+                     ORDER BY SCHEMA_NAME",
+                )
+                .await
+                .map_err(map_error)?;
+            Ok(names)
+        })
+        .await
     }
 
     async fn switch_database(&self, database: &str) -> Result<Option<String>, AppError> {
@@ -561,6 +586,7 @@ impl DatabaseDriver for MysqlDriver {
     }
 
     async fn introspect_schema(&self) -> Result<SchemaTree, AppError> {
+        run_browse_timed(async {
         let mut conn = self.browsing().await?;
         let Some(active_db) = conn
             .query_first::<Option<String>, _>("SELECT DATABASE()")
@@ -661,6 +687,8 @@ impl DatabaseDriver for MysqlDriver {
             engine: ENGINE,
             schemas: schemas.into_values().collect(),
         })
+        })
+        .await
     }
 
     async fn get_table_structure(
@@ -668,9 +696,12 @@ impl DatabaseDriver for MysqlDriver {
         schema: Option<&str>,
         table: &str,
     ) -> Result<TableStructure, AppError> {
-        let mut conn = self.browsing().await?;
-        let schema = effective_schema(&mut conn, schema).await?;
-        read_structure(&mut conn, &schema, table).await
+        run_browse_timed(async {
+            let mut conn = self.browsing().await?;
+            let schema = effective_schema(&mut conn, schema).await?;
+            read_structure(&mut conn, &schema, table).await
+        })
+        .await
     }
 
     async fn get_object_definition(
@@ -679,22 +710,26 @@ impl DatabaseDriver for MysqlDriver {
         schema: Option<&str>,
         name: &str,
     ) -> Result<ObjectDefinition, AppError> {
-        validate_ident("object name", name)?;
-        validate_optional_schema(schema)?;
-        let mut conn = self.browsing().await?;
-        let schema = effective_schema(&mut conn, schema).await?;
-        let definition_sql = show_create(&mut conn, kind, &schema, name).await?;
-        Ok(ObjectDefinition {
-            kind,
-            schema: Some(schema),
-            name: name.into(),
-            signature: None,
-            definition_sql,
+        run_browse_timed(async {
+            validate_ident("object name", name)?;
+            validate_optional_schema(schema)?;
+            let mut conn = self.browsing().await?;
+            let schema = effective_schema(&mut conn, schema).await?;
+            let definition_sql = show_create(&mut conn, kind, &schema, name).await?;
+            Ok(ObjectDefinition {
+                kind,
+                schema: Some(schema),
+                name: name.into(),
+                signature: None,
+                definition_sql,
+            })
         })
+        .await
     }
 
     async fn fetch_table_page(&self, req: &TablePageRequest) -> Result<TablePage, AppError> {
-        let mut conn = self.browsing().await?;
+        run_browse_timed(async {
+            let mut conn = self.browsing().await?;
         let schema = effective_schema(&mut conn, req.schema.as_deref()).await?;
         let mut req = req.clone();
         req.schema = Some(schema.clone());
@@ -729,13 +764,16 @@ impl DatabaseDriver for MysqlDriver {
             estimate.is_some(),
             self.read_only,
         ))
+        })
+        .await
     }
 
     async fn fetch_table_cell_value(
         &self,
         req: &TableCellFetchRequest,
     ) -> Result<CellValue, AppError> {
-        let mut conn = self.browsing().await?;
+        run_browse_timed(async {
+            let mut conn = self.browsing().await?;
         let schema = effective_schema(&mut conn, req.schema.as_deref()).await?;
         validate_ident("column", &req.column)?;
         validate_row_key(&req.pk, &read_pk(&mut conn, &schema, &req.table).await?)?;
@@ -752,10 +790,13 @@ impl DatabaseDriver for MysqlDriver {
             .map_err(map_error)?
             .ok_or_else(|| AppError::Validation("target row not found for primary key".into()))?;
         Ok(row_cells(row)?.remove(0))
+        })
+        .await
     }
 
     async fn peek_foreign_key(&self, req: &FkPeekRequest) -> Result<Option<RowRecord>, AppError> {
-        let mut conn = self.browsing().await?;
+        run_browse_timed(async {
+            let mut conn = self.browsing().await?;
         let key = fk_key(req)?;
         let query = keyed_select(
             ENGINE,
@@ -778,6 +819,8 @@ impl DatabaseDriver for MysqlDriver {
             Ok(RowRecord { columns, values })
         })
         .transpose()
+        })
+        .await
     }
 
     async fn commit_staged_changes(

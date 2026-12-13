@@ -9,6 +9,7 @@ import { useConnectionsStore } from "../../state/connections";
 import { useWorkspaceStore } from "../../state/workspace";
 import { useRedisRefreshStore } from "../../state/redis-events";
 import { toast } from "../../state/toast";
+import { formatRedisError } from "./redis-tree";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -35,6 +36,7 @@ export function RedisConsoleTab({ tab }: { tab: RedisConsoleTabModel }) {
   async function runCommands() {
     if (!tab.connectionId || !commandText.trim() || running) return;
     setRunning(true);
+    const startedAt = Date.now();
     try {
       const batch = await ipc.redisExecuteCommand(
         tab.connectionId,
@@ -50,9 +52,22 @@ export function RedisConsoleTab({ tab }: { tab: RedisConsoleTabModel }) {
         return prev[prev.length - 1] === trimmed ? prev : [...prev, trimmed];
       });
       setHistoryIdx(-1);
-      useRedisRefreshStore.getState().bump(tab.connectionId);
+      if (batch.results.some((item) => !item.isError)) {
+        useRedisRefreshStore.getState().bump(tab.connectionId);
+      }
     } catch (err) {
-      toast.error(String(err));
+      const message = formatRedisError(err);
+      setOutputLog((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          command: commandText.trim().split("\n")[0] ?? commandText.trim(),
+          output: message,
+          isError: true,
+          elapsedMs: Date.now() - startedAt,
+        },
+      ]);
+      toast.error(message);
     } finally {
       setRunning(false);
     }

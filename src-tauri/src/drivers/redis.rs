@@ -26,6 +26,7 @@ use crate::types::{
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STRING_BYTES: usize = 256 * 1024;
 const MAX_BINARY_PREVIEW_BYTES: usize = 512;
 const DEFAULT_SCAN_COUNT: u32 = 200;
@@ -39,8 +40,15 @@ fn connection_error(err: impl std::fmt::Display) -> AppError {
     AppError::Connection(format!("Redis: {err}"))
 }
 
+fn is_connection_failure(err: &RedisError) -> bool {
+    err.is_timeout()
+        || err.is_io_error()
+        || err.is_connection_dropped()
+        || err.is_connection_refusal()
+}
+
 fn command_error(err: RedisError) -> AppError {
-    if err.is_io_error() || err.is_connection_dropped() || err.is_connection_refusal() {
+    if is_connection_failure(&err) {
         connection_error(err)
     } else {
         AppError::Sql {
@@ -416,16 +424,32 @@ impl RedisConnectConfig {
 
     async fn open_connection(&self, db: i64) -> Result<MultiplexedConnection, AppError> {
         let client = self.build_client(db)?;
-        let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, client.get_multiplexed_async_connection())
-            .await
-            .map_err(|_| AppError::Connection("Redis: connection timed out".into()))?
-            .map_err(connection_error)?;
+        let cfg = redis::AsyncConnectionConfig::new()
+            .set_connection_timeout(CONNECT_TIMEOUT)
+            .set_response_timeout(COMMAND_TIMEOUT);
+        let mut conn = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            client.get_multiplexed_async_connection_with_config(&cfg),
+        )
+        .await
+        .map_err(|_| {
+            AppError::Connection(format!(
+                "Redis: connection timed out after {}s",
+                CONNECT_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(connection_error)?;
         let _: String = tokio::time::timeout(
             CONNECT_TIMEOUT,
             redis::cmd("PING").query_async(&mut conn),
         )
         .await
-        .map_err(|_| AppError::Connection("Redis: handshake PING timed out".into()))?
+        .map_err(|_| {
+            AppError::Connection(format!(
+                "Redis: handshake PING timed out after {}s",
+                CONNECT_TIMEOUT.as_secs()
+            ))
+        })?
         .map_err(connection_error)?;
         Ok(conn)
     }
@@ -435,6 +459,7 @@ pub struct RedisDriver {
     config: RedisConnectConfig,
     conn: Mutex<Option<MultiplexedConnection>>,
     current_db: AtomicI64,
+    disconnected: AtomicBool,
     read_only: bool,
     tunnel: Mutex<Option<SshTunnel>>,
 }
@@ -475,16 +500,51 @@ impl RedisDriver {
             config,
             conn: Mutex::new(Some(conn)),
             current_db: AtomicI64::new(initial_db),
+            disconnected: AtomicBool::new(false),
             read_only: profile.read_only,
             tunnel: Mutex::new(tunnel),
         })
     }
 
+    async fn invalidate_connection(&self) {
+        let mut guard = self.conn.lock().await;
+        *guard = None;
+    }
+
     async fn connection(&self) -> Result<MultiplexedConnection, AppError> {
-        let guard = self.conn.lock().await;
-        guard
-            .clone()
-            .ok_or_else(|| AppError::Connection("Redis connection is closed".into()))
+        if self.disconnected.load(Ordering::SeqCst) {
+            return Err(AppError::Connection("Redis connection is closed".into()));
+        }
+        let mut guard = self.conn.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let db = self.current_db.load(Ordering::SeqCst);
+        let fresh = self.config.open_connection(db).await?;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    async fn run_timed<T, F>(&self, fut: F) -> Result<T, AppError>
+    where
+        F: std::future::Future<Output = Result<T, AppError>>,
+    {
+        match tokio::time::timeout(COMMAND_TIMEOUT, fut).await {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(err)) => {
+                if matches!(err, AppError::Connection(_)) {
+                    self.invalidate_connection().await;
+                }
+                Err(err)
+            }
+            Err(_) => {
+                self.invalidate_connection().await;
+                Err(AppError::Connection(format!(
+                    "Redis: request timed out after {}s (connection lost)",
+                    COMMAND_TIMEOUT.as_secs()
+                )))
+            }
+        }
     }
 
     fn ensure_writable(&self) -> Result<(), AppError> {
@@ -509,53 +569,56 @@ impl RedisDriver {
             .unwrap_or(DEFAULT_SCAN_COUNT)
             .clamp(10, MAX_SCAN_COUNT);
 
-        let (next_cursor, raw_keys): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg(match_pat)
-            .arg("COUNT")
-            .arg(batch_count)
-            .query_async(&mut conn)
-            .await
-            .map_err(command_error)?;
+        self.run_timed(async move {
+            let (next_cursor, raw_keys): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(match_pat)
+                .arg("COUNT")
+                .arg(batch_count)
+                .query_async(&mut conn)
+                .await
+                .map_err(command_error)?;
 
-        let total_db_size: Option<u64> = redis::cmd("DBSIZE").query_async(&mut conn).await.ok();
+            let total_db_size: Option<u64> = redis::cmd("DBSIZE").query_async(&mut conn).await.ok();
 
-        let keys = if raw_keys.is_empty() {
-            Vec::new()
-        } else {
-            let mut pipe = redis::pipe();
-            for key in &raw_keys {
-                pipe.cmd("TYPE").arg(key).cmd("TTL").arg(key);
-            }
-            let meta: Vec<Value> = pipe.query_async(&mut conn).await.map_err(command_error)?;
-            raw_keys
-                .into_iter()
-                .enumerate()
-                .map(|(i, key)| {
-                    let key_type = meta
-                        .get(i * 2)
-                        .map(value_to_string)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "unknown".into());
-                    let ttl_seconds = meta
-                        .get(i * 2 + 1)
-                        .map(|v| value_to_i64(v, -1))
-                        .unwrap_or(-1);
-                    RedisKeySummary {
-                        key,
-                        key_type,
-                        ttl_seconds,
-                    }
-                })
-                .collect()
-        };
+            let keys = if raw_keys.is_empty() {
+                Vec::new()
+            } else {
+                let mut pipe = redis::pipe();
+                for key in &raw_keys {
+                    pipe.cmd("TYPE").arg(key).cmd("TTL").arg(key);
+                }
+                let meta: Vec<Value> = pipe.query_async(&mut conn).await.map_err(command_error)?;
+                raw_keys
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, key)| {
+                        let key_type = meta
+                            .get(i * 2)
+                            .map(value_to_string)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "unknown".into());
+                        let ttl_seconds = meta
+                            .get(i * 2 + 1)
+                            .map(|v| value_to_i64(v, -1))
+                            .unwrap_or(-1);
+                        RedisKeySummary {
+                            key,
+                            key_type,
+                            ttl_seconds,
+                        }
+                    })
+                    .collect()
+            };
 
-        Ok(RedisScanResult {
-            cursor: next_cursor,
-            keys,
-            total_db_size,
+            Ok(RedisScanResult {
+                cursor: next_cursor,
+                keys,
+                total_db_size,
+            })
         })
+        .await
     }
 
     pub async fn get_key(
@@ -568,229 +631,242 @@ impl RedisDriver {
             return Err(AppError::Validation("Redis key must not be empty".into()));
         }
         let mut conn = self.connection().await?;
-        let key_type: String = redis::cmd("TYPE")
-            .arg(key)
-            .query_async(&mut conn)
-            .await
-            .map_err(command_error)?;
-        if key_type == "none" {
-            return Err(AppError::Validation(format!(
-                "Key '{key}' does not exist or has expired"
-            )));
-        }
-        let ttl_seconds: i64 = redis::cmd("TTL")
-            .arg(key)
-            .query_async(&mut conn)
-            .await
-            .map_err(command_error)?;
-        let memory_bytes: Option<u64> = redis::cmd("MEMORY")
-            .arg("USAGE")
-            .arg(key)
-            .query_async(&mut conn)
-            .await
-            .ok();
+        let key_owned = key.to_string();
+        self.run_timed(async move {
+            let key = key_owned.as_str();
+            let key_type: String = redis::cmd("TYPE")
+                .arg(key)
+                .query_async(&mut conn)
+                .await
+                .map_err(command_error)?;
+            if key_type == "none" {
+                return Err(AppError::Validation(format!(
+                    "Key '{key}' does not exist or has expired"
+                )));
+            }
+            let ttl_seconds: i64 = redis::cmd("TTL")
+                .arg(key)
+                .query_async(&mut conn)
+                .await
+                .map_err(command_error)?;
+            let memory_bytes: Option<u64> = redis::cmd("MEMORY")
+                .arg("USAGE")
+                .arg(key)
+                .query_async(&mut conn)
+                .await
+                .ok();
 
-        let page_count = count
-            .unwrap_or(DEFAULT_COLLECTION_COUNT)
-            .clamp(10, MAX_COLLECTION_COUNT);
-        let start_cursor = cursor.unwrap_or(0);
+            let page_count = count
+                .unwrap_or(DEFAULT_COLLECTION_COUNT)
+                .clamp(10, MAX_COLLECTION_COUNT);
+            let start_cursor = cursor.unwrap_or(0);
 
-        let value = match key_type.as_str() {
-            "string" => {
-                let raw_bytes: Vec<u8> = redis::cmd("GET")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let byte_len = raw_bytes.len();
-                match String::from_utf8(raw_bytes) {
-                    Ok(text) => {
-                        let (value, truncated) = truncate_utf8_string(&text, MAX_STRING_BYTES);
-                        RedisKeyValue::String {
-                            value,
-                            is_binary: false,
-                            byte_len,
-                            truncated,
+            let value = match key_type.as_str() {
+                "string" => {
+                    let raw_bytes: Vec<u8> = redis::cmd("GET")
+                        .arg(key)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let byte_len = raw_bytes.len();
+                    match String::from_utf8(raw_bytes) {
+                        Ok(text) => {
+                            let (value, truncated) = truncate_utf8_string(&text, MAX_STRING_BYTES);
+                            RedisKeyValue::String {
+                                value,
+                                is_binary: false,
+                                byte_len,
+                                truncated,
+                            }
+                        }
+                        Err(err) => {
+                            let bytes = err.into_bytes();
+                            let truncated = bytes.len() > MAX_BINARY_PREVIEW_BYTES;
+                            let preview = &bytes[..bytes.len().min(MAX_BINARY_PREVIEW_BYTES)];
+                            RedisKeyValue::String {
+                                value: hex::encode(preview),
+                                is_binary: true,
+                                byte_len,
+                                truncated,
+                            }
                         }
                     }
-                    Err(err) => {
-                        let bytes = err.into_bytes();
-                        let truncated = bytes.len() > MAX_BINARY_PREVIEW_BYTES;
-                        let preview = &bytes[..bytes.len().min(MAX_BINARY_PREVIEW_BYTES)];
-                        RedisKeyValue::String {
-                            value: hex::encode(preview),
-                            is_binary: true,
-                            byte_len,
-                            truncated,
-                        }
+                }
+                "hash" => {
+                    let total_len: u64 = redis::cmd("HLEN")
+                        .arg(key)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let (next_cursor, flat): (u64, Vec<Value>) = redis::cmd("HSCAN")
+                        .arg(key)
+                        .arg(start_cursor)
+                        .arg("COUNT")
+                        .arg(page_count)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let entries = flat
+                        .chunks(2)
+                        .filter_map(|pair| {
+                            let field = value_to_string(pair.first()?);
+                            let val = pair.get(1).map(value_to_string).unwrap_or_default();
+                            Some(RedisHashEntry { field, value: val })
+                        })
+                        .collect();
+                    RedisKeyValue::Hash {
+                        entries,
+                        cursor: next_cursor,
+                        total_len,
                     }
                 }
-            }
-            "hash" => {
-                let total_len: u64 = redis::cmd("HLEN")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let (next_cursor, flat): (u64, Vec<Value>) = redis::cmd("HSCAN")
-                    .arg(key)
-                    .arg(start_cursor)
-                    .arg("COUNT")
-                    .arg(page_count)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let entries = flat
-                    .chunks(2)
-                    .filter_map(|pair| {
-                        let field = value_to_string(pair.first()?);
-                        let val = pair.get(1).map(value_to_string).unwrap_or_default();
-                        Some(RedisHashEntry { field, value: val })
-                    })
-                    .collect();
-                RedisKeyValue::Hash {
-                    entries,
-                    cursor: next_cursor,
-                    total_len,
+                "list" => {
+                    let total_len: u64 = redis::cmd("LLEN")
+                        .arg(key)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let start = start_cursor as usize;
+                    let stop = start + (page_count as usize).saturating_sub(1);
+                    let raw_items: Vec<Value> = redis::cmd("LRANGE")
+                        .arg(key)
+                        .arg(start as i64)
+                        .arg(stop as i64)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let items = raw_items.iter().map(value_to_string).collect();
+                    RedisKeyValue::List {
+                        items,
+                        start,
+                        total_len,
+                    }
                 }
-            }
-            "list" => {
-                let total_len: u64 = redis::cmd("LLEN")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let start = start_cursor as usize;
-                let stop = start + (page_count as usize).saturating_sub(1);
-                let raw_items: Vec<Value> = redis::cmd("LRANGE")
-                    .arg(key)
-                    .arg(start as i64)
-                    .arg(stop as i64)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let items = raw_items.iter().map(value_to_string).collect();
-                RedisKeyValue::List {
-                    items,
-                    start,
-                    total_len,
+                "set" => {
+                    let total_len: u64 = redis::cmd("SCARD")
+                        .arg(key)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let (next_cursor, raw_members): (u64, Vec<Value>) = redis::cmd("SSCAN")
+                        .arg(key)
+                        .arg(start_cursor)
+                        .arg("COUNT")
+                        .arg(page_count)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let members = raw_members.iter().map(value_to_string).collect();
+                    RedisKeyValue::Set {
+                        members,
+                        cursor: next_cursor,
+                        total_len,
+                    }
                 }
-            }
-            "set" => {
-                let total_len: u64 = redis::cmd("SCARD")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let (next_cursor, raw_members): (u64, Vec<Value>) = redis::cmd("SSCAN")
-                    .arg(key)
-                    .arg(start_cursor)
-                    .arg("COUNT")
-                    .arg(page_count)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let members = raw_members.iter().map(value_to_string).collect();
-                RedisKeyValue::Set {
-                    members,
-                    cursor: next_cursor,
-                    total_len,
+                "zset" => {
+                    let total_len: u64 = redis::cmd("ZCARD")
+                        .arg(key)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let (next_cursor, flat): (u64, Vec<Value>) = redis::cmd("ZSCAN")
+                        .arg(key)
+                        .arg(start_cursor)
+                        .arg("COUNT")
+                        .arg(page_count)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let mut entries: Vec<RedisZSetEntry> = flat
+                        .chunks(2)
+                        .filter_map(|pair| {
+                            let member = value_to_string(pair.first()?);
+                            let score = pair
+                                .get(1)
+                                .map(value_to_string)
+                                .and_then(|s| s.parse::<f64>().ok())
+                                .unwrap_or(0.0);
+                            Some(RedisZSetEntry { member, score })
+                        })
+                        .collect();
+                    entries.sort_by(|a, b| {
+                        a.score
+                            .total_cmp(&b.score)
+                            .then_with(|| a.member.cmp(&b.member))
+                    });
+                    RedisKeyValue::Zset {
+                        entries,
+                        cursor: next_cursor,
+                        total_len,
+                    }
                 }
-            }
-            "zset" => {
-                let total_len: u64 = redis::cmd("ZCARD")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let (next_cursor, flat): (u64, Vec<Value>) = redis::cmd("ZSCAN")
-                    .arg(key)
-                    .arg(start_cursor)
-                    .arg("COUNT")
-                    .arg(page_count)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let mut entries: Vec<RedisZSetEntry> = flat
-                    .chunks(2)
-                    .filter_map(|pair| {
-                        let member = value_to_string(pair.first()?);
-                        let score = pair
-                            .get(1)
-                            .map(value_to_string)
-                            .and_then(|s| s.parse::<f64>().ok())
-                            .unwrap_or(0.0);
-                        Some(RedisZSetEntry { member, score })
-                    })
-                    .collect();
-                entries.sort_by(|a, b| a.score.total_cmp(&b.score).then_with(|| a.member.cmp(&b.member)));
-                RedisKeyValue::Zset {
-                    entries,
-                    cursor: next_cursor,
-                    total_len,
-                }
-            }
-            "stream" => {
-                let total_len: u64 = redis::cmd("XLEN")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let raw_entries: Vec<Value> = redis::cmd("XREVRANGE")
-                    .arg(key)
-                    .arg("+")
-                    .arg("-")
-                    .arg("COUNT")
-                    .arg(page_count)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                let entries = raw_entries
-                    .into_iter()
-                    .filter_map(|entry| {
-                        let Value::Array(mut parts) = entry else {
-                            return None;
-                        };
-                        if parts.len() < 2 {
-                            return None;
-                        }
-                        let fields_val = parts.pop()?;
-                        let id = value_to_string(&parts.remove(0));
-                        let fields = match fields_val {
-                            Value::Array(kv) => kv
-                                .chunks(2)
-                                .filter_map(|pair| {
-                                    Some(RedisHashEntry {
-                                        field: value_to_string(pair.first()?),
-                                        value: pair.get(1).map(value_to_string).unwrap_or_default(),
+                "stream" => {
+                    let total_len: u64 = redis::cmd("XLEN")
+                        .arg(key)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let raw_entries: Vec<Value> = redis::cmd("XREVRANGE")
+                        .arg(key)
+                        .arg("+")
+                        .arg("-")
+                        .arg("COUNT")
+                        .arg(page_count)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    let entries = raw_entries
+                        .into_iter()
+                        .filter_map(|entry| {
+                            let Value::Array(mut parts) = entry else {
+                                return None;
+                            };
+                            if parts.len() < 2 {
+                                return None;
+                            }
+                            let fields_val = parts.pop()?;
+                            let id = value_to_string(&parts.remove(0));
+                            let fields = match fields_val {
+                                Value::Array(kv) => kv
+                                    .chunks(2)
+                                    .filter_map(|pair| {
+                                        Some(RedisHashEntry {
+                                            field: value_to_string(pair.first()?),
+                                            value: pair
+                                                .get(1)
+                                                .map(value_to_string)
+                                                .unwrap_or_default(),
+                                        })
                                     })
-                                })
-                                .collect(),
-                            _ => Vec::new(),
-                        };
-                        Some(RedisStreamEntry { id, fields })
-                    })
-                    .collect();
-                RedisKeyValue::Stream { entries, total_len }
-            }
-            other => RedisKeyValue::Other {
-                raw_type: other.to_string(),
-            },
-        };
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            Some(RedisStreamEntry { id, fields })
+                        })
+                        .collect();
+                    RedisKeyValue::Stream { entries, total_len }
+                }
+                other => RedisKeyValue::Other {
+                    raw_type: other.to_string(),
+                },
+            };
 
-        Ok(RedisKeyDetail {
-            key: key.to_string(),
-            key_type,
-            ttl_seconds,
-            memory_bytes,
-            value,
+            Ok(RedisKeyDetail {
+                key: key_owned,
+                key_type,
+                ttl_seconds,
+                memory_bytes,
+                value,
+            })
         })
+        .await
     }
 
     pub async fn set_key(&self, req: &RedisSetKeyRequest) -> Result<String, AppError> {
         self.ensure_writable()?;
         let mut conn = self.connection().await?;
-        match req {
+        self.run_timed(async move {
+            match req {
             RedisSetKeyRequest::SetString {
                 key,
                 value,
@@ -963,6 +1039,8 @@ impl RedisDriver {
                 Ok(format!("ZREM {key}"))
             }
         }
+        })
+        .await
     }
 
     pub async fn set_ttl(&self, key: &str, ttl_seconds: Option<i64>) -> Result<String, AppError> {
@@ -971,25 +1049,28 @@ impl RedisDriver {
             return Err(AppError::Validation("Redis key must not be empty".into()));
         }
         let mut conn = self.connection().await?;
-        match ttl_seconds {
-            Some(ttl) if ttl > 0 => {
-                let _: i64 = redis::cmd("EXPIRE")
-                    .arg(key)
-                    .arg(ttl)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                Ok(format!("EXPIRE {key} {ttl}"))
+        self.run_timed(async move {
+            match ttl_seconds {
+                Some(ttl) if ttl > 0 => {
+                    let _: i64 = redis::cmd("EXPIRE")
+                        .arg(key)
+                        .arg(ttl)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    Ok(format!("EXPIRE {key} {ttl}"))
+                }
+                _ => {
+                    let _: i64 = redis::cmd("PERSIST")
+                        .arg(key)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)?;
+                    Ok(format!("PERSIST {key}"))
+                }
             }
-            _ => {
-                let _: i64 = redis::cmd("PERSIST")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(command_error)?;
-                Ok(format!("PERSIST {key}"))
-            }
-        }
+        })
+        .await
     }
 
     pub async fn rename_key(&self, old_key: &str, new_key: &str) -> Result<String, AppError> {
@@ -1005,18 +1086,21 @@ impl RedisDriver {
             ));
         }
         let mut conn = self.connection().await?;
-        let renamed: i64 = redis::cmd("RENAMENX")
-            .arg(old_key)
-            .arg(new_key)
-            .query_async(&mut conn)
-            .await
-            .map_err(command_error)?;
-        if renamed == 0 {
-            return Err(AppError::Validation(format!(
-                "Key '{new_key}' already exists"
-            )));
-        }
-        Ok(format!("RENAMENX {old_key} {new_key}"))
+        self.run_timed(async move {
+            let renamed: i64 = redis::cmd("RENAMENX")
+                .arg(old_key)
+                .arg(new_key)
+                .query_async(&mut conn)
+                .await
+                .map_err(command_error)?;
+            if renamed == 0 {
+                return Err(AppError::Validation(format!(
+                    "Key '{new_key}' already exists"
+                )));
+            }
+            Ok(format!("RENAMENX {old_key} {new_key}"))
+        })
+        .await
     }
 
     pub async fn delete_keys(&self, keys: &[String]) -> Result<u64, AppError> {
@@ -1030,21 +1114,25 @@ impl RedisDriver {
             return Ok(0);
         }
         let mut conn = self.connection().await?;
-        let mut cmd = redis::cmd("UNLINK");
-        for key in &valid {
-            cmd.arg(*key);
-        }
-        match cmd.query_async::<u64>(&mut conn).await {
-            Ok(deleted) => Ok(deleted),
-            Err(_) => {
-                // Older Redis (<4.0) fallback to DEL
-                let mut del = redis::cmd("DEL");
-                for key in &valid {
-                    del.arg(*key);
-                }
-                del.query_async(&mut conn).await.map_err(command_error)
+        self.run_timed(async move {
+            let mut cmd = redis::cmd("UNLINK");
+            for key in &valid {
+                cmd.arg(*key);
             }
-        }
+            match cmd.query_async::<u64>(&mut conn).await {
+                Ok(deleted) => Ok(deleted),
+                Err(err) if is_connection_failure(&err) => Err(command_error(err)),
+                Err(_) => {
+                    // Older Redis (<4.0) fallback to DEL
+                    let mut del = redis::cmd("DEL");
+                    for key in &valid {
+                        del.arg(*key);
+                    }
+                    del.query_async(&mut conn).await.map_err(command_error)
+                }
+            }
+        })
+        .await
     }
 
     pub async fn execute_commands(&self, input: &str) -> Result<RedisCommandBatchResult, AppError> {
@@ -1099,8 +1187,8 @@ impl RedisDriver {
             for arg in &args[1..] {
                 cmd.arg(arg);
             }
-            match cmd.query_async::<Value>(&mut conn).await {
-                Ok(val) => {
+            match tokio::time::timeout(COMMAND_TIMEOUT, cmd.query_async::<Value>(&mut conn)).await {
+                Ok(Ok(val)) => {
                     if args[0].eq_ignore_ascii_case("SELECT") {
                         if let Some(next_db) = args.get(1).and_then(|s| parse_db_index(Some(s)).ok()) {
                             self.current_db.store(next_db, Ordering::SeqCst);
@@ -1113,13 +1201,33 @@ impl RedisDriver {
                         elapsed_ms: line_start.elapsed().as_millis() as u64,
                     });
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
+                    let is_conn_err = is_connection_failure(&err);
+                    if is_conn_err {
+                        self.invalidate_connection().await;
+                    }
                     results.push(RedisCommandLineResult {
                         command: trimmed.to_string(),
                         output: err.to_string(),
                         is_error: true,
                         elapsed_ms: line_start.elapsed().as_millis() as u64,
                     });
+                    if is_conn_err {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    self.invalidate_connection().await;
+                    results.push(RedisCommandLineResult {
+                        command: trimmed.to_string(),
+                        output: format!(
+                            "Redis: command timed out after {}s (connection lost)",
+                            COMMAND_TIMEOUT.as_secs()
+                        ),
+                        is_error: true,
+                        elapsed_ms: line_start.elapsed().as_millis() as u64,
+                    });
+                    break;
                 }
             }
         }
@@ -1156,30 +1264,37 @@ impl DatabaseDriver for RedisDriver {
 
     async fn server_version(&self) -> Result<Option<String>, AppError> {
         let mut conn = self.connection().await?;
-        let info: String = redis::cmd("INFO")
-            .arg("server")
-            .query_async(&mut conn)
-            .await
-            .map_err(command_error)?;
-        Ok(parse_info_server_version(&info))
+        self.run_timed(async move {
+            let info: String = redis::cmd("INFO")
+                .arg("server")
+                .query_async(&mut conn)
+                .await
+                .map_err(command_error)?;
+            Ok(parse_info_server_version(&info))
+        })
+        .await
     }
 
     async fn list_databases(&self) -> Result<Vec<String>, AppError> {
         let mut conn = self.connection().await?;
-        let count = match redis::cmd("CONFIG")
-            .arg("GET")
-            .arg("databases")
-            .query_async::<Vec<String>>(&mut conn)
-            .await
-        {
-            Ok(pair) => pair
-                .get(1)
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(DEFAULT_DATABASE_COUNT)
-                .clamp(1, MAX_DATABASE_COUNT),
-            Err(_) => DEFAULT_DATABASE_COUNT,
-        };
-        Ok((0..count).map(|i| format!("db{i}")).collect())
+        self.run_timed(async move {
+            let count = match redis::cmd("CONFIG")
+                .arg("GET")
+                .arg("databases")
+                .query_async::<Vec<String>>(&mut conn)
+                .await
+            {
+                Ok(pair) => pair
+                    .get(1)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(DEFAULT_DATABASE_COUNT)
+                    .clamp(1, MAX_DATABASE_COUNT),
+                Err(err) if is_connection_failure(&err) => return Err(command_error(err)),
+                Err(_) => DEFAULT_DATABASE_COUNT,
+            };
+            Ok((0..count).map(|i| format!("db{i}")).collect())
+        })
+        .await
     }
 
     async fn switch_database(&self, database: &str) -> Result<Option<String>, AppError> {
@@ -1293,6 +1408,7 @@ impl DatabaseDriver for RedisDriver {
     }
 
     async fn disconnect(&self) -> Result<(), AppError> {
+        self.disconnected.store(true, Ordering::SeqCst);
         {
             let mut guard = self.conn.lock().await;
             *guard = None;

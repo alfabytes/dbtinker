@@ -26,6 +26,7 @@ import { useRedisRefreshStore } from "../../state/redis-events";
 import { toast } from "../../state/toast";
 import {
   buildRedisKeyTree,
+  formatRedisError,
   formatTtl,
   openRedisConsoleTab,
   openRedisKeyTab,
@@ -120,11 +121,7 @@ export function RedisSidebar({
           return merged;
         });
       } catch (err) {
-        setError(
-          typeof err === "object" && err && "data" in err
-            ? String((err as { data: unknown }).data)
-            : String(err),
-        );
+        setError(formatRedisError(err));
       } finally {
         setLoading(false);
         setLoadingMore(false);
@@ -206,7 +203,7 @@ export function RedisSidebar({
       setKeys((prev) => prev.filter((item) => item.key !== key));
       useRedisRefreshStore.getState().bump(connection.connectionId);
     } catch (err) {
-      toast.error(String(err));
+      toast.error(formatRedisError(err));
     }
   }
 
@@ -226,11 +223,7 @@ export function RedisSidebar({
       useRedisRefreshStore.getState().bump(connection.connectionId);
       openRedisKeyTab(connection, nextKey);
     } catch (err) {
-      toast.error(
-        typeof err === "object" && err && "data" in err
-          ? String((err as { data: unknown }).data)
-          : String(err),
-      );
+      toast.error(formatRedisError(err));
     } finally {
       setRenaming(false);
     }

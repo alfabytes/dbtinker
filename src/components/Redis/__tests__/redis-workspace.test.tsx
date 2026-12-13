@@ -200,4 +200,32 @@ describe("RedisSidebar, RedisKeyTab, and RedisConsoleTab", () => {
     await screen.findByText("PONG");
     expect(screen.getByText("> PING")).toBeTruthy();
   });
+
+  it("renders readable connection timeout errors inside RedisConsoleTab", async () => {
+    useConnectionsStore.setState({
+      openConnections: { [redisConn.connectionId]: redisConn },
+    });
+    vi.spyOn(ipc, "redisExecuteCommand").mockRejectedValue({
+      kind: "connection",
+      data: "Redis: request timed out after 10s (connection lost)",
+    });
+
+    render(
+      <RedisConsoleTab
+        tab={{
+          id: "console-2",
+          type: "redis_console",
+          title: "Redis Console",
+          profileId: redisConn.profileId,
+          connectionId: redisConn.connectionId,
+          commandText: "PING",
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Run/i }));
+    await screen.findByText(
+      "Redis: request timed out after 10s (connection lost)",
+    );
+  });
 });

@@ -76,6 +76,29 @@ export function formatTtl(ttlSeconds: number): string {
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
+export function formatRedisError(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  if (typeof err === "object" && err !== null) {
+    const record = err as Record<string, unknown>;
+    if (record.kind === "readOnlyBlocked") {
+      return "Blocked by read-only connection.";
+    }
+    if (typeof record.data === "string") return record.data;
+    if (
+      typeof record.data === "object" &&
+      record.data !== null &&
+      "message" in record.data
+    ) {
+      return String((record.data as { message: unknown }).message);
+    }
+    if ("message" in record && typeof record.message === "string") {
+      return record.message;
+    }
+  }
+  return String(err);
+}
+
 export function formatBytes(bytes?: number | null): string | null {
   if (bytes == null || !Number.isFinite(bytes)) return null;
   if (bytes < 1024) return `${bytes} B`;

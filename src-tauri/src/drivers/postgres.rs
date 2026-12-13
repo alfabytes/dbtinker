@@ -33,6 +33,7 @@ use cell::{row_cell, row_cells, Param};
 
 const ENGINE: Engine = Engine::Postgres;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const BROWSE_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Settings {
     config: std::sync::RwLock<Config>,
@@ -84,6 +85,7 @@ pub struct PostgresDriver {
     settings: Settings,
     browse: Mutex<Option<Client>>,
     browsing_transport: std::sync::Mutex<tokio::task::AbortHandle>,
+    disconnected: AtomicBool,
     sessions: Sessions<PostgresSession>,
     tunnel: Mutex<Option<SshTunnel>>,
 }
@@ -110,11 +112,19 @@ fn build_config(
     }
     config
         .connect_timeout(CONNECT_TIMEOUT)
+        .keepalives(true)
+        .keepalives_idle(Duration::from_secs(15))
         .ssl_mode(match profile.ssl_mode {
             SslMode::Disable => tokio_postgres::config::SslMode::Disable,
             SslMode::Prefer => tokio_postgres::config::SslMode::Prefer,
             _ => tokio_postgres::config::SslMode::Require,
         });
+    #[cfg(not(target_os = "windows"))]
+    {
+        config
+            .keepalives_interval(Duration::from_secs(5))
+            .keepalives_retries(3);
+    }
     Ok(config)
 }
 
@@ -135,14 +145,60 @@ impl PostgresDriver {
             settings,
             browse: Mutex::new(Some(client)),
             browsing_transport: std::sync::Mutex::new(browsing_transport),
+            disconnected: AtomicBool::new(false),
             sessions: Sessions::default(),
             tunnel: Mutex::new(tunnel),
         })
     }
 
+    async fn invalidate_browsing(&self) {
+        if let Ok(transport) = self.browsing_transport.lock() {
+            transport.abort();
+        }
+        let mut guard = self.browse.lock().await;
+        guard.take();
+    }
+
     async fn browsing(&self) -> Result<tokio::sync::MappedMutexGuard<'_, Client>, AppError> {
-        tokio::sync::MutexGuard::try_map(self.browse.lock().await, Option::as_mut)
+        if self.disconnected.load(Ordering::SeqCst) {
+            return Err(AppError::Connection("PostgreSQL connection is closed".into()));
+        }
+        let mut guard = self.browse.lock().await;
+        if guard.as_ref().is_some_and(Client::is_closed) {
+            guard.take();
+        }
+        if guard.is_none() {
+            let (client, transport) = self.settings.open_with_transport().await?;
+            if let Ok(mut slot) = self.browsing_transport.lock() {
+                slot.abort();
+                *slot = transport;
+            }
+            *guard = Some(client);
+        }
+        tokio::sync::MutexGuard::try_map(guard, Option::as_mut)
             .map_err(|_| AppError::Connection("PostgreSQL connection is closed".into()))
+    }
+
+    async fn run_browse_timed<T, F>(&self, fut: F) -> Result<T, AppError>
+    where
+        F: std::future::Future<Output = Result<T, AppError>>,
+    {
+        match tokio::time::timeout(BROWSE_TIMEOUT, fut).await {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(err)) => {
+                if matches!(err, AppError::Connection(_)) {
+                    self.invalidate_browsing().await;
+                }
+                Err(err)
+            }
+            Err(_) => {
+                self.invalidate_browsing().await;
+                Err(AppError::Connection(format!(
+                    "PostgreSQL: request timed out after {}s (connection lost)",
+                    BROWSE_TIMEOUT.as_secs()
+                )))
+            }
+        }
     }
 }
 
@@ -471,41 +527,50 @@ impl DatabaseDriver for PostgresDriver {
     }
 
     async fn current_database(&self) -> Result<Option<String>, AppError> {
-        let client = self.browsing().await?;
-        let name: Option<String> = client
-            .query_one("SELECT current_database()::text", &[])
-            .await
-            .map_err(map_error)?
-            .try_get(0)
-            .map_err(map_error)?;
-        Ok(name.filter(|value| !value.is_empty()))
+        self.run_browse_timed(async {
+            let client = self.browsing().await?;
+            let name: Option<String> = client
+                .query_one("SELECT current_database()::text", &[])
+                .await
+                .map_err(map_error)?
+                .try_get(0)
+                .map_err(map_error)?;
+            Ok(name.filter(|value| !value.is_empty()))
+        })
+        .await
     }
 
     async fn server_version(&self) -> Result<Option<String>, AppError> {
-        let client = self.browsing().await?;
-        let version: Option<String> = client
-            .query_one("SELECT version()::text", &[])
-            .await
-            .map_err(map_error)?
-            .try_get(0)
-            .map_err(map_error)?;
-        Ok(version
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty()))
+        self.run_browse_timed(async {
+            let client = self.browsing().await?;
+            let version: Option<String> = client
+                .query_one("SELECT version()::text", &[])
+                .await
+                .map_err(map_error)?
+                .try_get(0)
+                .map_err(map_error)?;
+            Ok(version
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty()))
+        })
+        .await
     }
 
     async fn list_databases(&self) -> Result<Vec<String>, AppError> {
-        let client = self.browsing().await?;
-        let rows = client
-            .query(
-                "SELECT datname FROM pg_database \
-                 WHERE datistemplate = false AND datallowconn = true \
-                 ORDER BY datname",
-                &[],
-            )
-            .await
-            .map_err(map_error)?;
-        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+        self.run_browse_timed(async {
+            let client = self.browsing().await?;
+            let rows = client
+                .query(
+                    "SELECT datname FROM pg_database \
+                     WHERE datistemplate = false AND datallowconn = true \
+                     ORDER BY datname",
+                    &[],
+                )
+                .await
+                .map_err(map_error)?;
+            Ok(rows.into_iter().map(|row| row.get(0)).collect())
+        })
+        .await
     }
 
     async fn switch_database(&self, database: &str) -> Result<Option<String>, AppError> {
@@ -573,6 +638,7 @@ impl DatabaseDriver for PostgresDriver {
     }
 
     async fn introspect_schema(&self) -> Result<SchemaTree, AppError> {
+        self.run_browse_timed(async {
         let client = self.browsing().await?;
         let mut schemas = BTreeMap::new();
         for row in client
@@ -630,6 +696,8 @@ impl DatabaseDriver for PostgresDriver {
             engine: ENGINE,
             schemas: schemas.into_values().collect(),
         })
+        })
+        .await
     }
 
     async fn get_table_structure(
@@ -637,9 +705,12 @@ impl DatabaseDriver for PostgresDriver {
         schema: Option<&str>,
         table: &str,
     ) -> Result<TableStructure, AppError> {
-        let client = self.browsing().await?;
-        let schema = effective_schema(&client, schema).await?;
-        read_structure(&client, &schema, table).await
+        self.run_browse_timed(async {
+            let client = self.browsing().await?;
+            let schema = effective_schema(&client, schema).await?;
+            read_structure(&client, &schema, table).await
+        })
+        .await
     }
 
     async fn get_object_definition(
@@ -648,7 +719,8 @@ impl DatabaseDriver for PostgresDriver {
         schema: Option<&str>,
         name: &str,
     ) -> Result<ObjectDefinition, AppError> {
-        let client = self.browsing().await?;
+        self.run_browse_timed(async {
+            let client = self.browsing().await?;
         let schema = effective_schema(&client, schema).await?;
         let (object_name, signature, definition_sql) = if kind == ObjectKind::Function {
             let rows = client.query("
@@ -680,10 +752,13 @@ impl DatabaseDriver for PostgresDriver {
             signature,
             definition_sql,
         })
+        })
+        .await
     }
 
     async fn fetch_table_page(&self, req: &TablePageRequest) -> Result<TablePage, AppError> {
-        let client = self.browsing().await?;
+        self.run_browse_timed(async {
+            let client = self.browsing().await?;
         let schema = effective_schema(&client, req.schema.as_deref()).await?;
         let mut req = req.clone();
         req.schema = Some(schema.clone());
@@ -733,13 +808,16 @@ impl DatabaseDriver for PostgresDriver {
             page.read_only_reason = Some(INHERITED_ROWS_REASON.into());
         }
         Ok(page)
+        })
+        .await
     }
 
     async fn fetch_table_cell_value(
         &self,
         req: &TableCellFetchRequest,
     ) -> Result<CellValue, AppError> {
-        let client = self.browsing().await?;
+        self.run_browse_timed(async {
+            let client = self.browsing().await?;
         let schema = effective_schema(&client, req.schema.as_deref()).await?;
         validate_ident("column", &req.column)?;
         validate_row_key(&req.pk, &relation_pk(&*client, &schema, &req.table).await?)?;
@@ -758,10 +836,13 @@ impl DatabaseDriver for PostgresDriver {
             .first()
             .ok_or_else(|| AppError::Validation("target row not found for primary key".into()))?;
         row_cell(row, 0)
+        })
+        .await
     }
 
     async fn peek_foreign_key(&self, req: &FkPeekRequest) -> Result<Option<RowRecord>, AppError> {
-        let client = self.browsing().await?;
+        self.run_browse_timed(async {
+            let client = self.browsing().await?;
         let key = fk_key(req)?;
         let schema = effective_schema(&client, req.referenced_schema.as_deref()).await?;
         let (partitioned, _) = relation_kind(&*client, &schema, &req.referenced_table).await?;
@@ -782,6 +863,8 @@ impl DatabaseDriver for PostgresDriver {
                 })
             })
             .transpose()
+        })
+        .await
     }
 
     async fn preview_staged_changes(
@@ -1061,6 +1144,7 @@ impl DatabaseDriver for PostgresDriver {
     }
 
     async fn disconnect(&self) -> Result<(), AppError> {
+        self.disconnected.store(true, Ordering::SeqCst);
         let sessions = self.sessions.take()?;
         let _ =
             futures_util::future::join_all(sessions.iter().map(|session| session.close())).await;
