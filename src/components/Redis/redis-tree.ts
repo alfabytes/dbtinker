@@ -5,6 +5,7 @@ export interface RedisTreeFolder {
   kind: "folder";
   id: string;
   name: string;
+  prefix: string;
   keyCount: number;
   children: RedisTreeNode[];
 }
@@ -106,9 +107,23 @@ export function formatBytes(bytes?: number | null): string | null {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export function formatUptime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0s";
+  if (seconds < 60) return `${Math.floor(seconds)}s`;
+  const mins = Math.floor(seconds / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
 interface MutableFolder {
   id: string;
   name: string;
+  prefix: string;
   folders: Map<string, MutableFolder>;
   leaves: RedisTreeLeaf[];
 }
@@ -128,6 +143,7 @@ function finalizeFolder(folder: MutableFolder): RedisTreeNode[] {
         kind: "folder",
         id: child.id,
         name: child.name,
+        prefix: child.prefix,
         keyCount,
         children,
       };
@@ -144,6 +160,7 @@ export function buildRedisKeyTree(
   const root: MutableFolder = {
     id: "",
     name: "",
+    prefix: "",
     folders: new Map(),
     leaves: [],
   };
@@ -161,15 +178,23 @@ export function buildRedisKeyTree(
     }
 
     let current = root;
-    const prefixParts: string[] = [];
+    const rawPrefixParts: string[] = [];
     for (let i = 0; i < parts.length - 1; i += 1) {
-      const seg = parts[i] || "(empty)";
-      prefixParts.push(seg);
-      const folderId = `folder:${prefixParts.join(delimiter)}`;
-      let next = current.folders.get(seg);
+      const rawSeg = parts[i] ?? "";
+      const displaySeg = rawSeg || "(empty)";
+      rawPrefixParts.push(rawSeg);
+      const prefix = rawPrefixParts.join(delimiter);
+      const folderId = `folder:${prefix}`;
+      let next = current.folders.get(rawSeg);
       if (!next) {
-        next = { id: folderId, name: seg, folders: new Map(), leaves: [] };
-        current.folders.set(seg, next);
+        next = {
+          id: folderId,
+          name: displaySeg,
+          prefix,
+          folders: new Map(),
+          leaves: [],
+        };
+        current.folders.set(rawSeg, next);
       }
       current = next;
     }
@@ -219,6 +244,24 @@ export function openRedisConsoleTab(
       connectionId: connection.connectionId,
       disconnected: false,
       commandText,
+    },
+    paneId,
+  );
+}
+
+export function openRedisInfoTab(
+  connection: ActiveConnection,
+  paneId?: string,
+) {
+  const id = JSON.stringify([connection.profileId, "redis_info"]);
+  useWorkspaceStore.getState().openTab(
+    {
+      id,
+      type: "redis_info",
+      title: "Server Info",
+      profileId: connection.profileId,
+      connectionId: connection.connectionId,
+      disconnected: false,
     },
     paneId,
   );

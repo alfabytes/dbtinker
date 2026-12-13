@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   Copy,
   Database,
+  Filter,
   Folder,
   FolderOpen,
   FolderTree,
@@ -29,6 +31,7 @@ import {
   formatRedisError,
   formatTtl,
   openRedisConsoleTab,
+  openRedisInfoTab,
   openRedisKeyTab,
   redisTypeBadge,
   type RedisTreeNode,
@@ -72,11 +75,11 @@ export function RedisSidebar({
   const [renameTarget, setRenameTarget] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renaming, setRenaming] = useState(false);
-  const [contextMenu, setContextMenu] = useState<{
-    key: string;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<
+    | { kind: "key"; key: string; x: number; y: number }
+    | { kind: "folder"; prefix: string; keyCount: number; x: number; y: number }
+    | null
+  >(null);
 
   const menuRef = useRef<HTMLDivElement>(null);
   const { spinning } = useMinSpin(loading);
@@ -207,6 +210,34 @@ export function RedisSidebar({
     }
   }
 
+  async function handleDeleteFolder(prefix: string) {
+    setContextMenu(null);
+    if (connection.readOnly) return;
+    const pattern = `${prefix}:*`;
+    if (
+      !window.confirm(
+        `Delete all Redis keys matching "${pattern}"? This scans the server and unlinks matching keys in this database.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      const deleted = await ipc.redisDeletePrefix(
+        connection.connectionId,
+        `${prefix}:`,
+      );
+      toast.success(
+        `Deleted ${deleted} ${deleted === 1 ? "key" : "keys"} matching "${pattern}"`,
+      );
+      setKeys((prev) =>
+        prev.filter((item) => !item.key.startsWith(`${prefix}:`)),
+      );
+      useRedisRefreshStore.getState().bump(connection.connectionId);
+    } catch (err) {
+      toast.error(formatRedisError(err));
+    }
+  }
+
   async function handleConfirmRename(event: React.FormEvent) {
     event.preventDefault();
     if (!renameTarget) return;
@@ -245,6 +276,16 @@ export function RedisSidebar({
                   [node.id]: !prev[node.id],
                 }))
               }
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setContextMenu({
+                  kind: "folder",
+                  prefix: node.prefix,
+                  keyCount: node.keyCount,
+                  x: event.clientX,
+                  y: event.clientY,
+                });
+              }}
             >
               {isClosed ? (
                 <ChevronRight size={12} className="shrink-0 text-muted-foreground" />
@@ -284,6 +325,7 @@ export function RedisSidebar({
           onContextMenu={(event) => {
             event.preventDefault();
             setContextMenu({
+              kind: "key",
               key: node.entry.key,
               x: event.clientX,
               y: event.clientY,
@@ -437,15 +479,26 @@ export function RedisSidebar({
               : filteredKeys.length}
           </span>
         </span>
-        <button
-          type="button"
-          className="inline-flex items-center gap-1 rounded border-0 bg-transparent px-1.5 py-0.5 text-[10px] font-medium tracking-normal text-muted-foreground normal-case hover:bg-accent hover:text-foreground"
-          title="Open Redis Console"
-          onClick={() => openRedisConsoleTab(connection)}
-        >
-          <Terminal size={11} />
-          <span>Console</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded border-0 bg-transparent px-1.5 py-0.5 text-[10px] font-medium tracking-normal text-muted-foreground normal-case hover:bg-accent hover:text-foreground"
+            title="Open Redis Server Info"
+            onClick={() => openRedisInfoTab(connection)}
+          >
+            <Activity size={11} />
+            <span>Info</span>
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded border-0 bg-transparent px-1.5 py-0.5 text-[10px] font-medium tracking-normal text-muted-foreground normal-case hover:bg-accent hover:text-foreground"
+            title="Open Redis Console"
+            onClick={() => openRedisConsoleTab(connection)}
+          >
+            <Terminal size={11} />
+            <span>Console</span>
+          </button>
+        </div>
       </div>
 
       {activePattern !== "*" && (
@@ -509,6 +562,7 @@ export function RedisSidebar({
                   onContextMenu={(event) => {
                     event.preventDefault();
                     setContextMenu({
+                      kind: "key",
                       key: entry.key,
                       x: event.clientX,
                       y: event.clientY,
@@ -552,46 +606,92 @@ export function RedisSidebar({
         <div
           ref={menuRef}
           role="menu"
-          className="fixed z-50 min-w-[160px] rounded-md border border-border bg-popover p-1 shadow-lg"
+          className="fixed z-50 min-w-[180px] rounded-md border border-border bg-popover p-1 shadow-lg"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
-          <button
-            type="button"
-            role="menuitem"
-            className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-popover-foreground hover:bg-accent"
-            onClick={() => {
-              void navigator.clipboard?.writeText(contextMenu.key);
-              toast.success("Key name copied");
-              setContextMenu(null);
-            }}
-          >
-            <Copy size={12} />
-            Copy key name
-          </button>
-          {!connection.readOnly && (
+          {contextMenu.kind === "key" ? (
             <>
               <button
                 type="button"
                 role="menuitem"
                 className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-popover-foreground hover:bg-accent"
                 onClick={() => {
-                  setRenameTarget(contextMenu.key);
-                  setRenameValue(contextMenu.key);
+                  void navigator.clipboard?.writeText(contextMenu.key);
+                  toast.success("Key name copied");
                   setContextMenu(null);
                 }}
               >
-                <Pencil size={12} />
-                Rename key…
+                <Copy size={12} />
+                Copy key name
+              </button>
+              {!connection.readOnly && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-popover-foreground hover:bg-accent"
+                    onClick={() => {
+                      setRenameTarget(contextMenu.key);
+                      setRenameValue(contextMenu.key);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Pencil size={12} />
+                    Rename key…
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-destructive hover:bg-destructive/10"
+                    onClick={() => void handleDeleteKey(contextMenu.key)}
+                  >
+                    <Trash2 size={12} />
+                    Delete key
+                  </button>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-popover-foreground hover:bg-accent"
+                onClick={() => {
+                  const pat = `${contextMenu.prefix}:*`;
+                  setFilterInput(pat);
+                  setActivePattern(pat);
+                  void scan(pat, 0, false);
+                  setContextMenu(null);
+                }}
+              >
+                <Filter size={12} />
+                Filter by prefix
               </button>
               <button
                 type="button"
                 role="menuitem"
-                className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-destructive hover:bg-destructive/10"
-                onClick={() => void handleDeleteKey(contextMenu.key)}
+                className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-popover-foreground hover:bg-accent"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(`${contextMenu.prefix}:*`);
+                  toast.success("Prefix pattern copied");
+                  setContextMenu(null);
+                }}
               >
-                <Trash2 size={12} />
-                Delete key
+                <Copy size={12} />
+                Copy prefix pattern
               </button>
+              {!connection.readOnly && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-destructive hover:bg-destructive/10"
+                  onClick={() => void handleDeleteFolder(contextMenu.prefix)}
+                >
+                  <Trash2 size={12} />
+                  Delete folder keys…
+                </button>
+              )}
             </>
           )}
         </div>

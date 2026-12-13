@@ -766,6 +766,10 @@ pub enum RedisKeyValue {
         is_binary: bool,
         byte_len: usize,
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decoded_value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decoded_format: Option<String>,
     },
     Hash {
         entries: Vec<RedisHashEntry>,
@@ -883,6 +887,34 @@ pub struct RedisCommandLineResult {
 pub struct RedisCommandBatchResult {
     pub results: Vec<RedisCommandLineResult>,
     pub total_elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisKeyspaceDbInfo {
+    pub db: String,
+    pub keys: u64,
+    pub expires: u64,
+    pub avg_ttl_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisServerInfo {
+    pub version: String,
+    pub mode: String,
+    pub os: String,
+    pub uptime_seconds: u64,
+    pub connected_clients: u64,
+    pub used_memory_human: String,
+    pub used_memory_peak_human: String,
+    pub maxmemory_human: String,
+    pub mem_fragmentation_ratio: Option<f64>,
+    pub instantaneous_ops_per_sec: u64,
+    pub total_commands_processed: u64,
+    pub keyspace_hits: u64,
+    pub keyspace_misses: u64,
+    pub keyspace: Vec<RedisKeyspaceDbInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

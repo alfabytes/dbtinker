@@ -5,7 +5,8 @@ use tauri::{AppHandle, State};
 use crate::commands::emit_query_log;
 use crate::error::AppError;
 use crate::types::{
-    QueryLogSource, RedisCommandBatchResult, RedisKeyDetail, RedisScanResult, RedisSetKeyRequest,
+    QueryLogSource, RedisCommandBatchResult, RedisKeyDetail, RedisScanResult, RedisServerInfo,
+    RedisSetKeyRequest,
 };
 use crate::AppState;
 
@@ -291,4 +292,74 @@ pub(crate) async fn redis_execute_command(
         );
     }
     Ok(batch)
+}
+
+#[tauri::command]
+pub(crate) async fn redis_delete_prefix(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    connection_id: String,
+    prefix: String,
+) -> Result<u64, AppError> {
+    let driver = redis_driver(&state, &connection_id)?;
+    let redis = driver.as_redis().expect("verified redis driver");
+    let started = Instant::now();
+    let result = redis.delete_prefix(&prefix).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let log_cmd = format!("SCAN+UNLINK {prefix}*");
+    match &result {
+        Ok(deleted) => emit_query_log(
+            &app,
+            &connection_id,
+            QueryLogSource::Edit,
+            log_cmd,
+            elapsed_ms,
+            Some(*deleted),
+            None,
+        ),
+        Err(err) => emit_query_log(
+            &app,
+            &connection_id,
+            QueryLogSource::Edit,
+            log_cmd,
+            elapsed_ms,
+            None,
+            Some(err.to_string()),
+        ),
+    }
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn redis_get_info(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<RedisServerInfo, AppError> {
+    let driver = redis_driver(&state, &connection_id)?;
+    let redis = driver.as_redis().expect("verified redis driver");
+    let started = Instant::now();
+    let result = redis.get_server_info().await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(_) => emit_query_log(
+            &app,
+            &connection_id,
+            QueryLogSource::Redis,
+            "INFO",
+            elapsed_ms,
+            Some(1),
+            None,
+        ),
+        Err(err) => emit_query_log(
+            &app,
+            &connection_id,
+            QueryLogSource::Redis,
+            "INFO",
+            elapsed_ms,
+            None,
+            Some(err.to_string()),
+        ),
+    }
+    result
 }

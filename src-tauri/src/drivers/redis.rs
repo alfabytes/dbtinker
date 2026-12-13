@@ -1,9 +1,12 @@
 use std::fs;
+use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use flate2::read::{GzDecoder, ZlibDecoder};
 use redis::aio::MultiplexedConnection;
 use redis::{
     Client, ConnectionAddr, ConnectionInfo, ProtocolVersion, RedisConnectionInfo, RedisError,
@@ -20,14 +23,15 @@ use crate::types::{
     CellValue, CommitSummary, ConnectionProfile, CreateDatabaseRequest, CreateTableRequest, Engine,
     ExportSummary, FkPeekRequest, ObjectDefinition, ObjectKind, RedisCommandBatchResult,
     RedisCommandLineResult, RedisHashEntry, RedisKeyDetail, RedisKeySummary, RedisKeyValue,
-    RedisScanResult, RedisSetKeyRequest, RedisStreamEntry, RedisZSetEntry, RowRecord, SchemaTree,
-    SslMode, StagedOp, TableCellFetchRequest, TableDdlOp, TableExportRequest, TablePage,
-    TablePageRequest, TableStructure,
+    RedisKeyspaceDbInfo, RedisScanResult, RedisServerInfo, RedisSetKeyRequest, RedisStreamEntry,
+    RedisZSetEntry, RowRecord, SchemaTree, SslMode, StagedOp, TableCellFetchRequest, TableDdlOp,
+    TableExportRequest, TablePage, TablePageRequest, TableStructure,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STRING_BYTES: usize = 256 * 1024;
+const MAX_DECOMPRESSED_BYTES: usize = 1024 * 1024;
 const MAX_BINARY_PREVIEW_BYTES: usize = 512;
 const DEFAULT_SCAN_COUNT: u32 = 200;
 const MAX_SCAN_COUNT: u32 = 1_000;
@@ -35,6 +39,9 @@ const DEFAULT_COLLECTION_COUNT: u32 = 200;
 const MAX_COLLECTION_COUNT: u32 = 1_000;
 const DEFAULT_DATABASE_COUNT: usize = 16;
 const MAX_DATABASE_COUNT: usize = 64;
+const DELETE_PREFIX_SCAN_COUNT: u32 = 500;
+const DELETE_PREFIX_UNLINK_CHUNK: usize = 250;
+const DELETE_PREFIX_MAX_ITERATIONS: usize = 2_000;
 
 fn connection_error(err: impl std::fmt::Display) -> AppError {
     AppError::Connection(format!("Redis: {err}"))
@@ -375,6 +382,338 @@ fn truncate_utf8_string(s: &str, max_bytes: usize) -> (String, bool) {
     (s[..end].to_string(), true)
 }
 
+fn read_capped<R: Read>(reader: R, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut limited = reader.take((max_bytes + 1) as u64);
+    limited.read_to_end(&mut out).ok()?;
+    if out.is_empty() || out.len() > max_bytes {
+        return None;
+    }
+    Some(out)
+}
+
+fn rmpv_to_json(val: &rmpv::Value) -> serde_json::Value {
+    match val {
+        rmpv::Value::Nil => serde_json::Value::Null,
+        rmpv::Value::Boolean(b) => serde_json::Value::Bool(*b),
+        rmpv::Value::Integer(n) => {
+            if let Some(i) = n.as_i64() {
+                serde_json::Value::Number(i.into())
+            } else if let Some(u) = n.as_u64() {
+                serde_json::Value::Number(u.into())
+            } else {
+                serde_json::Value::String(n.to_string())
+            }
+        }
+        rmpv::Value::F32(f) => serde_json::Number::from_f64(f64::from(*f))
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(f.to_string())),
+        rmpv::Value::F64(f) => serde_json::Number::from_f64(*f)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(f.to_string())),
+        rmpv::Value::String(s) => match s.as_str() {
+            Some(text) => serde_json::Value::String(text.to_string()),
+            None => serde_json::Value::String(hex::encode(s.as_bytes())),
+        },
+        rmpv::Value::Binary(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) if !text.bytes().any(|b| b == 0) => serde_json::Value::String(text.to_string()),
+            _ => serde_json::Value::String(format!("0x{}", hex::encode(bytes))),
+        },
+        rmpv::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(rmpv_to_json).collect())
+        }
+        rmpv::Value::Map(entries) => {
+            let mut obj = serde_json::Map::with_capacity(entries.len());
+            for (k, v) in entries {
+                let key = match k {
+                    rmpv::Value::String(s) => s
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| hex::encode(s.as_bytes())),
+                    rmpv::Value::Integer(n) => n.to_string(),
+                    rmpv::Value::Boolean(b) => b.to_string(),
+                    other => rmpv_to_json(other).to_string(),
+                };
+                obj.insert(key, rmpv_to_json(v));
+            }
+            serde_json::Value::Object(obj)
+        }
+        rmpv::Value::Ext(tag, bytes) => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("$ext".into(), serde_json::Value::Number((*tag).into()));
+            obj.insert("data".into(), serde_json::Value::String(hex::encode(bytes)));
+            serde_json::Value::Object(obj)
+        }
+    }
+}
+
+fn decode_msgpack_strict(bytes: &[u8], require_collection: bool) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut cursor = Cursor::new(bytes);
+    let val = rmpv::decode::read_value(&mut cursor).ok()?;
+    if cursor.position() as usize != bytes.len() {
+        return None;
+    }
+    if require_collection {
+        let is_non_empty_collection = match &val {
+            rmpv::Value::Map(entries) => !entries.is_empty(),
+            rmpv::Value::Array(items) => !items.is_empty(),
+            _ => false,
+        };
+        if !is_non_empty_collection {
+            return None;
+        }
+    }
+    let json = rmpv_to_json(&val);
+    serde_json::to_string_pretty(&json).ok()
+}
+
+fn format_decompressed_payload(bytes: &[u8], wrapper: &str) -> Option<(String, String)> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if !text.bytes().any(|b| b == 0) {
+            let trimmed = text.trim();
+            if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
+            {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    if let Ok(pretty) = serde_json::to_string_pretty(&parsed) {
+                        return Some((format!("{wrapper} + JSON"), pretty));
+                    }
+                }
+            }
+            return Some((wrapper.to_string(), text.to_string()));
+        }
+    }
+    if let Some(pretty) = decode_msgpack_strict(bytes, false) {
+        return Some((format!("{wrapper} + MessagePack"), pretty));
+    }
+    None
+}
+
+pub(crate) fn decode_redis_binary(bytes: &[u8]) -> Option<(String, String)> {
+    if bytes.is_empty() {
+        return None;
+    }
+    // 1. Gzip (0x1f 0x8b)
+    if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
+        if let Some(decompressed) = read_capped(GzDecoder::new(bytes), MAX_DECOMPRESSED_BYTES) {
+            if let Some(decoded) = format_decompressed_payload(&decompressed, "Gzip") {
+                return Some(decoded);
+            }
+        }
+    }
+    // 2. Zlib (0x78 0x01 / 0x5e / 0x9c / 0xda)
+    if bytes.len() >= 2 && bytes[0] == 0x78 && matches!(bytes[1], 0x01 | 0x5e | 0x9c | 0xda) {
+        if let Some(decompressed) = read_capped(ZlibDecoder::new(bytes), MAX_DECOMPRESSED_BYTES) {
+            if let Some(decoded) = format_decompressed_payload(&decompressed, "Zlib") {
+                return Some(decoded);
+            }
+        }
+    }
+    // 3. Snappy framed stream
+    if bytes.starts_with(b"\xff\x06\x00\x00sNaPpY") {
+        if let Some(decompressed) =
+            read_capped(snap::read::FrameDecoder::new(bytes), MAX_DECOMPRESSED_BYTES)
+        {
+            if let Some(decoded) = format_decompressed_payload(&decompressed, "Snappy") {
+                return Some(decoded);
+            }
+        }
+    }
+    // 4. Exact MessagePack
+    if let Some(pretty) = decode_msgpack_strict(bytes, true) {
+        return Some(("MessagePack".into(), pretty));
+    }
+    // 5. Raw Snappy block (only when declared uncompressed length is within cap)
+    if let Ok(uncompressed_len) = snap::raw::decompress_len(bytes) {
+        if uncompressed_len > 0 && uncompressed_len <= MAX_DECOMPRESSED_BYTES {
+            if let Ok(decompressed) = snap::raw::Decoder::new().decompress_vec(bytes) {
+                if let Some(decoded) = format_decompressed_payload(&decompressed, "Snappy") {
+                    return Some(decoded);
+                }
+            }
+        }
+    }
+    // 6. Prefixed binary envelope (1-2 byte wrapper header followed by MessagePack, Gzip, or Zlib)
+    for skip in [1usize, 2usize] {
+        if bytes.len() > skip + 2 {
+            let slice = &bytes[skip..];
+            if slice.len() >= 2 && slice[0] == 0x1f && slice[1] == 0x8b {
+                if let Some(decompressed) =
+                    read_capped(GzDecoder::new(slice), MAX_DECOMPRESSED_BYTES)
+                {
+                    if let Some((fmt, out)) = format_decompressed_payload(&decompressed, "Gzip") {
+                        return Some((format!("{fmt} (+{skip}B header)"), out));
+                    }
+                }
+            }
+            if slice.len() >= 2 && slice[0] == 0x78 && matches!(slice[1], 0x01 | 0x5e | 0x9c | 0xda)
+            {
+                if let Some(decompressed) =
+                    read_capped(ZlibDecoder::new(slice), MAX_DECOMPRESSED_BYTES)
+                {
+                    if let Some((fmt, out)) = format_decompressed_payload(&decompressed, "Zlib") {
+                        return Some((format!("{fmt} (+{skip}B header)"), out));
+                    }
+                }
+            }
+            if let Some(pretty) = decode_msgpack_strict(slice, true) {
+                return Some((format!("MessagePack (+{skip}B header)"), pretty));
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn decode_base64_payload(text: &str) -> Option<(String, String)> {
+    let trimmed = text.trim();
+    if trimmed.len() < 8 || trimmed.len() > MAX_DECOMPRESSED_BYTES {
+        return None;
+    }
+    // Skip strings that are already JSON or whitespace-heavy prose
+    if trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+        || trimmed.contains(char::is_whitespace)
+    {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .ok()?;
+    if decoded.is_empty() {
+        return None;
+    }
+    if let Ok(inner_text) = std::str::from_utf8(&decoded) {
+        let inner_trimmed = inner_text.trim();
+        if (inner_trimmed.starts_with('{') || inner_trimmed.starts_with('['))
+            && inner_trimmed.len() >= 2
+        {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(inner_trimmed) {
+                if let Ok(pretty) = serde_json::to_string_pretty(&parsed) {
+                    return Some(("Base64 + JSON".into(), pretty));
+                }
+            }
+        }
+        return None;
+    }
+    let (fmt, payload) = decode_redis_binary(&decoded)?;
+    Some((format!("Base64 + {fmt}"), payload))
+}
+
+pub(crate) fn escape_redis_glob(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len());
+    for ch in prefix.chars() {
+        match ch {
+            '*' | '?' | '[' | ']' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_redis_server_info(info: &str) -> RedisServerInfo {
+    let mut valkey_version: Option<String> = None;
+    let mut redis_version: Option<String> = None;
+    let mut mode = String::from("standalone");
+    let mut os = String::new();
+    let mut uptime_seconds = 0u64;
+    let mut connected_clients = 0u64;
+    let mut used_memory_human = String::from("0B");
+    let mut used_memory_peak_human = String::from("0B");
+    let mut maxmemory_human = String::from("0B");
+    let mut mem_fragmentation_ratio: Option<f64> = None;
+    let mut instantaneous_ops_per_sec = 0u64;
+    let mut total_commands_processed = 0u64;
+    let mut keyspace_hits = 0u64;
+    let mut keyspace_misses = 0u64;
+    let mut keyspace: Vec<(u32, RedisKeyspaceDbInfo)> = Vec::new();
+
+    for raw_line in info.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let val = val.trim();
+        match key {
+            "valkey_version" if !val.is_empty() => valkey_version = Some(val.to_string()),
+            "redis_version" if !val.is_empty() => redis_version = Some(val.to_string()),
+            "redis_mode" if !val.is_empty() => mode = val.to_string(),
+            "os" => os = val.to_string(),
+            "uptime_in_seconds" => uptime_seconds = val.parse().unwrap_or(0),
+            "connected_clients" => connected_clients = val.parse().unwrap_or(0),
+            "used_memory_human" => used_memory_human = val.to_string(),
+            "used_memory_peak_human" => used_memory_peak_human = val.to_string(),
+            "maxmemory_human" => maxmemory_human = val.to_string(),
+            "mem_fragmentation_ratio" => mem_fragmentation_ratio = val.parse::<f64>().ok(),
+            "instantaneous_ops_per_sec" => instantaneous_ops_per_sec = val.parse().unwrap_or(0),
+            "total_commands_processed" => total_commands_processed = val.parse().unwrap_or(0),
+            "keyspace_hits" => keyspace_hits = val.parse().unwrap_or(0),
+            "keyspace_misses" => keyspace_misses = val.parse().unwrap_or(0),
+            other if other.starts_with("db") => {
+                if let Ok(db_num) = other[2..].parse::<u32>() {
+                    let mut keys = 0u64;
+                    let mut expires = 0u64;
+                    let mut avg_ttl_ms = 0u64;
+                    for part in val.split(',') {
+                        if let Some((k, v)) = part.split_once('=') {
+                            match k.trim() {
+                                "keys" => keys = v.trim().parse().unwrap_or(0),
+                                "expires" => expires = v.trim().parse().unwrap_or(0),
+                                "avg_ttl" => avg_ttl_ms = v.trim().parse().unwrap_or(0),
+                                _ => {}
+                            }
+                        }
+                    }
+                    keyspace.push((
+                        db_num,
+                        RedisKeyspaceDbInfo {
+                            db: other.to_string(),
+                            keys,
+                            expires,
+                            avg_ttl_ms,
+                        },
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    keyspace.sort_by_key(|(idx, _)| *idx);
+    let version = if let Some(v) = valkey_version {
+        format!("Valkey {v}")
+    } else if let Some(v) = redis_version {
+        format!("Redis {v}")
+    } else {
+        "Redis".to_string()
+    };
+
+    RedisServerInfo {
+        version,
+        mode,
+        os,
+        uptime_seconds,
+        connected_clients,
+        used_memory_human,
+        used_memory_peak_human,
+        maxmemory_human,
+        mem_fragmentation_ratio,
+        instantaneous_ops_per_sec,
+        total_commands_processed,
+        keyspace_hits,
+        keyspace_misses,
+        keyspace: keyspace.into_iter().map(|(_, info)| info).collect(),
+    }
+}
+
 #[derive(Clone)]
 struct RedisConnectConfig {
     host: String,
@@ -671,23 +1010,43 @@ impl RedisDriver {
                     let byte_len = raw_bytes.len();
                     match String::from_utf8(raw_bytes) {
                         Ok(text) => {
+                            let decoded = decode_base64_payload(&text).map(|(fmt, out)| {
+                                let (clipped, _) = truncate_utf8_string(&out, MAX_STRING_BYTES);
+                                (fmt, clipped)
+                            });
                             let (value, truncated) = truncate_utf8_string(&text, MAX_STRING_BYTES);
+                            let (decoded_format, decoded_value) = match decoded {
+                                Some((fmt, out)) => (Some(fmt), Some(out)),
+                                None => (None, None),
+                            };
                             RedisKeyValue::String {
                                 value,
                                 is_binary: false,
                                 byte_len,
                                 truncated,
+                                decoded_value,
+                                decoded_format,
                             }
                         }
                         Err(err) => {
                             let bytes = err.into_bytes();
+                            let decoded = decode_redis_binary(&bytes).map(|(fmt, out)| {
+                                let (clipped, _) = truncate_utf8_string(&out, MAX_STRING_BYTES);
+                                (fmt, clipped)
+                            });
                             let truncated = bytes.len() > MAX_BINARY_PREVIEW_BYTES;
                             let preview = &bytes[..bytes.len().min(MAX_BINARY_PREVIEW_BYTES)];
+                            let (decoded_format, decoded_value) = match decoded {
+                                Some((fmt, out)) => (Some(fmt), Some(out)),
+                                None => (None, None),
+                            };
                             RedisKeyValue::String {
                                 value: hex::encode(preview),
                                 is_binary: true,
                                 byte_len,
                                 truncated,
+                                decoded_value,
+                                decoded_format,
                             }
                         }
                     }
@@ -1135,6 +1494,60 @@ impl RedisDriver {
         .await
     }
 
+    pub async fn delete_prefix(&self, prefix: &str) -> Result<u64, AppError> {
+        self.ensure_writable()?;
+        let trimmed = prefix.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation(
+                "Key prefix must not be empty".into(),
+            ));
+        }
+        let match_pat = format!("{}*", escape_redis_glob(trimmed));
+        let mut cursor: u64 = 0;
+        let mut total_deleted: u64 = 0;
+
+        for _ in 0..DELETE_PREFIX_MAX_ITERATIONS {
+            let mut conn = self.connection().await?;
+            let pat = match_pat.clone();
+            let (next_cursor, batch): (u64, Vec<String>) = self
+                .run_timed(async move {
+                    redis::cmd("SCAN")
+                        .arg(cursor)
+                        .arg("MATCH")
+                        .arg(&pat)
+                        .arg("COUNT")
+                        .arg(DELETE_PREFIX_SCAN_COUNT)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(command_error)
+                })
+                .await?;
+
+            for chunk in batch.chunks(DELETE_PREFIX_UNLINK_CHUNK) {
+                total_deleted += self.delete_keys(chunk).await?;
+            }
+
+            cursor = next_cursor;
+            if cursor == 0 {
+                break;
+            }
+        }
+
+        Ok(total_deleted)
+    }
+
+    pub async fn get_server_info(&self) -> Result<RedisServerInfo, AppError> {
+        let mut conn = self.connection().await?;
+        self.run_timed(async move {
+            let info: String = redis::cmd("INFO")
+                .query_async(&mut conn)
+                .await
+                .map_err(command_error)?;
+            Ok(parse_redis_server_info(&info))
+        })
+        .await
+    }
+
     pub async fn execute_commands(&self, input: &str) -> Result<RedisCommandBatchResult, AppError> {
         let mut conn = self.connection().await?;
         let batch_start = Instant::now();
@@ -1519,5 +1932,103 @@ mod tests {
             ])),
             "1) alpha\n2) beta"
         );
+    }
+
+    #[test]
+    fn decodes_gzip_zlib_snappy_msgpack_and_prefixed_msgpack() {
+        use flate2::write::{GzEncoder, ZlibEncoder};
+        use flate2::Compression;
+        use std::io::Write;
+
+        // Gzip + JSON
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(br#"{"id":42,"ok":true}"#).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        let (fmt, out) = decode_redis_binary(&gz_bytes).expect("gzip json");
+        assert_eq!(fmt, "Gzip + JSON");
+        assert!(out.contains("\"id\": 42"));
+
+        // Zlib + plain text
+        let mut zl = ZlibEncoder::new(Vec::new(), Compression::default());
+        zl.write_all(b"hello zlib").unwrap();
+        let zl_bytes = zl.finish().unwrap();
+        let (fmt, out) = decode_redis_binary(&zl_bytes).expect("zlib text");
+        assert_eq!(fmt, "Zlib");
+        assert_eq!(out, "hello zlib");
+
+        // Snappy raw + JSON
+        let snappy_bytes = snap::raw::Encoder::new()
+            .compress_vec(br#"{"cache":"warm"}"#)
+            .unwrap();
+        let (fmt, out) = decode_redis_binary(&snappy_bytes).expect("snappy json");
+        assert_eq!(fmt, "Snappy + JSON");
+        assert!(out.contains("\"cache\": \"warm\""));
+
+        // MessagePack exact + 2-byte prefixed (like staging Redis cache envelope)
+        let mp_val = rmpv::Value::Array(vec![rmpv::Value::Map(vec![
+            (rmpv::Value::from("ID"), rmpv::Value::from(128)),
+            (rmpv::Value::from("Title"), rmpv::Value::from("Banner")),
+        ])]);
+        let mut mp_bytes = Vec::new();
+        rmpv::encode::write_value(&mut mp_bytes, &mp_val).unwrap();
+        let (fmt, out) = decode_redis_binary(&mp_bytes).expect("exact msgpack");
+        assert_eq!(fmt, "MessagePack");
+        assert!(out.contains("\"Title\": \"Banner\""));
+
+        let mut prefixed = vec![0xf4, 0x66];
+        prefixed.extend_from_slice(&mp_bytes);
+        let (fmt, out) = decode_redis_binary(&prefixed).expect("prefixed msgpack");
+        assert_eq!(fmt, "MessagePack (+2B header)");
+        assert!(out.contains("\"ID\": 128"));
+
+        // Base64 + JSON
+        let b64 = base64::engine::general_purpose::STANDARD.encode(br#"{"role":"admin"}"#);
+        let (fmt, out) = decode_base64_payload(&b64).expect("base64 json");
+        assert_eq!(fmt, "Base64 + JSON");
+        assert!(out.contains("\"role\": \"admin\""));
+
+        // Random non-decodable bytes return None
+        assert!(decode_redis_binary(&[0xde, 0xad, 0xbe, 0xef, 0x00, 0x11]).is_none());
+    }
+
+    #[test]
+    fn escapes_redis_glob_and_parses_server_info() {
+        assert_eq!(escape_redis_glob("app:v[1]*?:"), r"app:v\[1\]\*\?:");
+
+        let info = "\
+# Server\r\n\
+redis_version:7.2.4\r\n\
+redis_mode:standalone\r\n\
+os:Linux 6.1 x86_64\r\n\
+uptime_in_seconds:86400\r\n\
+# Clients\r\n\
+connected_clients:14\r\n\
+# Memory\r\n\
+used_memory_human:12.40M\r\n\
+used_memory_peak_human:18.20M\r\n\
+maxmemory_human:256.00M\r\n\
+mem_fragmentation_ratio:1.12\r\n\
+# Stats\r\n\
+total_commands_processed:50000\r\n\
+instantaneous_ops_per_sec:320\r\n\
+keyspace_hits:900\r\n\
+keyspace_misses:100\r\n\
+# Keyspace\r\n\
+db10:keys=3,expires=1,avg_ttl=5000\r\n\
+db0:keys=52,expires=12,avg_ttl=12000\r\n";
+
+        let parsed = parse_redis_server_info(info);
+        assert_eq!(parsed.version, "Redis 7.2.4");
+        assert_eq!(parsed.mode, "standalone");
+        assert_eq!(parsed.uptime_seconds, 86400);
+        assert_eq!(parsed.connected_clients, 14);
+        assert_eq!(parsed.used_memory_human, "12.40M");
+        assert_eq!(parsed.mem_fragmentation_ratio, Some(1.12));
+        assert_eq!(parsed.keyspace_hits, 900);
+        assert_eq!(parsed.keyspace_misses, 100);
+        assert_eq!(parsed.keyspace.len(), 2);
+        assert_eq!(parsed.keyspace[0].db, "db0");
+        assert_eq!(parsed.keyspace[0].keys, 52);
+        assert_eq!(parsed.keyspace[1].db, "db10");
     }
 }

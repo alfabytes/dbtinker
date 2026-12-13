@@ -203,6 +203,8 @@ pub fn run() {
             redis::redis_set_ttl,
             redis::redis_rename_key,
             redis::redis_delete_keys,
+            redis::redis_delete_prefix,
+            redis::redis_get_info,
             redis::redis_execute_command,
         ])
         .on_window_event(|window, event| {

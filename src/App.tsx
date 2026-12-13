@@ -902,8 +902,8 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             sessionId: undefined,
             inTransaction: false,
           });
-        } else if (tab.type === "redis_console") {
-          // Keep Redis console tabs open across DB index switches
+        } else if (tab.type === "redis_console" || tab.type === "redis_info") {
+          // Keep Redis console and server info tabs open across DB index switches
         } else {
           useStagedEditsStore.getState().clearTab(tab.id);
           const paneId = findPaneIdForTab(
@@ -1287,6 +1287,9 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                     onClosePane={(paneId) => void closePane(paneId)}
                     onNewQuery={newQuery}
                     onActivateConnection={connections.setActiveConnection}
+                    onSwitchDatabase={(connectionId, database) =>
+                      void switchDatabase(connectionId, database)
+                    }
                   />
                 </div>
                 <QueryLogDrawer

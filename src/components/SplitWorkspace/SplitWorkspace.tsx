@@ -3,6 +3,7 @@ import { Database } from "lucide-react";
 import type {
   DefinitionTab,
   RedisConsoleTab as RedisConsoleTabModel,
+  RedisInfoTab as RedisInfoTabModel,
   RedisKeyTab as RedisKeyTabModel,
   SplitNode,
   SqlTab,
@@ -17,6 +18,7 @@ import { DefinitionView } from "../DefinitionView/DefinitionView";
 import { SqlEditorTab } from "../SqlEditor/SqlEditorTab";
 import { RedisKeyTab } from "../Redis/RedisKeyTab";
 import { RedisConsoleTab } from "../Redis/RedisConsoleTab";
+import { RedisInfoTab } from "../Redis/RedisInfoTab";
 
 export interface WorkspaceSlots {
   table?: (tab: TableTab) => ReactNode;
@@ -24,6 +26,7 @@ export interface WorkspaceSlots {
   sql?: (tab: SqlTab) => ReactNode;
   redisKey?: (tab: RedisKeyTabModel) => ReactNode;
   redisConsole?: (tab: RedisConsoleTabModel) => ReactNode;
+  redisInfo?: (tab: RedisInfoTabModel) => ReactNode;
 }
 export interface SplitWorkspaceProps {
   slots?: WorkspaceSlots;
@@ -33,6 +36,7 @@ export interface SplitWorkspaceProps {
   onClosePane?: (paneId: string) => void;
   onNewQuery: (paneId: string) => void;
   onActivateConnection?: (connectionId: string) => void;
+  onSwitchDatabase?: (connectionId: string, database: string) => void;
 }
 export function SplitWorkspace(props: SplitWorkspaceProps) {
   const layout = useWorkspaceStore((state) => state.layout);
@@ -192,6 +196,16 @@ function WorkspaceNode({
           props.slots.redisConsole(tab)
         ) : (
           <RedisConsoleTab key={tab.id} tab={tab} />
+        )
+      ) : tab.type === "redis_info" ? (
+        props.slots?.redisInfo ? (
+          props.slots.redisInfo(tab)
+        ) : (
+          <RedisInfoTab
+            key={tab.id}
+            tab={tab}
+            onSwitchDatabase={props.onSwitchDatabase}
+          />
         )
       ) : props.slots?.definition ? (
         props.slots.definition(tab)

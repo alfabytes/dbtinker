@@ -287,7 +287,15 @@ export interface RedisStreamEntry {
 }
 
 export type RedisKeyValue =
-  | { kind: 'string'; value: string; isBinary: boolean; byteLen: number; truncated: boolean }
+  | {
+      kind: 'string';
+      value: string;
+      isBinary: boolean;
+      byteLen: number;
+      truncated: boolean;
+      decodedValue?: string | null;
+      decodedFormat?: string | null;
+    }
   | { kind: 'hash'; entries: RedisHashEntry[]; cursor: number; totalLen: number }
   | { kind: 'list'; items: string[]; start: number; totalLen: number }
   | { kind: 'set'; members: string[]; cursor: number; totalLen: number }
@@ -325,6 +333,30 @@ export interface RedisCommandLineResult {
 export interface RedisCommandBatchResult {
   results: RedisCommandLineResult[];
   totalElapsedMs: number;
+}
+
+export interface RedisKeyspaceDbInfo {
+  db: string;
+  keys: number;
+  expires: number;
+  avgTtlMs: number;
+}
+
+export interface RedisServerInfo {
+  version: string;
+  mode: string;
+  os: string;
+  uptimeSeconds: number;
+  connectedClients: number;
+  usedMemoryHuman: string;
+  usedMemoryPeakHuman: string;
+  maxmemoryHuman: string;
+  memFragmentationRatio?: number | null;
+  instantaneousOpsPerSec: number;
+  totalCommandsProcessed: number;
+  keyspaceHits: number;
+  keyspaceMisses: number;
+  keyspace: RedisKeyspaceDbInfo[];
 }
 export interface QueryLogEntry {
   id: string;
@@ -389,12 +421,17 @@ export interface RedisConsoleTab extends BaseTab {
   commandText: string;
 }
 
+export interface RedisInfoTab extends BaseTab {
+  type: 'redis_info';
+}
+
 export type WorkspaceTab =
   | TableTab
   | DefinitionTab
   | SqlTab
   | RedisKeyTab
-  | RedisConsoleTab;
+  | RedisConsoleTab
+  | RedisInfoTab;
 export type SplitDirection = 'horizontal' | 'vertical';
 export interface LeafPane { type: 'pane'; id: string; tabIds: string[]; activeTabId: string | null }
 export interface SplitBranch {
@@ -527,6 +564,10 @@ export const ipc = {
     invoke<void>('redis_rename_key', { connectionId, oldKey, newKey }),
   redisDeleteKeys: (connectionId: string, keys: string[]) =>
     invoke<number>('redis_delete_keys', { connectionId, keys }),
+  redisDeletePrefix: (connectionId: string, prefix: string) =>
+    invoke<number>('redis_delete_prefix', { connectionId, prefix }),
+  redisGetInfo: (connectionId: string) =>
+    invoke<RedisServerInfo>('redis_get_info', { connectionId }),
   redisExecuteCommand: (connectionId: string, command: string) =>
     invoke<RedisCommandBatchResult>('redis_execute_command', { connectionId, command }),
 };

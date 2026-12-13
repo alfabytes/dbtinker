@@ -4,10 +4,12 @@ import {
   Check,
   Clock,
   Copy,
+  FileCode2,
   Pencil,
   Plus,
   RefreshCw,
   Save,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -63,7 +65,7 @@ export function RedisKeyTab({ tab }: { tab: RedisKeyTabModel }) {
 
   // String state
   const [stringDraft, setStringDraft] = useState("");
-  const [stringMode, setStringMode] = useState<"raw" | "json">("raw");
+  const [stringMode, setStringMode] = useState<"decoded" | "raw" | "json">("raw");
 
   // Header inline edits
   const [editingTtl, setEditingTtl] = useState(false);
@@ -124,15 +126,20 @@ export function RedisKeyTab({ tab }: { tab: RedisKeyTabModel }) {
         }
         setDetail(next);
         if (next.value.kind === "string" && !append) {
-          const pretty = !next.value.isBinary
-            ? tryFormatJson(next.value.value)
-            : null;
-          if (pretty !== null) {
-            setStringMode("json");
-            setStringDraft(pretty);
+          if (next.value.isBinary && next.value.decodedValue) {
+            setStringMode("decoded");
+            setStringDraft(next.value.decodedValue);
           } else {
-            setStringMode("raw");
-            setStringDraft(next.value.value);
+            const pretty = !next.value.isBinary
+              ? tryFormatJson(next.value.value)
+              : null;
+            if (pretty !== null) {
+              setStringMode("json");
+              setStringDraft(pretty);
+            } else {
+              setStringMode("raw");
+              setStringDraft(next.value.value);
+            }
           }
         }
       } catch (err) {
@@ -154,7 +161,12 @@ export function RedisKeyTab({ tab }: { tab: RedisKeyTabModel }) {
   }, [loadKey, tab.key]);
 
   const stringDirty = useMemo(() => {
-    if (!detail || detail.value.kind !== "string" || detail.value.isBinary) {
+    if (
+      !detail ||
+      detail.value.kind !== "string" ||
+      detail.value.isBinary ||
+      stringMode === "decoded"
+    ) {
       return false;
     }
     const baseline =
@@ -493,13 +505,33 @@ export function RedisKeyTab({ tab }: { tab: RedisKeyTabModel }) {
           <p className="text-xs text-muted-foreground">Loading key…</p>
         ) : detail.value.kind === "string" ? (
           <div className="flex h-full min-h-[240px] flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {detail.value.decodedValue && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={stringMode === "decoded" ? "default" : "secondary"}
+                    className="h-7 gap-1 px-2.5 text-xs"
+                    onClick={() => {
+                      if (
+                        detail.value.kind === "string" &&
+                        detail.value.decodedValue
+                      ) {
+                        setStringMode("decoded");
+                        setStringDraft(detail.value.decodedValue);
+                      }
+                    }}
+                  >
+                    <Sparkles size={12} />
+                    Decoded ({detail.value.decodedFormat ?? "Auto"})
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
                   variant={stringMode === "raw" ? "default" : "secondary"}
-                  className="h-7 px-2.5 text-xs"
+                  className="h-7 gap-1 px-2.5 text-xs"
                   onClick={() => {
                     setStringMode("raw");
                     if (detail.value.kind === "string") {
@@ -507,51 +539,86 @@ export function RedisKeyTab({ tab }: { tab: RedisKeyTabModel }) {
                     }
                   }}
                 >
-                  Raw
+                  {detail.value.isBinary && <FileCode2 size={12} />}
+                  {detail.value.isBinary ? "Hex" : "Raw"}
                 </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={stringMode === "json" ? "default" : "secondary"}
-                  className="h-7 gap-1 px-2.5 text-xs"
-                  onClick={() => {
-                    const formatted = tryFormatJson(stringDraft);
-                    if (formatted !== null) {
-                      setStringDraft(formatted);
-                      setStringMode("json");
-                    } else {
-                      toast.error("Value is not valid JSON");
-                    }
-                  }}
-                >
-                  <Braces size={12} />
-                  Pretty JSON
-                </Button>
+                {!detail.value.isBinary && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={stringMode === "json" ? "default" : "secondary"}
+                    className="h-7 gap-1 px-2.5 text-xs"
+                    onClick={() => {
+                      const base =
+                        stringMode === "decoded" &&
+                        detail.value.kind === "string"
+                          ? detail.value.value
+                          : stringDraft;
+                      const formatted = tryFormatJson(base);
+                      if (formatted !== null) {
+                        setStringDraft(formatted);
+                        setStringMode("json");
+                      } else {
+                        toast.error("Value is not valid JSON");
+                      }
+                    }}
+                  >
+                    <Braces size={12} />
+                    Pretty JSON
+                  </Button>
+                )}
                 <span className="ml-2 text-[11px] tabular-nums text-muted-foreground">
                   {formatBytes(detail.value.byteLen)}
                   {detail.value.truncated ? " (truncated)" : ""}
-                  {detail.value.isBinary ? " · binary hex preview" : ""}
+                  {detail.value.isBinary
+                    ? stringMode === "decoded"
+                      ? ` · decoded from ${detail.value.decodedFormat ?? "binary"}`
+                      : " · binary hex preview"
+                    : stringMode === "decoded"
+                      ? ` · decoded from ${detail.value.decodedFormat ?? "encoded string"}`
+                      : ""}
                 </span>
               </div>
 
-              {!readOnly && !detail.value.isBinary && !detail.value.truncated && (
+              <div className="flex items-center gap-1.5">
                 <Button
                   type="button"
                   size="sm"
-                  className="h-7 gap-1.5 px-3 text-xs"
-                  disabled={!stringDirty || saving}
-                  onClick={() => void saveString()}
+                  variant="outline"
+                  className="h-7 gap-1 px-2 text-xs"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(stringDraft);
+                    toast.success("Value copied");
+                  }}
                 >
-                  <Save size={12} />
-                  {saving ? "Saving…" : "Save"}
+                  <Copy size={12} />
+                  Copy
                 </Button>
-              )}
+                {!readOnly &&
+                  !detail.value.isBinary &&
+                  !detail.value.truncated &&
+                  stringMode !== "decoded" && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-7 gap-1.5 px-3 text-xs"
+                      disabled={!stringDirty || saving}
+                      onClick={() => void saveString()}
+                    >
+                      <Save size={12} />
+                      {saving ? "Saving…" : "Save"}
+                    </Button>
+                  )}
+              </div>
             </div>
 
             <Textarea
               aria-label="Redis string value"
               readOnly={
-                readOnly || detail.value.isBinary || detail.value.truncated
+                readOnly ||
+                detail.value.isBinary ||
+                detail.value.truncated ||
+                stringMode === "decoded"
               }
               value={stringDraft}
               onChange={(e) => setStringDraft(e.target.value)}

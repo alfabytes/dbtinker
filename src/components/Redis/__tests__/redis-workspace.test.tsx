@@ -7,6 +7,7 @@ import { buildRedisKeyTree, formatTtl } from "../redis-tree";
 import { RedisSidebar } from "../RedisSidebar";
 import { RedisKeyTab } from "../RedisKeyTab";
 import { RedisConsoleTab } from "../RedisConsoleTab";
+import { RedisInfoTab } from "../RedisInfoTab";
 
 afterEach(() => {
   cleanup();
@@ -227,5 +228,138 @@ describe("RedisSidebar, RedisKeyTab, and RedisConsoleTab", () => {
     await screen.findByText(
       "Redis: request timed out after 10s (connection lost)",
     );
+  });
+
+  it("auto-selects Decoded view for binary MessagePack keys and toggles to Hex", async () => {
+    useConnectionsStore.setState({
+      openConnections: { [redisConn.connectionId]: redisConn },
+    });
+    vi.spyOn(ipc, "redisGetKey").mockResolvedValue({
+      key: "skypiea:ads:homepage:top",
+      keyType: "string",
+      ttlSeconds: 12600,
+      memoryBytes: 520,
+      value: {
+        kind: "string",
+        value: "f46691de0014",
+        isBinary: true,
+        byteLen: 434,
+        truncated: false,
+        decodedFormat: "MessagePack (+2B header)",
+        decodedValue: '[\n  {\n    "ID": 128,\n    "Title": "Banner"\n  }\n]',
+      },
+    });
+
+    render(
+      <RedisKeyTab
+        tab={{
+          id: "tab-bin",
+          type: "redis_key",
+          title: "skypiea:ads:homepage:top",
+          profileId: redisConn.profileId,
+          connectionId: redisConn.connectionId,
+          key: "skypiea:ads:homepage:top",
+          database: "db0",
+        }}
+      />,
+    );
+
+    const textarea = (await screen.findByLabelText(
+      "Redis string value",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(textarea.value).toContain('"Title": "Banner"');
+    });
+    expect(
+      screen.getByRole("button", {
+        name: /Decoded \(MessagePack \(\+2B header\)\)/i,
+      }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Hex$/i }));
+    expect(textarea.value).toBe("f46691de0014");
+  });
+
+  it("supports folder right-click bulk delete by prefix in RedisSidebar", async () => {
+    vi.spyOn(ipc, "redisScanKeys").mockResolvedValue({
+      cursor: 0,
+      totalDbSize: 2,
+      keys: [
+        { key: "cache:home", keyType: "string", ttlSeconds: 60 },
+        { key: "cache:feed", keyType: "string", ttlSeconds: 60 },
+      ],
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const deletePrefixSpy = vi
+      .spyOn(ipc, "redisDeletePrefix")
+      .mockResolvedValue(2);
+
+    render(
+      <RedisSidebar
+        connection={redisConn}
+        databases={["db0"]}
+        onSwitchDatabase={vi.fn()}
+      />,
+    );
+
+    const folderBtn = await screen.findByText("cache");
+    fireEvent.contextMenu(folderBtn);
+    const deleteItem = await screen.findByRole("menuitem", {
+      name: /Delete folder keys/i,
+    });
+    fireEvent.click(deleteItem);
+
+    await waitFor(() => {
+      expect(deletePrefixSpy).toHaveBeenCalledWith(
+        redisConn.connectionId,
+        "cache:",
+      );
+    });
+  });
+
+  it("renders RedisInfoTab metrics and lets the user switch databases from keyspace", async () => {
+    useConnectionsStore.setState({
+      openConnections: { [redisConn.connectionId]: redisConn },
+    });
+    vi.spyOn(ipc, "redisGetInfo").mockResolvedValue({
+      version: "Redis 7.0.6",
+      mode: "standalone",
+      os: "Linux 6.1 x86_64",
+      uptimeSeconds: 90000,
+      connectedClients: 12,
+      usedMemoryHuman: "14.2M",
+      usedMemoryPeakHuman: "20.1M",
+      maxmemoryHuman: "0B",
+      memFragmentationRatio: 1.15,
+      instantaneousOpsPerSec: 450,
+      totalCommandsProcessed: 120000,
+      keyspaceHits: 950,
+      keyspaceMisses: 50,
+      keyspace: [
+        { db: "db0", keys: 52, expires: 10, avgTtlMs: 3600000 },
+        { db: "db1", keys: 8, expires: 0, avgTtlMs: 0 },
+      ],
+    });
+    const onSwitch = vi.fn();
+
+    render(
+      <RedisInfoTab
+        tab={{
+          id: "info-1",
+          type: "redis_info",
+          title: "Server Info",
+          profileId: redisConn.profileId,
+          connectionId: redisConn.connectionId,
+        }}
+        onSwitchDatabase={onSwitch}
+      />,
+    );
+
+    await screen.findByText("14.2M");
+    expect(screen.getByText("95.0%")).toBeTruthy();
+    expect(screen.getByText("db1")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Switch$/i }));
+    expect(onSwitch).toHaveBeenCalledWith(redisConn.connectionId, "db1");
   });
 });
