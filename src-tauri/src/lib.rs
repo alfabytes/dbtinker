@@ -169,6 +169,7 @@ pub fn run() {
             table::peek_foreign_key,
             table::preview_staged_changes,
             table::commit_staged_changes,
+            table::read_import_file,
             ddl::preview_create_database,
             ddl::create_database,
             ddl::preview_drop_database,

@@ -22,6 +22,7 @@ import {
   ToggleLeft,
   Trash2,
   Type,
+  Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -62,6 +63,8 @@ import { FilterBar } from "./FilterBar";
 import { StructureView } from "./StructureView";
 import { StagedChangesBar } from "./StagedChangesBar";
 import { FkQuickPeekPopover } from "./FkQuickPeekPopover";
+import { CopyAsMenu } from "./CopyAsMenu";
+import { ImportDataModal } from "./ImportDataModal";
 import { DEFAULT_COLUMN_WIDTH, useColumnWidths } from "./useColumnWidths";
 import {
   cellText,
@@ -191,6 +194,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     useState<Omit<CellInspectorPopoverProps, "onClose">>();
   const [peek, setPeek] = useState<Peek>();
   const [preview, setPreview] = useState<string[]>();
+  const [importOpen, setImportOpen] = useState(false);
   const [transition, setTransition] = useState<() => void>();
   const viewport = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
@@ -347,6 +351,33 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   const allSelectedDeleted =
     deletableSelectedRows.length > 0 &&
     deletableSelectedRows.every((entry) => entry.deleted);
+
+  const copyPayload = useMemo(() => {
+    const colNames = columns.map((col) => col.name);
+    const existingCount = page?.rows.length ?? 0;
+    const inserts = edits?.inserts ?? [];
+    const targetEntries =
+      selectedRows.length > 0 ? selectedRows : rowDescriptors;
+    const rows = targetEntries.map((entry) => {
+      if (entry.insertId) {
+        const ins = inserts[entry.index - existingCount];
+        return columns.map(
+          (col) =>
+            ins?.values.find(([name]) => name === col.name)?.[1] ??
+            ({ kind: "null" } as CellValue),
+        );
+      }
+      const baseRow = page?.rows[entry.index] ?? [];
+      const rowEdits = edits?.edits[entry.id]?.cells;
+      return columns.map(
+        (col, colIdx) =>
+          rowEdits?.[col.name]?.value ??
+          baseRow[colIdx] ??
+          ({ kind: "null" } as CellValue),
+      );
+    });
+    return { colNames, rows };
+  }, [columns, page, edits, selectedRows, rowDescriptors]);
 
   function toggleRowSelection(rowIndex: number, shiftKey: boolean) {
     const target = rowDescriptors[rowIndex];
@@ -624,6 +655,34 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             }
             actions={
               <>
+                <CopyAsMenu
+                  columns={copyPayload.colNames}
+                  rows={copyPayload.rows}
+                  rowCountLabel={
+                    selectedRows.length > 0
+                      ? String(selectedRows.length)
+                      : undefined
+                  }
+                  tableName={tab.table}
+                  schema={tab.schema}
+                  engine={connection?.engine}
+                  disabled={disabled}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled || !editable || !tab.connectionId}
+                  title={
+                    editable
+                      ? "Import CSV or JSON rows"
+                      : "Read-only table"
+                  }
+                  onClick={() => setImportOpen(true)}
+                >
+                  <Upload size={12} aria-hidden="true" />
+                  Import
+                </Button>
                 <Button
                   type="button"
                   variant="default"
@@ -1396,6 +1455,19 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
           columns={columns}
           {...peek}
           onClose={() => setPeek(undefined)}
+        />
+      )}
+      {importOpen && tab.connectionId && (
+        <ImportDataModal
+          connectionId={tab.connectionId}
+          schema={tab.schema}
+          table={tab.table}
+          columns={columns}
+          onClose={() => setImportOpen(false)}
+          onImported={() => {
+            triggerRefreshSpin();
+            setRefreshTick((tick) => tick + 1);
+          }}
         />
       )}
     </section>

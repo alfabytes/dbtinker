@@ -9,6 +9,7 @@ import {
   Grid3x3,
   KeyRound,
   MoreHorizontal,
+  Network,
   Plus,
   RefreshCw,
   Sigma,
@@ -142,6 +143,7 @@ export interface SchemaSidebarProps {
   onSwitchDatabase?: (database: string) => void;
   onCreateDatabase?: () => void;
   onCreateTable?: () => void;
+  onOpenErDiagram?: (schema?: string) => void;
   onTableAction?: (
     action: "rename" | "truncate" | "drop",
     schema: string,
@@ -166,6 +168,7 @@ export function SchemaSidebar({
   onSwitchDatabase,
   onCreateDatabase,
   onCreateTable,
+  onOpenErDiagram,
   onTableAction,
   onShowCreateStatement,
   onExportTable,
@@ -393,28 +396,47 @@ export function SchemaSidebar({
                   {objectCount}
                 </span>
               </div>
-              {onCreateTable && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-5 min-h-5"
-                  disabled={
-                    connection.readOnly ||
-                    switchingDatabase ||
-                    (connection.engine === "mysql" && !connection.database)
-                  }
-                  aria-label="Create table"
-                  title={
-                    connection.readOnly
-                      ? "Read-only connection"
-                      : "Create table"
-                  }
-                  onClick={onCreateTable}
-                >
-                  <Plus size={12} aria-hidden="true" />
-                </Button>
-              )}
+              <div className="flex items-center gap-0.5">
+                {onOpenErDiagram && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-5 min-h-5"
+                    disabled={
+                      switchingDatabase ||
+                      (connection.engine === "mysql" && !connection.database)
+                    }
+                    aria-label="Open ER Diagram"
+                    title="Open Schema ER Diagram"
+                    onClick={() => onOpenErDiagram(visibleSchemas[0]?.name)}
+                  >
+                    <Network size={12} aria-hidden="true" />
+                  </Button>
+                )}
+                {onCreateTable && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-5 min-h-5"
+                    disabled={
+                      connection.readOnly ||
+                      switchingDatabase ||
+                      (connection.engine === "mysql" && !connection.database)
+                    }
+                    aria-label="Create table"
+                    title={
+                      connection.readOnly
+                        ? "Read-only connection"
+                        : "Create table"
+                    }
+                    onClick={onCreateTable}
+                  >
+                    <Plus size={12} aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
             </div>
             {visibleSchemas.map((group) => {
               const isCollapsed =

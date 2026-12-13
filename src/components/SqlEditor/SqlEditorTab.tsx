@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Play } from "lucide-react";
+import { AlignLeft, GitBranch, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   autocompletion,
@@ -38,6 +38,11 @@ import { useConnectionsStore } from "../../state/connections";
 import { useWorkspaceStore } from "../../state/workspace";
 import { toast } from "../../state/toast";
 import { errorText } from "../DataGrid/cells";
+import {
+  buildExplainStatement,
+  extractStatementAtCursor,
+  formatSqlText,
+} from "../../lib/sql-tools";
 import { ResultPane } from "./ResultPane";
 import { SaveQueryModal } from "./SaveQueryModal";
 import { buildSqlExtension } from "./schema-completion";
@@ -175,6 +180,7 @@ interface TabRuntimeState {
   cancelledExecId: string | null;
   startedAt: number | null;
   batch?: ExecutionBatchResult;
+  isExplain: boolean;
   topError: AppError | string | null;
   statusNote: string;
   errorLine: number | null;
@@ -203,6 +209,7 @@ function getOrCreateRuntime(tab: SqlTab): TabRuntimeState {
       cancelledExecId: null,
       startedAt: null,
       batch: undefined,
+      isExplain: false,
       topError: null,
       statusNote: "",
       errorLine: null,
@@ -235,6 +242,7 @@ function transitionTabConnection(
   runtime.cancelledExecId = null;
   runtime.startedAt = null;
   runtime.batch = undefined;
+  runtime.isExplain = false;
   runtime.topError = null;
   runtime.statusNote = "";
   runtime.errorLine = null;
@@ -291,6 +299,7 @@ useConnectionsStore.subscribe((state, prevState) => {
       runtime.cancelledExecId = null;
       runtime.startedAt = null;
       runtime.batch = undefined;
+      runtime.isExplain = false;
       runtime.topError = null;
       runtime.statusNote = "";
       runtime.errorLine = null;
@@ -348,6 +357,8 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   const handlersRef = useRef({
     runCursor: () => {},
     runScript: () => {},
+    formatSql: () => {},
+    runExplain: () => {},
     cancel: () => {},
     openSave: () => {},
   });
@@ -390,7 +401,11 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
       .updateTab(tab.id, { sessionId: targetSessionId, inTransaction: nextInTx });
   }
 
-  async function executeSpec(spec: LastRunSpec, rowLimit = DEFAULT_ROW_LIMIT) {
+  async function executeSpec(
+    spec: LastRunSpec,
+    rowLimit = DEFAULT_ROW_LIMIT,
+    options?: { isExplain?: boolean },
+  ) {
     const connectionId = currentTab.connectionId;
     if (!connectionId || runtime.activeExecId) return;
 
@@ -409,6 +424,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     runtime.activeExecId = execId;
     runtime.cancelledExecId = null;
     runtime.startedAt = Date.now();
+    runtime.isExplain = Boolean(options?.isExplain);
     runtime.topError = null;
     runtime.statusNote = "";
     runtime.errorLine = null;
@@ -534,6 +550,54 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     void executeSpec(spec, DEFAULT_ROW_LIMIT);
   }
 
+  function formatEditorSql() {
+    const view = viewRef.current;
+    if (!view || runtime.activeExecId) return;
+    const state = view.state;
+    const sel = state.selection.main;
+    const hasSelected =
+      !sel.empty && state.sliceDoc(sel.from, sel.to).trim().length > 0;
+    const source = hasSelected
+      ? state.sliceDoc(sel.from, sel.to)
+      : state.doc.toString();
+    if (!source.trim()) return;
+    try {
+      const formatted = formatSqlText(source, connection?.engine);
+      if (hasSelected) {
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: formatted },
+          selection: { anchor: sel.from, head: sel.from + formatted.length },
+        });
+      } else {
+        view.dispatch({
+          changes: { from: 0, to: state.doc.length, insert: formatted },
+        });
+      }
+      flushScratchpad();
+    } catch (reason) {
+      toast.error(errorText(reason));
+    }
+  }
+
+  function runExplain() {
+    const view = viewRef.current;
+    if (!view || runtime.activeExecId || !currentTab.connectionId) return;
+    const state = view.state;
+    const sel = state.selection.main;
+    const rawSelected = sel.empty ? "" : state.sliceDoc(sel.from, sel.to);
+    const targetSql = rawSelected.trim()
+      ? rawSelected
+      : extractStatementAtCursor(state.doc.toString(), sel.head);
+    try {
+      const explainSql = buildExplainStatement(targetSql, connection?.engine);
+      const spec: LastRunSpec = { mode: "script", sql: explainSql };
+      runtime.lastRun = spec;
+      void executeSpec(spec, DEFAULT_ROW_LIMIT, { isExplain: true });
+    } catch (reason) {
+      toast.error(errorText(reason));
+    }
+  }
+
   function runSessionControl(statement: "COMMIT" | "ROLLBACK") {
     if (runtime.activeExecId) return;
     void executeSpec({ mode: "script", sql: statement }, DEFAULT_ROW_LIMIT);
@@ -597,6 +661,8 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   handlersRef.current = {
     runCursor: runSmart,
     runScript,
+    formatSql: formatEditorSql,
+    runExplain,
     cancel: cancelExecution,
     openSave: () => {
       if (!runtime.activeExecId) {
@@ -718,6 +784,20 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
               key: "Ctrl-s",
               run: () => {
                 handlersRef.current.openSave();
+                return true;
+              },
+            },
+            {
+              key: "Cmd-Shift-f",
+              run: () => {
+                handlersRef.current.formatSql();
+                return true;
+              },
+            },
+            {
+              key: "Ctrl-Shift-f",
+              run: () => {
+                handlersRef.current.formatSql();
                 return true;
               },
             },
@@ -908,6 +988,30 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
           </Button>
         )}
 
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={running || !currentTab.connectionId}
+          title="Explain query plan for selection or statement at cursor"
+          onClick={runExplain}
+        >
+          <GitBranch size={12} aria-hidden="true" />
+          <span>Explain</span>
+        </Button>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={running}
+          title="Format SQL (⇧⌘F)"
+          onClick={formatEditorSql}
+        >
+          <AlignLeft size={12} aria-hidden="true" />
+          <span>Format</span>
+        </Button>
+
         {inTransaction && (
           <>
             <span className="sql-tx-badge" role="status">
@@ -964,6 +1068,8 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
 
       <ResultPane
         sessionId={sessionId}
+        engine={connection?.engine}
+        isExplain={runtime.isExplain}
         batch={runtime.batch}
         topError={runtime.topError}
         statusNote={runtime.statusNote}
@@ -972,7 +1078,9 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
           runtime.lastRun
             ? () => {
                 if (runtime.lastRun) {
-                  void executeSpec(runtime.lastRun, EXPANDED_ROW_LIMIT);
+                  void executeSpec(runtime.lastRun, EXPANDED_ROW_LIMIT, {
+                    isExplain: runtime.isExplain,
+                  });
                 }
               }
             : undefined

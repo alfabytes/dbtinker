@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from "react";
 import { Database } from "lucide-react";
 import type {
   DefinitionTab,
+  ErDiagramTab as ErDiagramTabModel,
   RedisConsoleTab as RedisConsoleTabModel,
   RedisInfoTab as RedisInfoTabModel,
   RedisKeyTab as RedisKeyTabModel,
@@ -19,6 +20,7 @@ import { SqlEditorTab } from "../SqlEditor/SqlEditorTab";
 import { RedisKeyTab } from "../Redis/RedisKeyTab";
 import { RedisConsoleTab } from "../Redis/RedisConsoleTab";
 import { RedisInfoTab } from "../Redis/RedisInfoTab";
+import { ErDiagramTab } from "../ErDiagram/ErDiagramTab";
 
 export interface WorkspaceSlots {
   table?: (tab: TableTab) => ReactNode;
@@ -27,6 +29,7 @@ export interface WorkspaceSlots {
   redisKey?: (tab: RedisKeyTabModel) => ReactNode;
   redisConsole?: (tab: RedisConsoleTabModel) => ReactNode;
   redisInfo?: (tab: RedisInfoTabModel) => ReactNode;
+  erDiagram?: (tab: ErDiagramTabModel) => ReactNode;
 }
 export interface SplitWorkspaceProps {
   slots?: WorkspaceSlots;
@@ -206,6 +209,12 @@ function WorkspaceNode({
             tab={tab}
             onSwitchDatabase={props.onSwitchDatabase}
           />
+        )
+      ) : tab.type === "er_diagram" ? (
+        props.slots?.erDiagram ? (
+          props.slots.erDiagram(tab)
+        ) : (
+          <ErDiagramTab key={tab.id} tab={tab} />
         )
       ) : props.slots?.definition ? (
         props.slots.definition(tab)

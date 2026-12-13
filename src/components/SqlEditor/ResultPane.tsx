@@ -15,11 +15,13 @@ import {
   ipc,
   type AppError,
   type CellValue,
+  type Engine,
   type ExecutionBatchResult,
   type ExportFormat,
   type StatementResult,
 } from "../../lib/ipc";
 import { Modal } from "../ConnectionModal/Modal";
+import { CopyAsMenu } from "../DataGrid/CopyAsMenu";
 import {
   CellInspectorPopover,
   type CellInspectorPopoverProps,
@@ -373,6 +375,8 @@ function ResultGrid({
 
 export interface ResultPaneProps {
   sessionId: string;
+  engine?: Engine;
+  isExplain?: boolean;
   batch?: ExecutionBatchResult;
   topError?: AppError | string | null;
   statusNote?: string;
@@ -386,6 +390,8 @@ type ActiveSubTab =
 
 export function ResultPane({
   sessionId,
+  engine,
+  isExplain = false,
   batch,
   topError,
   statusNote,
@@ -487,7 +493,9 @@ export function ResultPane({
                     }
                     onClick={() => setSubTab({ kind: "result", index: idx })}
                   >
-                    {`Result ${idx + 1}`}
+                    {isExplain && rowResults.length === 1
+                      ? "Execution Plan"
+                      : `Result ${idx + 1}`}
                   </Button>
                 );
               })}
@@ -514,6 +522,13 @@ export function ResultPane({
                   {activeResult.rows.length.toLocaleString()} rows ·{" "}
                   {activeResult.elapsedMs}ms
                 </span>
+                <CopyAsMenu
+                  columns={activeResult.columns}
+                  rows={activeResult.rows}
+                  tableName="query_result"
+                  engine={engine}
+                  disabled={running}
+                />
                 <Button
                   type="button"
                   variant="outline"

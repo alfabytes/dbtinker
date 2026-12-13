@@ -11,6 +11,8 @@ use crate::types::{
 };
 use crate::AppState;
 
+const MAX_IMPORT_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
 #[tauri::command]
 pub(crate) async fn fetch_table_page(
     app: AppHandle,
@@ -44,6 +46,29 @@ pub(crate) async fn fetch_table_page(
         ),
     }
     result
+}
+
+#[tauri::command]
+pub(crate) async fn read_import_file(path: String) -> Result<String, AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation("Import file path must not be empty".into()));
+    }
+    let meta = tokio::fs::metadata(trimmed)
+        .await
+        .map_err(|err| AppError::Validation(format!("Unable to open import file: {err}")))?;
+    if !meta.is_file() {
+        return Err(AppError::Validation("Import path must be a regular file".into()));
+    }
+    if meta.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(AppError::Validation(format!(
+            "Import file exceeds the {} MB limit",
+            MAX_IMPORT_FILE_BYTES / (1024 * 1024)
+        )));
+    }
+    tokio::fs::read_to_string(trimmed)
+        .await
+        .map_err(|err| AppError::Validation(format!("Unable to read UTF-8 import file: {err}")))
 }
 
 #[tauri::command]

@@ -425,13 +425,19 @@ export interface RedisInfoTab extends BaseTab {
   type: 'redis_info';
 }
 
+export interface ErDiagramTab extends BaseTab {
+  type: 'er_diagram';
+  schema?: string | null;
+}
+
 export type WorkspaceTab =
   | TableTab
   | DefinitionTab
   | SqlTab
   | RedisKeyTab
   | RedisConsoleTab
-  | RedisInfoTab;
+  | RedisInfoTab
+  | ErDiagramTab;
 export type SplitDirection = 'horizontal' | 'vertical';
 export interface LeafPane { type: 'pane'; id: string; tabIds: string[]; activeTabId: string | null }
 export interface SplitBranch {
@@ -491,6 +497,7 @@ export const ipc = {
     invoke<string[]>('preview_staged_changes', { connectionId, schema, table, ops }),
   commitStagedChanges: (connectionId: string, schema: string | null | undefined, table: string, ops: StagedOp[]) =>
     invoke<CommitSummary>('commit_staged_changes', { connectionId, schema, table, ops }),
+  readImportFile: (path: string) => invoke<string>('read_import_file', { path }),
 
   previewCreateDatabase: (connectionId: string, req: CreateDatabaseRequest) =>
     invoke<string[]>('preview_create_database', { connectionId, req }),
