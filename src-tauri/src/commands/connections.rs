@@ -157,6 +157,7 @@ pub(super) fn prompt_for_db_password(
             Engine::Postgres => message.starts_with("PostgreSQL: ") && message.ends_with(": password missing"),
             Engine::Mysql => message.starts_with("MySQL: Server error: `ERROR 1045 (28000): ") && message.contains("(using password: NO)"),
             Engine::Redis => message.starts_with("Redis: ") && (message.contains("NOAUTH") || message.contains("Authentication required")),
+            Engine::Mongo => message.starts_with("MongoDB: ") && (message.contains("Authentication failed") || message.contains("requires authentication")),
             Engine::Sqlite => false,
         })
     {

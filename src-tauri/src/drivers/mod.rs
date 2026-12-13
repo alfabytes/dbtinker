@@ -1,3 +1,4 @@
+pub mod mongodb;
 pub mod mysql;
 mod network;
 pub mod postgres;
@@ -96,6 +97,9 @@ pub async fn connect_profile_with_fingerprint(
         Engine::Redis => Ok(Arc::new(
             redis::RedisDriver::connect(profile, pwd, tunnel).await?,
         )),
+        Engine::Mongo => Ok(Arc::new(
+            mongodb::MongoDriver::connect(profile, pwd, tunnel).await?,
+        )),
         Engine::Sqlite => unreachable!(),
     }
 }
@@ -188,6 +192,9 @@ pub trait DatabaseDriver: Send + Sync {
     fn engine(&self) -> Engine;
     fn is_read_only(&self) -> bool;
     fn as_redis(&self) -> Option<&crate::drivers::redis::RedisDriver> {
+        None
+    }
+    fn as_mongo(&self) -> Option<&crate::drivers::mongodb::MongoDriver> {
         None
     }
     async fn current_database(&self) -> Result<Option<String>, AppError>;

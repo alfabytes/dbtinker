@@ -66,6 +66,7 @@ impl ServerCertVerifier for Verifier {
 pub(super) fn connector(profile: &ConnectionProfile) -> Result<MakeRustlsConnect, AppError> {
     use rustls::pki_types::pem::PemObject;
 
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let builder = rustls::ClientConfig::builder();
     let algorithms = builder.crypto_provider().signature_verification_algorithms;
     let ca_cert_path = profile

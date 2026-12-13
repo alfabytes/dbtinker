@@ -1,14 +1,15 @@
 import { create } from 'zustand';
 import {
   ipc,
-  type DefinitionTab, type ErDiagramTab, type LeafPane, type RedisConsoleTab, type RedisInfoTab, type RedisKeyTab,
+  type DefinitionTab, type ErDiagramTab, type LeafPane, type MongoCollectionTab, type MongoConsoleTab,
+  type RedisConsoleTab, type RedisInfoTab, type RedisKeyTab,
   type SplitBranch, type SplitDirection, type SplitNode, type SqlTab,
   type TableTab, type WorkspaceSnapshot, type WorkspaceTab,
 } from '../lib/ipc';
 import type { ThemePreference } from '../lib/themes';
 import type { StagedEditsState } from './staged-edits';
 
-export type { DefinitionTab, ErDiagramTab, LeafPane, RedisConsoleTab, RedisInfoTab, RedisKeyTab, SplitBranch, SplitDirection, SplitNode, SqlTab, TableTab, WorkspaceTab };
+export type { DefinitionTab, ErDiagramTab, LeafPane, MongoCollectionTab, MongoConsoleTab, RedisConsoleTab, RedisInfoTab, RedisKeyTab, SplitBranch, SplitDirection, SplitNode, SqlTab, TableTab, WorkspaceTab };
 type TabPatch = Partial<
   Omit<TableTab, 'id' | 'type'> &
   Omit<DefinitionTab, 'id' | 'type'> &
@@ -16,7 +17,9 @@ type TabPatch = Partial<
   Omit<RedisKeyTab, 'id' | 'type'> &
   Omit<RedisConsoleTab, 'id' | 'type'> &
   Omit<RedisInfoTab, 'id' | 'type'> &
-  Omit<ErDiagramTab, 'id' | 'type'>
+  Omit<ErDiagramTab, 'id' | 'type'> &
+  Omit<MongoCollectionTab, 'id' | 'type'> &
+  Omit<MongoConsoleTab, 'id' | 'type'>
 >;
 
 export interface UnsavedWork {

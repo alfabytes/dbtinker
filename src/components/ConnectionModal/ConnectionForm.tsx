@@ -245,12 +245,15 @@ export function ConnectionForm({
                           ? 5432
                           : engine === "redis"
                             ? 6379
-                            : 3306,
+                            : engine === "mongo"
+                              ? 27017
+                              : 3306,
                     sslMode:
-                      engine === "sqlite" || engine === "redis"
+                      engine === "sqlite" || engine === "redis" || engine === "mongo"
                         ? "disable"
                         : profile.engine === "sqlite" ||
-                            profile.engine === "redis"
+                            profile.engine === "redis" ||
+                            profile.engine === "mongo"
                           ? "prefer"
                           : profile.sslMode,
                     ssh: null,
@@ -265,6 +268,7 @@ export function ConnectionForm({
                   <SelectItem value="mysql">MySQL / MariaDB</SelectItem>
                   <SelectItem value="sqlite">SQLite</SelectItem>
                   <SelectItem value="redis">Redis</SelectItem>
+                  <SelectItem value="mongo">MongoDB</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -301,7 +305,9 @@ export function ConnectionForm({
                     placeholder={
                       profile.engine === "redis"
                         ? "redis://:password@host:6379/0"
-                        : "postgres://user:password@host:5432/database"
+                        : profile.engine === "mongo"
+                          ? "mongodb://user:password@host:27017/database"
+                          : "postgres://user:password@host:5432/database"
                     }
                     autoComplete="off"
                     aria-invalid={uriInvalid || undefined}
@@ -323,8 +329,8 @@ export function ConnectionForm({
                   />
                   {uriInvalid && (
                     <p className="text-[11px] text-destructive">
-                      Enter a valid postgres://, postgresql://, mysql://, or
-                      redis:// URI.
+                      Enter a valid postgres://, mysql://, redis://, or
+                      mongodb:// URI.
                     </p>
                   )}
                 </div>
@@ -361,7 +367,9 @@ export function ConnectionForm({
                         ? 3306
                         : profile.engine === "redis"
                           ? 6379
-                          : 5432)
+                          : profile.engine === "mongo"
+                            ? 27017
+                            : 5432)
                     }
                     onChange={(event) =>
                       patch({ port: Number(event.target.value) })

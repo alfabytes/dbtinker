@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Database, FileCode2, Layers, Server } from "lucide-react";
+import { Database, FileCode2, Layers, Leaf, Server } from "lucide-react";
 import type { Engine } from "../../lib/ipc";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "./Modal";
 
 export interface ConnectionTypeOption {
-  id: "postgres" | "mysql" | "mariadb" | "sqlite" | "redis";
+  id: "postgres" | "mysql" | "mariadb" | "sqlite" | "redis" | "mongo";
   label: string;
   subtitle: string;
   engine: Engine;
@@ -48,12 +48,20 @@ export const CONNECTION_TYPE_OPTIONS: ConnectionTypeOption[] = [
     engine: "redis",
     defaultPort: 6379,
   },
+  {
+    id: "mongo",
+    label: "MongoDB",
+    subtitle: "Default port 27017",
+    engine: "mongo",
+    defaultPort: 27017,
+  },
 ];
 
 function TypeIcon({ id }: { id: ConnectionTypeOption["id"] }) {
   if (id === "sqlite") return <FileCode2 size={15} />;
   if (id === "postgres") return <Database size={15} />;
   if (id === "redis") return <Layers size={15} />;
+  if (id === "mongo") return <Leaf size={15} />;
   return <Server size={15} />;
 }
 

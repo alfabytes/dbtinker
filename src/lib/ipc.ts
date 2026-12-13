@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ThemePreference } from './themes';
 
-export type Engine = 'postgres' | 'mysql' | 'sqlite' | 'redis';
+export type Engine = 'postgres' | 'mysql' | 'sqlite' | 'redis' | 'mongo';
 export type SslMode = 'disable' | 'prefer' | 'require' | 'verify-ca' | 'verify-full';
 export type HostKeyPolicy = 'strict' | 'trust_once' | 'trust_and_save';
 export type SecretKind = 'db_password' | 'ssh_password' | 'ssh_passphrase';
@@ -257,7 +257,7 @@ export interface TableExportRequest extends TablePageRequest { format: ExportFor
 export interface ExportSummary { rowsExported: number; bytesWritten: number; destPath: string; elapsedMs: number }
 export interface ExportProgress { exportId: string; rowsExported: number }
 
-export type QueryLogSource = 'grid' | 'sql' | 'edit' | 'ddl' | 'redis';
+export type QueryLogSource = 'grid' | 'sql' | 'edit' | 'ddl' | 'redis' | 'mongo';
 
 export interface RedisKeySummary {
   key: string;
@@ -358,6 +358,39 @@ export interface RedisServerInfo {
   keyspaceMisses: number;
   keyspace: RedisKeyspaceDbInfo[];
 }
+
+export interface MongoCollectionSummary {
+  name: string;
+  collectionType: string;
+  documentCount?: number | null;
+}
+
+export interface MongoFindRequest {
+  collection: string;
+  filterJson?: string | null;
+  sortJson?: string | null;
+  projectionJson?: string | null;
+  skip?: number;
+  limit?: number;
+}
+
+export interface MongoFindResult {
+  documents: string[];
+  totalCount: number;
+  elapsedMs: number;
+}
+
+export interface MongoIndexInfo {
+  name: string;
+  keysJson: string;
+  unique: boolean;
+  sparse: boolean;
+}
+
+export interface MongoCommandResult {
+  outputJson: string;
+  elapsedMs: number;
+}
 export interface QueryLogEntry {
   id: string;
   timestampMs: number;
@@ -430,6 +463,17 @@ export interface ErDiagramTab extends BaseTab {
   schema?: string | null;
 }
 
+export interface MongoCollectionTab extends BaseTab {
+  type: 'mongo_collection';
+  collection: string;
+  database?: string | null;
+}
+
+export interface MongoConsoleTab extends BaseTab {
+  type: 'mongo_console';
+  commandJson: string;
+}
+
 export type WorkspaceTab =
   | TableTab
   | DefinitionTab
@@ -437,7 +481,9 @@ export type WorkspaceTab =
   | RedisKeyTab
   | RedisConsoleTab
   | RedisInfoTab
-  | ErDiagramTab;
+  | ErDiagramTab
+  | MongoCollectionTab
+  | MongoConsoleTab;
 export type SplitDirection = 'horizontal' | 'vertical';
 export interface LeafPane { type: 'pane'; id: string; tabIds: string[]; activeTabId: string | null }
 export interface SplitBranch {
@@ -577,4 +623,23 @@ export const ipc = {
     invoke<RedisServerInfo>('redis_get_info', { connectionId }),
   redisExecuteCommand: (connectionId: string, command: string) =>
     invoke<RedisCommandBatchResult>('redis_execute_command', { connectionId, command }),
+
+  mongoListCollections: (connectionId: string) =>
+    invoke<MongoCollectionSummary[]>('mongo_list_collections', { connectionId }),
+  mongoFindDocuments: (connectionId: string, request: MongoFindRequest) =>
+    invoke<MongoFindResult>('mongo_find_documents', { connectionId, request }),
+  mongoInsertDocument: (connectionId: string, collection: string, documentJson: string) =>
+    invoke<string>('mongo_insert_document', { connectionId, collection, documentJson }),
+  mongoReplaceDocument: (connectionId: string, collection: string, idJson: string, documentJson: string) =>
+    invoke<number>('mongo_replace_document', { connectionId, collection, idJson, documentJson }),
+  mongoDeleteDocuments: (connectionId: string, collection: string, idsJson: string[]) =>
+    invoke<number>('mongo_delete_documents', { connectionId, collection, idsJson }),
+  mongoListIndexes: (connectionId: string, collection: string) =>
+    invoke<MongoIndexInfo[]>('mongo_list_indexes', { connectionId, collection }),
+  mongoCreateCollection: (connectionId: string, name: string) =>
+    invoke<void>('mongo_create_collection', { connectionId, name }),
+  mongoDropCollection: (connectionId: string, name: string) =>
+    invoke<void>('mongo_drop_collection', { connectionId, name }),
+  mongoRunCommand: (connectionId: string, commandJson: string) =>
+    invoke<MongoCommandResult>('mongo_run_command', { connectionId, commandJson }),
 };

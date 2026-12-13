@@ -51,6 +51,8 @@ import {
 } from "./components/SchemaSidebar/SchemaSidebar";
 import { RedisSidebar } from "./components/Redis/RedisSidebar";
 import { openRedisConsoleTab } from "./components/Redis/redis-tree";
+import { MongoSidebar } from "./components/Mongo/MongoSidebar";
+import { openMongoConsoleTab } from "./components/Mongo/mongo-helpers";
 import {
   SplitWorkspace,
   type WorkspaceSlots,
@@ -246,7 +248,9 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         username: undefined,
         filePath: undefined,
         sslMode:
-          option.engine === "sqlite" || option.engine === "redis"
+          option.engine === "sqlite" ||
+          option.engine === "redis" ||
+          option.engine === "mongo"
             ? "disable"
             : "prefer",
         readOnly: false,
@@ -273,11 +277,18 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
         host: draft.profile.host ?? "localhost",
         port:
           draft.profile.port ??
-          (engine === "mysql" ? 3306 : engine === "redis" ? 6379 : 5432),
+          (engine === "mysql"
+            ? 3306
+            : engine === "redis"
+              ? 6379
+              : engine === "mongo"
+                ? 27017
+                : 5432),
         database: draft.profile.database,
         username: draft.profile.username,
         sslMode:
-          draft.profile.sslMode ?? (engine === "redis" ? "disable" : "prefer"),
+          draft.profile.sslMode ??
+          (engine === "redis" || engine === "mongo" ? "disable" : "prefer"),
         readOnly: false,
         saveSecret: true,
       },
@@ -839,6 +850,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       openRedisConsoleTab(connection, "", paneId);
       return;
     }
+    if (connection.engine === "mongo") {
+      openMongoConsoleTab(connection, '{\n  "ping": 1\n}', paneId);
+      return;
+    }
     useWorkspaceStore
       .getState()
       .openTab(
@@ -902,8 +917,12 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             sessionId: undefined,
             inTransaction: false,
           });
-        } else if (tab.type === "redis_console" || tab.type === "redis_info") {
-          // Keep Redis console and server info tabs open across DB index switches
+        } else if (
+          tab.type === "redis_console" ||
+          tab.type === "redis_info" ||
+          tab.type === "mongo_console"
+        ) {
+          // Keep Redis console, server info, and MongoDB console tabs open across DB switches
         } else {
           useStagedEditsStore.getState().clearTab(tab.id);
           const paneId = findPaneIdForTab(
@@ -1148,6 +1167,17 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                             void switchDatabase(active.connectionId, database);
                           }}
                         />
+                      ) : active?.engine === "mongo" ? (
+                        <MongoSidebar
+                          connection={active}
+                          databases={
+                            connections.databasesCache[active.connectionId]
+                          }
+                          switchingDatabase={switchingDatabase}
+                          onSwitchDatabase={(database) => {
+                            void switchDatabase(active.connectionId, database);
+                          }}
+                        />
                       ) : (
                         <SchemaSidebar
                           connection={active}
@@ -1302,6 +1332,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                     if (!target) return;
                     if (target.engine === "redis") {
                       openRedisConsoleTab(target, sql);
+                      return;
+                    }
+                    if (target.engine === "mongo") {
+                      openMongoConsoleTab(target, sql);
                       return;
                     }
                     useWorkspaceStore.getState().openTab({

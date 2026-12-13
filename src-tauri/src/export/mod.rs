@@ -241,7 +241,7 @@ impl<W: Write> SqlInsertExporter<W> {
     pub fn write_row(&mut self, row: &[CellValue]) -> Result<(), AppError> {
         match &self.quoted_columns_sql {
             None => match self.engine {
-                Engine::Postgres | Engine::Sqlite | Engine::Redis => {
+                Engine::Postgres | Engine::Sqlite | Engine::Redis | Engine::Mongo => {
                     writeln!(
                         self.writer,
                         "INSERT INTO {} DEFAULT VALUES;",

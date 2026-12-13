@@ -1,7 +1,7 @@
 import type { SslMode } from './ipc';
 
 export interface ParsedConnectionUri {
-  engine: 'postgres' | 'mysql' | 'redis';
+  engine: 'postgres' | 'mysql' | 'redis' | 'mongo';
   host: string;
   port: number;
   username?: string;
@@ -27,28 +27,34 @@ function parseSslMode(input: string | null): SslMode | undefined {
 export function parseConnectionUri(uri: string): ParsedConnectionUri | null {
   try {
     const value = uri.trim();
-    const authority = /^[a-z]+:\/\/([^/?#]*)/i.exec(value)?.[1];
+    const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(value)?.[1];
     if (!authority) return null;
     const url = new URL(value);
     const engine = url.protocol === 'postgres:' || url.protocol === 'postgresql:' ? 'postgres'
       : url.protocol === 'mysql:' || url.protocol === 'mariadb:' ? 'mysql'
-      : url.protocol === 'redis:' || url.protocol === 'rediss:' ? 'redis' : undefined;
+      : url.protocol === 'redis:' || url.protocol === 'rediss:' ? 'redis'
+      : url.protocol === 'mongodb:' || url.protocol === 'mongodb+srv:' ? 'mongo' : undefined;
     if (!engine || !url.hostname || url.hash) return null;
 
-    const host = decodeURIComponent(url.hostname).replace(/^\[|\]$/g, '');
-    const defaultPort = engine === 'postgres' ? 5432 : engine === 'mysql' ? 3306 : 6379;
+    const isMongoSrv = url.protocol === 'mongodb+srv:';
+    const host = isMongoSrv
+      ? value
+      : decodeURIComponent(url.hostname).replace(/^\[|\]$/g, '');
+    const defaultPort = engine === 'postgres' ? 5432 : engine === 'mysql' ? 3306 : engine === 'mongo' ? 27017 : 6379;
     const port = url.port ? Number(url.port) : defaultPort;
     if (!host || port < 1) return null;
     const parsed: ParsedConnectionUri = { engine, host, port };
-    if (url.username) parsed.username = decodeURIComponent(url.username);
+    if (!isMongoSrv && url.username) parsed.username = decodeURIComponent(url.username);
     const userInfoEnd = authority.lastIndexOf('@');
-    if (userInfoEnd >= 0 && authority.slice(0, userInfoEnd).includes(':')) {
+    if (!isMongoSrv && userInfoEnd >= 0 && authority.slice(0, userInfoEnd).includes(':')) {
       parsed.password = decodeURIComponent(url.password);
     }
     const database = url.pathname.slice(1);
     if (database) parsed.database = decodeURIComponent(database);
+    const tlsParam = url.searchParams.get('tls') ?? url.searchParams.get('ssl');
     const sslMode = parseSslMode(url.searchParams.get('sslmode') ?? url.searchParams.get('ssl-mode'))
-      ?? (url.protocol === 'rediss:' ? 'require' : url.protocol === 'redis:' ? 'disable' : undefined);
+      ?? (url.protocol === 'rediss:' || isMongoSrv || tlsParam === 'true' ? 'require'
+        : url.protocol === 'redis:' || (engine === 'mongo' && tlsParam !== 'true') ? 'disable' : undefined);
     if (sslMode) parsed.sslMode = sslMode;
     return parsed;
   } catch {

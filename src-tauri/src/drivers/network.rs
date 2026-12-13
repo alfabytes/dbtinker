@@ -25,6 +25,7 @@ pub(super) fn endpoint(profile: &ConnectionProfile) -> Result<(&str, u16), AppEr
         Engine::Postgres => 5432,
         Engine::Mysql => 3306,
         Engine::Redis => 6379,
+        Engine::Mongo => 27017,
         Engine::Sqlite => return Err(AppError::Validation("expected a network engine".into())),
     });
     if host.is_empty()

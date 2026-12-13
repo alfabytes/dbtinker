@@ -53,6 +53,10 @@ const SOURCE_STYLE: Record<
     label: "REDIS",
     className: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
   },
+  mongo: {
+    label: "MONGO",
+    className: "bg-green-500/15 text-green-600 dark:text-green-400",
+  },
 };
 
 export function QueryLogDrawer({

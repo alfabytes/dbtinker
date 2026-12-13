@@ -34,6 +34,7 @@ function defaultIdType(engine: Engine): string {
     case "sqlite":
       return "INTEGER";
     case "redis":
+    case "mongo":
       return "bigint";
   }
 }
@@ -47,6 +48,7 @@ function defaultTextType(engine: Engine): string {
     case "sqlite":
       return "TEXT";
     case "redis":
+    case "mongo":
       return "text";
   }
 }

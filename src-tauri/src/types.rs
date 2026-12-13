@@ -26,6 +26,7 @@ pub enum Engine {
     Mysql,
     Sqlite,
     Redis,
+    Mongo,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -718,6 +719,7 @@ pub enum QueryLogSource {
     Edit,
     Ddl,
     Redis,
+    Mongo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -915,6 +917,55 @@ pub struct RedisServerInfo {
     pub keyspace_hits: u64,
     pub keyspace_misses: u64,
     pub keyspace: Vec<RedisKeyspaceDbInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoCollectionSummary {
+    pub name: String,
+    pub collection_type: String,
+    #[serde(default)]
+    pub document_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoFindRequest {
+    pub collection: String,
+    #[serde(default)]
+    pub filter_json: Option<String>,
+    #[serde(default)]
+    pub sort_json: Option<String>,
+    #[serde(default)]
+    pub projection_json: Option<String>,
+    #[serde(default)]
+    pub skip: u64,
+    #[serde(default)]
+    pub limit: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoFindResult {
+    pub documents: Vec<String>,
+    pub total_count: u64,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoIndexInfo {
+    pub name: String,
+    pub keys_json: String,
+    pub unique: bool,
+    pub sparse: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoCommandResult {
+    pub output_json: String,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

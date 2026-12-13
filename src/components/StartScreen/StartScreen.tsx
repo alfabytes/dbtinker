@@ -41,6 +41,7 @@ function engineBadge(engine: Engine): string {
   if (engine === "postgres") return "postgresql";
   if (engine === "mysql") return "mysql";
   if (engine === "redis") return "redis";
+  if (engine === "mongo") return "mongodb";
   return "sqlite";
 }
 
@@ -51,13 +52,18 @@ function profileSubtitle(profile: ConnectionProfile): string {
     return parts[parts.length - 1] ?? (path || "SQLite file");
   }
   const host = profile.host ?? "localhost";
+  if (host.startsWith("mongodb://") || host.startsWith("mongodb+srv://")) {
+    return profile.database ? `${host.split("@").pop() ?? host}` : host;
+  }
   const port =
     profile.port ??
     (profile.engine === "mysql"
       ? 3306
       : profile.engine === "redis"
         ? 6379
-        : 5432);
+        : profile.engine === "mongo"
+          ? 27017
+          : 5432);
   return profile.database
     ? `${host}:${port}/${profile.database}`
     : `${host}:${port}`;

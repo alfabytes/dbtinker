@@ -3,6 +3,8 @@ import { Database } from "lucide-react";
 import type {
   DefinitionTab,
   ErDiagramTab as ErDiagramTabModel,
+  MongoCollectionTab as MongoCollectionTabModel,
+  MongoConsoleTab as MongoConsoleTabModel,
   RedisConsoleTab as RedisConsoleTabModel,
   RedisInfoTab as RedisInfoTabModel,
   RedisKeyTab as RedisKeyTabModel,
@@ -21,6 +23,8 @@ import { RedisKeyTab } from "../Redis/RedisKeyTab";
 import { RedisConsoleTab } from "../Redis/RedisConsoleTab";
 import { RedisInfoTab } from "../Redis/RedisInfoTab";
 import { ErDiagramTab } from "../ErDiagram/ErDiagramTab";
+import { MongoCollectionTab } from "../Mongo/MongoCollectionTab";
+import { MongoConsoleTab } from "../Mongo/MongoConsoleTab";
 
 export interface WorkspaceSlots {
   table?: (tab: TableTab) => ReactNode;
@@ -30,6 +34,8 @@ export interface WorkspaceSlots {
   redisConsole?: (tab: RedisConsoleTabModel) => ReactNode;
   redisInfo?: (tab: RedisInfoTabModel) => ReactNode;
   erDiagram?: (tab: ErDiagramTabModel) => ReactNode;
+  mongoCollection?: (tab: MongoCollectionTabModel) => ReactNode;
+  mongoConsole?: (tab: MongoConsoleTabModel) => ReactNode;
 }
 export interface SplitWorkspaceProps {
   slots?: WorkspaceSlots;
@@ -216,6 +222,18 @@ function WorkspaceNode({
         ) : (
           <ErDiagramTab key={tab.id} tab={tab} />
         )
+      ) : tab.type === "mongo_collection" ? (
+        props.slots?.mongoCollection ? (
+          props.slots.mongoCollection(tab)
+        ) : (
+          <MongoCollectionTab key={tab.id} tab={tab} />
+        )
+      ) : tab.type === "mongo_console" ? (
+        props.slots?.mongoConsole ? (
+          props.slots.mongoConsole(tab)
+        ) : (
+          <MongoConsoleTab key={tab.id} tab={tab} />
+        )
       ) : props.slots?.definition ? (
         props.slots.definition(tab)
       ) : (
@@ -290,17 +308,24 @@ function WorkspaceNode({
                 )
               : undefined;
             const isRedis = activeConn?.engine === "redis";
+            const isMongo = activeConn?.engine === "mongo";
             return (
               <div className="pane-placeholder">
                 <Database size={28} strokeWidth={1.2} />
                 <strong>
                   {isRedis
                     ? "Select a key or open Redis Console"
-                    : "Open a table or start a query"}
+                    : isMongo
+                      ? "Select a collection or open MongoDB Console"
+                      : "Open a table or start a query"}
                 </strong>
                 <p>Use the sidebar or search to begin.</p>
                 <button onClick={() => props.onNewQuery(node.id)}>
-                  {isRedis ? "New Redis Console" : "New Query Tab"}
+                  {isRedis
+                    ? "New Redis Console"
+                    : isMongo
+                      ? "New MongoDB Console"
+                      : "New Query Tab"}
                 </button>
                 <kbd>⌘ / Ctrl K to search</kbd>
               </div>

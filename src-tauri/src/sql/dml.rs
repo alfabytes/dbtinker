@@ -164,7 +164,7 @@ pub fn render_staged_preview(
             StagedOp::Insert { values } => {
                 if values.is_empty() {
                     let stmt = match engine {
-                        Engine::Postgres | Engine::Sqlite | Engine::Redis => {
+                        Engine::Postgres | Engine::Sqlite | Engine::Redis | Engine::Mongo => {
                             format!("INSERT INTO {qualified_table} DEFAULT VALUES;")
                         }
                         Engine::Mysql => format!("INSERT INTO {qualified_table} () VALUES ();"),
@@ -246,7 +246,7 @@ pub fn build_staged_statements(
             StagedOp::Insert { values } => {
                 if values.is_empty() {
                     let sql = match engine {
-                        Engine::Postgres | Engine::Sqlite | Engine::Redis => {
+                        Engine::Postgres | Engine::Sqlite | Engine::Redis | Engine::Mongo => {
                             format!("INSERT INTO {qualified_table} DEFAULT VALUES")
                         }
                         Engine::Mysql => format!("INSERT INTO {qualified_table} () VALUES ()"),

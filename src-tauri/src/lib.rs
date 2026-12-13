@@ -133,7 +133,8 @@ impl Drop for ExportWork<'_> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    use commands::{connections, ddl, export, query, redis, schema, table, workspace};
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    use commands::{connections, ddl, export, mongodb, query, redis, schema, table, workspace};
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -207,6 +208,15 @@ pub fn run() {
             redis::redis_delete_prefix,
             redis::redis_get_info,
             redis::redis_execute_command,
+            mongodb::mongo_list_collections,
+            mongodb::mongo_find_documents,
+            mongodb::mongo_insert_document,
+            mongodb::mongo_replace_document,
+            mongodb::mongo_delete_documents,
+            mongodb::mongo_list_indexes,
+            mongodb::mongo_create_collection,
+            mongodb::mongo_drop_collection,
+            mongodb::mongo_run_command,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

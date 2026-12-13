@@ -1,6 +1,7 @@
 pub(crate) mod connections;
 pub(crate) mod ddl;
 pub(crate) mod export;
+pub(crate) mod mongodb;
 pub(crate) mod query;
 pub(crate) mod redis;
 pub(crate) mod schema;
