@@ -6,6 +6,9 @@ export interface PaletteItem {
   id: string;
   label: string;
   detail?: string;
+  keywords?: string;
+  /** Only shown once the user starts typing (e.g. cross-table columns). */
+  searchOnly?: boolean;
   onSelect: () => void;
 }
 export function fuzzyMatch(query: string, label: string) {
@@ -17,6 +20,19 @@ export function fuzzyMatch(query: string, label: string) {
     index++;
   }
   return true;
+}
+
+export function scorePaletteItem(query: string, item: PaletteItem): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return item.searchOnly ? -1 : 0;
+  const label = item.label.toLowerCase();
+  const hay = `${label} ${(item.detail ?? "").toLowerCase()} ${(item.keywords ?? "").toLowerCase()}`;
+  if (label === q) return 100;
+  if (label.startsWith(q)) return 80;
+  if (label.includes(q)) return 60;
+  if (hay.includes(q)) return 40;
+  if (fuzzyMatch(q, hay)) return 10;
+  return -1;
 }
 export function CommandPalette({
   items,
@@ -56,7 +72,18 @@ export function CommandPalette({
     document.addEventListener("keydown", keydown);
     return () => document.removeEventListener("keydown", keydown);
   }, []);
-  const matches = items.filter((item) => fuzzyMatch(query, item.label));
+  const matches = (() => {
+    const q = query.trim();
+    if (!q) {
+      return items.filter((item) => !item.searchOnly).slice(0, 60);
+    }
+    return items
+      .map((item) => ({ item, score: scorePaletteItem(q, item) }))
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 60)
+      .map((entry) => entry.item);
+  })();
   const index = Math.min(selected, Math.max(0, matches.length - 1));
   useEffect(() => {
     if (open)
@@ -90,7 +117,7 @@ export function CommandPalette({
           }
           autoComplete="off"
           value={query}
-          placeholder="Tables, queries, connections, actions…"
+          placeholder="Tables, columns, keys, collections, actions…"
           className="border-0 bg-transparent shadow-none focus-visible:ring-0"
           onChange={(event) => {
             setQuery(event.target.value);

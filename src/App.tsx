@@ -50,9 +50,16 @@ import {
   openSchemaObject,
 } from "./components/SchemaSidebar/SchemaSidebar";
 import { RedisSidebar } from "./components/Redis/RedisSidebar";
-import { openRedisConsoleTab } from "./components/Redis/redis-tree";
+import {
+  openRedisConsoleTab,
+  openRedisInfoTab,
+  openRedisKeyTab,
+} from "./components/Redis/redis-tree";
 import { MongoSidebar } from "./components/Mongo/MongoSidebar";
-import { openMongoConsoleTab } from "./components/Mongo/mongo-helpers";
+import {
+  openMongoCollectionTab,
+  openMongoConsoleTab,
+} from "./components/Mongo/mongo-helpers";
 import {
   SplitWorkspace,
   type WorkspaceSlots,
@@ -158,6 +165,10 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [pickerModal, setPickerModal] = useState<"type" | "url" | null>(null);
   const [editor, setEditor] = useState<ConnectionEditorState>();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteRedisKeys, setPaletteRedisKeys] = useState<
+    { key: string; keyType: string }[]
+  >([]);
+  const [paletteMongoCols, setPaletteMongoCols] = useState<string[]>([]);
   const [ddlModal, setDdlModal] = useState<DdlModalState | null>(null);
   const [busy, setBusy] = useState(false);
   const [connectingProfileId, setConnectingProfileId] = useState<string | null>(
@@ -973,9 +984,24 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     }
   }, [active?.profileId]);
   useEffect(() => {
-    if (paletteOpen)
-      void useConnectionsStore.getState().loadSavedQueries().catch(report);
-  }, [paletteOpen, report]);
+    if (!paletteOpen) return;
+    void useConnectionsStore.getState().loadSavedQueries().catch(report);
+    if (active?.engine === "redis") {
+      void ipc
+        .redisScanKeys(active.connectionId, "*", 0, 200)
+        .then((res) =>
+          setPaletteRedisKeys(
+            res.keys.map((k) => ({ key: k.key, keyType: k.keyType })),
+          ),
+        )
+        .catch(() => {});
+    } else if (active?.engine === "mongo") {
+      void ipc
+        .mongoListCollections(active.connectionId)
+        .then((cols) => setPaletteMongoCols(cols.map((c) => c.name)))
+        .catch(() => {});
+    }
+  }, [paletteOpen, active?.connectionId, active?.engine, report]);
   const commands: PaletteItem[] = [
     { id: "new-query", label: "New Query Tab", onSelect: () => newQuery() },
     {
@@ -1027,23 +1053,135 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       },
     })),
   ];
-  if (active)
-    for (const node of connections.schemaCache[active.connectionId]?.schemas ??
-      []) {
-      for (const [kind, names] of [
-        ["table", node.tables.map((table) => table.name)],
-        ["view", node.views.map((view) => view.name)],
-        ["function", node.functions],
-      ] as const) {
-        for (const name of names)
+  if (active) {
+    const isSqlEngine =
+      active.engine === "postgres" ||
+      active.engine === "mysql" ||
+      active.engine === "sqlite";
+
+    if (isSqlEngine) {
+      commands.push(
+        {
+          id: "open-er-diagram",
+          label: "Open Schema ER Diagram",
+          detail: "action",
+          onSelect: () => openErDiagramTab(active),
+        },
+        {
+          id: "open-schema-diff",
+          label: "Open Schema Diff",
+          detail: "action",
+          onSelect: () => openSchemaDiffTab(active),
+        },
+        {
+          id: "export-sql-dump",
+          label: "Export SQL Dump…",
+          detail: "action",
+          onSelect: () => setDdlModal({ kind: "sql-dump" }),
+        },
+      );
+      for (const node of connections.schemaCache[active.connectionId]?.schemas ??
+        []) {
+        for (const table of node.tables) {
           commands.push({
-            id: JSON.stringify([kind, node.name, name]),
-            label: `${node.name}.${name}`,
-            detail: kind,
-            onSelect: () => openSchemaObject(active, kind, node.name, name),
+            id: JSON.stringify(["table", node.name, table.name]),
+            label: `${node.name}.${table.name}`,
+            detail: "table",
+            onSelect: () => openSchemaObject(active, "table", node.name, table.name),
           });
+          for (const col of table.columns ?? []) {
+            commands.push({
+              id: JSON.stringify(["column", node.name, table.name, col]),
+              label: col,
+              detail: `column · ${node.name}.${table.name}`,
+              keywords: `${node.name}.${table.name}.${col}`,
+              searchOnly: true,
+              onSelect: () =>
+                openSchemaObject(active, "table", node.name, table.name),
+            });
+          }
+        }
+        for (const view of node.views) {
+          commands.push({
+            id: JSON.stringify(["view", node.name, view.name]),
+            label: `${node.name}.${view.name}`,
+            detail: "view",
+            onSelect: () => openSchemaObject(active, "view", node.name, view.name),
+          });
+          for (const col of view.columns ?? []) {
+            commands.push({
+              id: JSON.stringify(["view-column", node.name, view.name, col]),
+              label: col,
+              detail: `column · ${node.name}.${view.name}`,
+              keywords: `${node.name}.${view.name}.${col}`,
+              searchOnly: true,
+              onSelect: () =>
+                openSchemaObject(active, "view", node.name, view.name),
+            });
+          }
+        }
+        for (const fnName of node.functions) {
+          commands.push({
+            id: JSON.stringify(["function", node.name, fnName]),
+            label: `${node.name}.${fnName}`,
+            detail: "function",
+            onSelect: () => openSchemaObject(active, "function", node.name, fnName),
+          });
+        }
+      }
+    } else if (active.engine === "redis") {
+      commands.push(
+        {
+          id: "redis-server-info",
+          label: "Open Redis Server Info",
+          detail: "redis",
+          onSelect: () => openRedisInfoTab(active),
+        },
+        {
+          id: "redis-console",
+          label: "New Redis Console",
+          detail: "redis",
+          onSelect: () => openRedisConsoleTab(active),
+        },
+      );
+      for (const entry of paletteRedisKeys) {
+        commands.push({
+          id: `redis-key:${entry.key}`,
+          label: entry.key,
+          detail: `redis · ${entry.keyType}`,
+          onSelect: () => openRedisKeyTab(active, entry.key),
+        });
+      }
+    } else if (active.engine === "mongo") {
+      commands.push({
+        id: "mongo-console",
+        label: "New MongoDB Console",
+        detail: "mongo",
+        onSelect: () => openMongoConsoleTab(active),
+      });
+      for (const colName of paletteMongoCols) {
+        commands.push({
+          id: `mongo-col:${colName}`,
+          label: colName,
+          detail: "mongo · collection",
+          onSelect: () => openMongoCollectionTab(active, colName),
+        });
       }
     }
+
+    const availableDbs = connections.databasesCache[active.connectionId] ?? [];
+    for (const db of availableDbs) {
+      if (db !== active.database) {
+        commands.push({
+          id: `switch-db:${db}`,
+          label: `Switch Database → ${db}`,
+          detail: active.name,
+          searchOnly: true,
+          onSelect: () => void switchDatabase(active.connectionId, db),
+        });
+      }
+    }
+  }
   const openConnectionList = Object.values(connections.openConnections);
   const hasOpenConnections = openConnectionList.length > 0;
   const connectedProfileIds = new Set(
