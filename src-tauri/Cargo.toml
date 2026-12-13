@@ -41,3 +41,10 @@ tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-uuid-1"
 tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

@@ -20,10 +20,36 @@ pub struct AppStorage {
     data_dir: PathBuf,
 }
 
+const LEGACY_APP_ID: &str = "dev.dbtinker.app";
+
+fn migrate_legacy_file(legacy_dir: &Path, target_dir: &Path, file_name: &str) {
+    let target = target_dir.join(file_name);
+    if target.exists() {
+        return;
+    }
+    let legacy = legacy_dir.join(file_name);
+    if legacy.is_file() {
+        let _ = fs::copy(legacy, target);
+    }
+}
+
 impl AppStorage {
     pub fn new(config_dir: PathBuf, data_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&config_dir);
         let _ = fs::create_dir_all(&data_dir);
+        if let Some(parent) = config_dir.parent() {
+            let legacy_config = parent.join(LEGACY_APP_ID);
+            if legacy_config != config_dir && legacy_config.is_dir() {
+                migrate_legacy_file(&legacy_config, &config_dir, CONNECTIONS_FILE);
+            }
+        }
+        if let Some(parent) = data_dir.parent() {
+            let legacy_data = parent.join(LEGACY_APP_ID);
+            if legacy_data != data_dir && legacy_data.is_dir() {
+                migrate_legacy_file(&legacy_data, &data_dir, SAVED_QUERIES_FILE);
+                migrate_legacy_file(&legacy_data, &data_dir, WORKSPACE_FILE);
+            }
+        }
         Self {
             config_dir,
             data_dir,
@@ -247,5 +273,20 @@ mod tests {
                 assert!(!name.ends_with(".tmp"), "stray temp file found: {name}");
             }
         }
+    }
+
+    #[test]
+    fn migrates_profiles_from_legacy_app_identifier_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join(LEGACY_APP_ID);
+        let legacy_storage = AppStorage::new(legacy.clone(), legacy.clone());
+        let profile = sample_sqlite_profile("legacy-1");
+        legacy_storage
+            .save_profiles(std::slice::from_ref(&profile))
+            .unwrap();
+
+        let next_dir = tmp.path().join("dev.dbtinker.client");
+        let migrated = AppStorage::new(next_dir.clone(), next_dir);
+        assert_eq!(migrated.load_profiles().unwrap(), vec![profile]);
     }
 }
