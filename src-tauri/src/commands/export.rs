@@ -67,3 +67,14 @@ pub(crate) async fn cancel_export(
     state.registry.cancel_export(&export_id);
     Ok(())
 }
+
+#[tauri::command]
+pub(crate) async fn write_text_file(path: String, content: String) -> Result<(), AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation("Destination path must not be empty".into()));
+    }
+    tokio::fs::write(trimmed, content.as_bytes())
+        .await
+        .map_err(|err| AppError::Storage(format!("Failed to write file: {err}")))
+}

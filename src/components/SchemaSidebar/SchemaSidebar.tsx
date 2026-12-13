@@ -6,6 +6,7 @@ import {
   FileCode2,
   Filter,
   Folder,
+  GitCompareArrows,
   Grid3x3,
   KeyRound,
   MoreHorizontal,
@@ -144,6 +145,7 @@ export interface SchemaSidebarProps {
   onCreateDatabase?: () => void;
   onCreateTable?: () => void;
   onOpenErDiagram?: (schema?: string) => void;
+  onOpenSchemaDiff?: () => void;
   onTableAction?: (
     action: "rename" | "truncate" | "drop",
     schema: string,
@@ -169,6 +171,7 @@ export function SchemaSidebar({
   onCreateDatabase,
   onCreateTable,
   onOpenErDiagram,
+  onOpenSchemaDiff,
   onTableAction,
   onShowCreateStatement,
   onExportTable,
@@ -412,6 +415,20 @@ export function SchemaSidebar({
                     onClick={() => onOpenErDiagram(visibleSchemas[0]?.name)}
                   >
                     <Network size={12} aria-hidden="true" />
+                  </Button>
+                )}
+                {onOpenSchemaDiff && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-5 min-h-5"
+                    disabled={switchingDatabase}
+                    aria-label="Open Schema Diff"
+                    title="Compare schemas (Schema Diff)"
+                    onClick={onOpenSchemaDiff}
+                  >
+                    <GitCompareArrows size={12} aria-hidden="true" />
                   </Button>
                 )}
                 {onCreateTable && (

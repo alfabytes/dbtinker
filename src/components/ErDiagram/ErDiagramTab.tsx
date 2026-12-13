@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
+  Download,
   KeyRound,
   Link2,
   Maximize2,
   Network,
   RefreshCw,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -17,6 +20,7 @@ import {
 import { REFRESH_SPIN_CLASS, useMinSpin } from "../../lib/useMinSpin";
 import { useConnectionsStore } from "../../state/connections";
 import { useWorkspaceStore } from "../../state/workspace";
+import { toast } from "../../state/toast";
 import { openSchemaObject } from "../SchemaSidebar/SchemaSidebar";
 import { errorText } from "../DataGrid/cells";
 import { Button } from "@/components/ui/button";
@@ -144,6 +148,8 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [hoveredTable, setHoveredTable] = useState<string | null>(null);
+  const [focusedTable, setFocusedTable] = useState<string | null>(null);
+  const [keysOnly, setKeysOnly] = useState(false);
 
   const dragRef = useRef<
     | { kind: "pan"; startX: number; startY: number; origX: number; origY: number }
@@ -225,6 +231,102 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
   }, [nodeList, nodes]);
 
   const filterLower = filter.trim().toLowerCase();
+
+  const neighborhoodSet = useMemo(() => {
+    if (!focusedTable) return null;
+    const set = new Set<string>([focusedTable]);
+    for (const edge of edges) {
+      if (edge.fromTable === focusedTable) set.add(edge.toTable);
+      if (edge.toTable === focusedTable) set.add(edge.fromTable);
+    }
+    return set;
+  }, [focusedTable, edges]);
+
+  async function handleExportSvg() {
+    if (nodeList.length === 0) return;
+    try {
+      const destPath = await save({
+        title: "Export ER Diagram SVG",
+        defaultPath: `${selectedSchema || "schema"}_er_diagram.svg`,
+        filters: [{ name: "SVG Image", extensions: ["svg"] }],
+      });
+      if (!destPath) return;
+
+      const esc = (s: string) =>
+        s
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+
+      const edgePaths = edges
+        .map((edge) => {
+          const src = nodes[edge.fromTable];
+          const dst = nodes[edge.toTable];
+          if (!src || !dst) return "";
+          const srcIdx = Math.max(
+            0,
+            src.structure.columns.findIndex((c) => c.name === edge.fromCol),
+          );
+          const dstIdx = Math.max(
+            0,
+            dst.structure.columns.findIndex((c) => c.name === edge.toCol),
+          );
+          const sy = src.y + CARD_HEADER_H + srcIdx * ROW_H + ROW_H / 2;
+          const dy = dst.y + CARD_HEADER_H + dstIdx * ROW_H + ROW_H / 2;
+          const goRight = src.x <= dst.x;
+          const sx = goRight ? src.x + CARD_WIDTH : src.x;
+          const dx = goRight ? dst.x : dst.x + CARD_WIDTH;
+          const curve = Math.max(48, Math.abs(dx - sx) * 0.45);
+          const c1x = goRight ? sx + curve : sx - curve;
+          const c2x = goRight ? dx - curve : dx + curve;
+          return `<path d="M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${dy}, ${dx} ${dy}" fill="none" stroke="#8C0DCE" stroke-opacity="0.7" stroke-width="1.75"/>`;
+        })
+        .join("\n  ");
+
+      const cardSvgs = nodeList
+        .map((node) => {
+          const fkSet = new Set(
+            node.structure.foreignKeys.flatMap((fk) => fk.columns),
+          );
+          const cols = keysOnly
+            ? node.structure.columns.filter(
+                (c) => c.isPrimaryKey || c.isForeignKey || fkSet.has(c.name),
+              )
+            : node.structure.columns;
+          const h =
+            CARD_HEADER_H + Math.max(1, cols.length) * ROW_H + CARD_PAD_BOTTOM;
+          const rowsSvg = cols
+            .map((col, idx) => {
+              const ry = node.y + CARD_HEADER_H + idx * ROW_H + 16;
+              const prefix = col.isPrimaryKey
+                ? "PK "
+                : col.isForeignKey || fkSet.has(col.name)
+                  ? "FK "
+                  : "   ";
+              return `<text x="${node.x + 10}" y="${ry}" font-family="ui-monospace, monospace" font-size="11" fill="#e4e4e7">${esc(prefix + col.name)}</text><text x="${node.x + CARD_WIDTH - 10}" y="${ry}" text-anchor="end" font-family="ui-monospace, monospace" font-size="10" fill="#a1a1aa">${esc(col.dataType)}</text>`;
+            })
+            .join("\n    ");
+          return `<g>
+    <rect x="${node.x}" y="${node.y}" width="${CARD_WIDTH}" height="${h}" rx="8" fill="#18181b" stroke="#3f3f46" stroke-width="1"/>
+    <rect x="${node.x}" y="${node.y}" width="${CARD_WIDTH}" height="${CARD_HEADER_H}" rx="8" fill="#27272a"/>
+    <text x="${node.x + 10}" y="${node.y + 21}" font-family="ui-monospace, monospace" font-size="12" font-weight="600" fill="#fafafa">${esc(node.table)}</text>
+    ${rowsSvg}
+  </g>`;
+        })
+        .join("\n  ");
+
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasBounds.width}" height="${canvasBounds.height}" viewBox="0 0 ${canvasBounds.width} ${canvasBounds.height}">
+  <rect width="100%" height="100%" fill="#09090b"/>
+  ${edgePaths}
+  ${cardSvgs}
+</svg>`;
+      await ipc.writeTextFile(destPath, svg);
+      toast.success("Exported ER diagram SVG");
+    } catch (err) {
+      toast.error(errorText(err));
+    }
+  }
 
   function onCanvasPointerDown(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
@@ -324,6 +426,19 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
             {nodeList.length} {nodeList.length === 1 ? "table" : "tables"} ·{" "}
             {edges.length} {edges.length === 1 ? "relation" : "relations"}
           </span>
+          {focusedTable && neighborhoodSet && (
+            <span className="inline-flex items-center gap-1 rounded bg-primary/15 px-2 py-0.5 text-[11px] font-medium text-primary">
+              Focused: {focusedTable} ({neighborhoodSet.size - 1} linked)
+              <button
+                type="button"
+                aria-label="Clear focus"
+                onClick={() => setFocusedTable(null)}
+                className="inline-flex border-0 bg-transparent p-0 text-primary hover:opacity-75"
+              >
+                <X size={11} />
+              </button>
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -333,8 +448,32 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
             placeholder="Highlight table…"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            className="h-7 w-40 text-xs"
+            className="h-7 w-36 text-xs"
           />
+          <Button
+            type="button"
+            variant={keysOnly ? "secondary" : "outline"}
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            aria-pressed={keysOnly}
+            title="Show only Primary Key and Foreign Key columns"
+            onClick={() => setKeysOnly((v) => !v)}
+          >
+            <KeyRound size={11} />
+            Keys Only
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            disabled={nodeList.length === 0}
+            title="Export ER Diagram as SVG"
+            onClick={() => void handleExportSvg()}
+          >
+            <Download size={12} />
+            SVG
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -393,7 +532,10 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
       <div
         ref={canvasRef}
         className="relative min-h-0 flex-1 overflow-hidden bg-[radial-gradient(circle,var(--border)_1px,transparent_1px)] [background-size:20px_20px] select-none"
-        onPointerDown={onCanvasPointerDown}
+        onPointerDown={(e) => {
+          setFocusedTable(null);
+          onCanvasPointerDown(e);
+        }}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
@@ -464,9 +606,13 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
                   hoveredTable !== null &&
                   (edge.fromTable === hoveredTable ||
                     edge.toTable === hoveredTable);
+                const isDimmedByFocus =
+                  focusedTable !== null &&
+                  edge.fromTable !== focusedTable &&
+                  edge.toTable !== focusedTable;
 
                 return (
-                  <g key={edge.id}>
+                  <g key={edge.id} opacity={isDimmedByFocus ? 0.12 : 1}>
                     <path
                       d={path}
                       fill="none"
@@ -497,9 +643,17 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
             {nodeList.map((node) => {
               const matchesFilter =
                 !filterLower || node.table.toLowerCase().includes(filterLower);
+              const inNeighborhood =
+                !neighborhoodSet || neighborhoodSet.has(node.table);
               const fkColSet = new Set(
                 node.structure.foreignKeys.flatMap((fk) => fk.columns),
               );
+              const visibleCols = keysOnly
+                ? node.structure.columns.filter(
+                    (c) => c.isPrimaryKey || c.isForeignKey || fkColSet.has(c.name),
+                  )
+                : node.structure.columns;
+              const isFocused = focusedTable === node.table;
               return (
                 <div
                   key={node.table}
@@ -508,9 +662,13 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
                     left: node.x,
                     top: node.y,
                     width: CARD_WIDTH,
-                    opacity: matchesFilter ? 1 : 0.25,
+                    opacity: matchesFilter && inNeighborhood ? 1 : 0.22,
                   }}
-                  className="rounded-lg border border-border bg-card shadow-md transition-opacity"
+                  className={
+                    isFocused
+                      ? "rounded-lg border-2 border-primary bg-card shadow-lg transition-opacity"
+                      : "rounded-lg border border-border bg-card shadow-md transition-opacity"
+                  }
                   onPointerDown={(e) => onNodePointerDown(node.table, e)}
                   onMouseEnter={() => setHoveredTable(node.table)}
                   onMouseLeave={() => setHoveredTable(null)}
@@ -518,7 +676,13 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
                   <div
                     className="flex cursor-grab items-center justify-between rounded-t-lg border-b border-border bg-[var(--surface-elevated)] px-2.5 py-1.5 active:cursor-grabbing"
                     style={{ height: CARD_HEADER_H }}
-                    title="Drag to move · Double-click to open table"
+                    title="Click to focus relations · Drag to move · Double-click to open table"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFocusedTable((prev) =>
+                        prev === node.table ? null : node.table,
+                      );
+                    }}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
                       if (connection) {
@@ -539,7 +703,7 @@ export function ErDiagramTab({ tab }: { tab: ErDiagramTabModel }) {
                     </span>
                   </div>
                   <div className="py-1">
-                    {node.structure.columns.map((col) => {
+                    {visibleCols.map((col) => {
                       const isFk = col.isForeignKey || fkColSet.has(col.name);
                       return (
                         <div

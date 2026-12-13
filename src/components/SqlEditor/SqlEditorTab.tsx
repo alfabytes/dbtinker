@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { AlignLeft, GitBranch, Play } from "lucide-react";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { AlignLeft, FolderOpen, GitBranch, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   autocompletion,
@@ -588,6 +589,35 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     dispatchWithGuards(spec, DEFAULT_ROW_LIMIT);
   }
 
+  async function openSqlFile() {
+    if (runtime.activeExecId) return;
+    try {
+      const selected = await openFileDialog({
+        title: "Open SQL Script",
+        multiple: false,
+        filters: [
+          { name: "SQL Scripts", extensions: ["sql", "txt"] },
+          { name: "All Files", extensions: ["*"] },
+        ],
+      });
+      if (!selected || Array.isArray(selected)) return;
+      const content = await ipc.readImportFile(selected);
+      const view = viewRef.current;
+      if (view) {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: content },
+        });
+      }
+      const fileName = selected.split(/[\\/]/).pop() ?? "script.sql";
+      useWorkspaceStore
+        .getState()
+        .updateTab(tab.id, { sql: content, title: fileName });
+      toast.success(`Loaded ${fileName}`);
+    } catch (reason) {
+      toast.error(errorText(reason));
+    }
+  }
+
   function formatEditorSql() {
     const view = viewRef.current;
     if (!view || runtime.activeExecId) return;
@@ -1048,6 +1078,18 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
         >
           <AlignLeft size={12} aria-hidden="true" />
           <span>Format</span>
+        </Button>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={running}
+          title="Load .sql script file into editor"
+          onClick={() => void openSqlFile()}
+        >
+          <FolderOpen size={12} aria-hidden="true" />
+          <span>Open .sql</span>
         </Button>
 
         {inTransaction && (

@@ -8,6 +8,7 @@ import type {
   RedisConsoleTab as RedisConsoleTabModel,
   RedisInfoTab as RedisInfoTabModel,
   RedisKeyTab as RedisKeyTabModel,
+  SchemaDiffTab as SchemaDiffTabModel,
   SplitNode,
   SqlTab,
   TableTab,
@@ -23,6 +24,7 @@ import { RedisKeyTab } from "../Redis/RedisKeyTab";
 import { RedisConsoleTab } from "../Redis/RedisConsoleTab";
 import { RedisInfoTab } from "../Redis/RedisInfoTab";
 import { ErDiagramTab } from "../ErDiagram/ErDiagramTab";
+import { SchemaDiffTab } from "../SchemaDiff/SchemaDiffTab";
 import { MongoCollectionTab } from "../Mongo/MongoCollectionTab";
 import { MongoConsoleTab } from "../Mongo/MongoConsoleTab";
 
@@ -34,6 +36,7 @@ export interface WorkspaceSlots {
   redisConsole?: (tab: RedisConsoleTabModel) => ReactNode;
   redisInfo?: (tab: RedisInfoTabModel) => ReactNode;
   erDiagram?: (tab: ErDiagramTabModel) => ReactNode;
+  schemaDiff?: (tab: SchemaDiffTabModel) => ReactNode;
   mongoCollection?: (tab: MongoCollectionTabModel) => ReactNode;
   mongoConsole?: (tab: MongoConsoleTabModel) => ReactNode;
 }
@@ -221,6 +224,12 @@ function WorkspaceNode({
           props.slots.erDiagram(tab)
         ) : (
           <ErDiagramTab key={tab.id} tab={tab} />
+        )
+      ) : tab.type === "schema_diff" ? (
+        props.slots?.schemaDiff ? (
+          props.slots.schemaDiff(tab)
+        ) : (
+          <SchemaDiffTab key={tab.id} tab={tab} />
         )
       ) : tab.type === "mongo_collection" ? (
         props.slots?.mongoCollection ? (

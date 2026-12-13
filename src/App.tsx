@@ -65,6 +65,9 @@ import { CreateDatabaseModal } from "./components/DdlModals/CreateDatabaseModal"
 import { DropDatabaseModal } from "./components/DdlModals/DropDatabaseModal";
 import { CreateTableModal } from "./components/DdlModals/CreateTableModal";
 import { CreateStatementModal } from "./components/DdlModals/CreateStatementModal";
+import { SqlDumpModal } from "./components/DdlModals/SqlDumpModal";
+import { openErDiagramTab } from "./components/ErDiagram/ErDiagramTab";
+import { openSchemaDiffTab } from "./components/SchemaDiff/SchemaDiffTab";
 import { ExportModal } from "./components/DataGrid/ExportModal";
 import {
   TableActionModal,
@@ -75,6 +78,7 @@ type DdlModalState =
   | { kind: "create-db" }
   | { kind: "drop-db" }
   | { kind: "create-table" }
+  | { kind: "sql-dump" }
   | {
       kind: "table-action";
       action: TableActionKind;
@@ -1124,6 +1128,11 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                       setModalMessage("");
                     }
                   }}
+                  onSqlDump={() => {
+                    if (active) {
+                      setDdlModal({ kind: "sql-dump" });
+                    }
+                  }}
                   onDropDatabase={() => {
                     if (active && !active.readOnly) {
                       setDdlModal({ kind: "drop-db" });
@@ -1207,6 +1216,16 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                           onCreateTable={() => {
                             if (active && !active.readOnly) {
                               setDdlModal({ kind: "create-table" });
+                            }
+                          }}
+                          onOpenErDiagram={(schemaName) => {
+                            if (active) {
+                              openErDiagramTab(active, schemaName);
+                            }
+                          }}
+                          onOpenSchemaDiff={() => {
+                            if (active) {
+                              openSchemaDiffTab(active);
                             }
                           }}
                           onTableAction={(action, schema, table) => {
@@ -1704,6 +1723,13 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
             }
           }}
           onCancel={() => setDdlModal(null)}
+        />
+      )}
+      {ddlModal?.kind === "sql-dump" && active && (
+        <SqlDumpModal
+          connection={active}
+          schemaTree={connections.schemaCache[active.connectionId]}
+          onClose={() => setDdlModal(null)}
         />
       )}
       {ddlModal?.kind === "create-sql" && active && (

@@ -478,6 +478,10 @@ export interface ErDiagramTab extends BaseTab {
   schema?: string | null;
 }
 
+export interface SchemaDiffTab extends BaseTab {
+  type: 'schema_diff';
+}
+
 export interface MongoCollectionTab extends BaseTab {
   type: 'mongo_collection';
   collection: string;
@@ -497,6 +501,7 @@ export type WorkspaceTab =
   | RedisConsoleTab
   | RedisInfoTab
   | ErDiagramTab
+  | SchemaDiffTab
   | MongoCollectionTab
   | MongoConsoleTab;
 export type SplitDirection = 'horizontal' | 'vertical';
@@ -610,6 +615,7 @@ export const ipc = {
   exportSqlResult: (sessionId: string, resultId: string, format: ExportFormat, tableName: string, destPath: string) =>
     invoke<ExportSummary>('export_sql_result', { sessionId, resultId, format, tableName, destPath }),
   cancelExport: (exportId: string) => invoke<void>('cancel_export', { exportId }),
+  writeTextFile: (path: string, content: string) => invoke<void>('write_text_file', { path, content }),
   onExportProgress: (onProgress: (progress: ExportProgress) => void) =>
     listen<ExportProgress>('export-progress', ({ payload }) => onProgress(payload)),
   onQueryLog: (onEntry: (entry: QueryLogEntry) => void) =>
