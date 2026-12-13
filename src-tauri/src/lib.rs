@@ -42,6 +42,7 @@ struct AppState {
     registry: ConnectionRegistry,
     storage_mutex: Mutex<()>,
     lifecycle_mutex: Mutex<Lifecycle>,
+    pubsub_tasks: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     allow_exit: AtomicBool,
 }
 
@@ -53,6 +54,7 @@ impl AppState {
             registry: ConnectionRegistry::new(),
             storage_mutex: Mutex::default(),
             lifecycle_mutex: Mutex::default(),
+            pubsub_tasks: Mutex::default(),
             allow_exit: AtomicBool::default(),
         }
     }
@@ -213,6 +215,9 @@ pub fn run() {
             redis::redis_delete_prefix,
             redis::redis_get_info,
             redis::redis_execute_command,
+            redis::redis_publish,
+            redis::redis_pubsub_start,
+            redis::redis_pubsub_stop,
             mongodb::mongo_list_collections,
             mongodb::mongo_find_documents,
             mongodb::mongo_insert_document,

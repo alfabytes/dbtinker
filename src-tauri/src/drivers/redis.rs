@@ -262,6 +262,15 @@ pub(crate) fn is_readonly_redis_command(args: &[String]) -> bool {
                 "WHOAMI" | "LIST" | "USERS" | "CAT" | "GETUSER"
             )
         }),
+        "SLOWLOG" => args.get(1).is_some_and(|sub| {
+            matches!(sub.to_ascii_uppercase().as_str(), "GET" | "LEN")
+        }),
+        "PUBSUB" => args.get(1).is_some_and(|sub| {
+            matches!(
+                sub.to_ascii_uppercase().as_str(),
+                "CHANNELS" | "NUMSUB" | "NUMPAT" | "SHARDCHANNELS" | "SHARDNUMSUB"
+            )
+        }),
         _ => false,
     }
 }
@@ -1649,6 +1658,44 @@ impl RedisDriver {
             results,
             total_elapsed_ms: batch_start.elapsed().as_millis() as u64,
         })
+    }
+
+    pub async fn publish(&self, channel: &str, message: &str) -> Result<i64, AppError> {
+        if self.read_only {
+            return Err(AppError::ReadOnlyBlocked);
+        }
+        let trimmed = channel.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("Channel must not be empty".into()));
+        }
+        let mut conn = self.connection().await?;
+        let chan = trimmed.to_string();
+        let msg = message.to_string();
+        self.run_timed(async move {
+            let receivers: i64 = redis::cmd("PUBLISH")
+                .arg(&chan)
+                .arg(&msg)
+                .query_async(&mut conn)
+                .await
+                .map_err(command_error)?;
+            Ok(receivers)
+        })
+        .await
+    }
+
+    pub async fn open_pubsub(&self) -> Result<redis::aio::PubSub, AppError> {
+        let db = self.current_db.load(Ordering::SeqCst);
+        let client = self.config.build_client(db)?;
+        let pubsub = tokio::time::timeout(CONNECT_TIMEOUT, client.get_async_pubsub())
+            .await
+            .map_err(|_| {
+                AppError::Connection(format!(
+                    "Redis Pub/Sub connection timed out after {}s",
+                    CONNECT_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(connection_error)?;
+        Ok(pubsub)
     }
 }
 

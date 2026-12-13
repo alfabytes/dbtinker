@@ -1,12 +1,13 @@
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, State};
+use futures_util::StreamExt;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::emit_query_log;
 use crate::error::AppError;
 use crate::types::{
-    QueryLogSource, RedisCommandBatchResult, RedisKeyDetail, RedisScanResult, RedisServerInfo,
-    RedisSetKeyRequest,
+    QueryLogSource, RedisCommandBatchResult, RedisKeyDetail, RedisPubSubMessage, RedisScanResult,
+    RedisServerInfo, RedisSetKeyRequest,
 };
 use crate::AppState;
 
@@ -362,4 +363,132 @@ pub(crate) async fn redis_get_info(
         ),
     }
     result
+}
+
+#[tauri::command]
+pub(crate) async fn redis_publish(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    connection_id: String,
+    channel: String,
+    message: String,
+) -> Result<i64, AppError> {
+    let driver = redis_driver(&state, &connection_id)?;
+    let redis = driver.as_redis().expect("verified redis driver");
+    let started = Instant::now();
+    let result = redis.publish(&channel, &message).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let log_cmd = format!("PUBLISH {channel}");
+    match &result {
+        Ok(count) => emit_query_log(
+            &app,
+            &connection_id,
+            QueryLogSource::Redis,
+            log_cmd,
+            elapsed_ms,
+            Some((*count).max(0) as u64),
+            None,
+        ),
+        Err(err) => emit_query_log(
+            &app,
+            &connection_id,
+            QueryLogSource::Redis,
+            log_cmd,
+            elapsed_ms,
+            None,
+            Some(err.to_string()),
+        ),
+    }
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn redis_pubsub_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    connection_id: String,
+    sub_id: String,
+    channels: Vec<String>,
+    is_pattern: bool,
+) -> Result<(), AppError> {
+    let clean_channels: Vec<String> = channels
+        .into_iter()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .collect();
+    if clean_channels.is_empty() {
+        return Err(AppError::Validation(
+            "Enter at least one channel or pattern to subscribe to".into(),
+        ));
+    }
+
+    let driver = redis_driver(&state, &connection_id)?;
+    let redis = driver.as_redis().expect("verified redis driver");
+    let mut pubsub = redis.open_pubsub().await?;
+
+    for ch in &clean_channels {
+        if is_pattern {
+            pubsub
+                .psubscribe(ch)
+                .await
+                .map_err(|e| AppError::Connection(format!("PSUBSCRIBE {ch}: {e}")))?;
+        } else {
+            pubsub
+                .subscribe(ch)
+                .await
+                .map_err(|e| AppError::Connection(format!("SUBSCRIBE {ch}: {e}")))?;
+        }
+    }
+
+    if let Ok(mut guard) = state.pubsub_tasks.lock() {
+        if let Some(prev) = guard.remove(&sub_id) {
+            prev.abort();
+        }
+    }
+
+    let task_sub_id = sub_id.clone();
+    let app_handle = app.clone();
+    let handle = tokio::spawn(async move {
+        let mut stream = pubsub.into_on_message();
+        while let Some(msg) = stream.next().await {
+            let channel = msg.get_channel_name().to_string();
+            let pattern = msg.get_pattern::<String>().ok();
+            let payload = msg.get_payload::<String>().unwrap_or_else(|_| {
+                let bytes: Vec<u8> = msg.get_payload().unwrap_or_default();
+                String::from_utf8_lossy(&bytes).into_owned()
+            });
+            let timestamp_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let _ = app_handle.emit(
+                "redis-pubsub-message",
+                RedisPubSubMessage {
+                    sub_id: task_sub_id.clone(),
+                    channel,
+                    pattern,
+                    payload,
+                    timestamp_ms,
+                },
+            );
+        }
+    });
+
+    if let Ok(mut guard) = state.pubsub_tasks.lock() {
+        guard.insert(sub_id, handle.abort_handle());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn redis_pubsub_stop(
+    state: State<'_, AppState>,
+    sub_id: String,
+) -> Result<(), AppError> {
+    if let Ok(mut guard) = state.pubsub_tasks.lock() {
+        if let Some(handle) = guard.remove(&sub_id) {
+            handle.abort();
+        }
+    }
+    Ok(())
 }

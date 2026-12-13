@@ -17,6 +17,7 @@ export function ConnectionBar({
   sidebarOpen,
   onConnect,
   onEdit,
+  onOpenMonitor,
   onSqlDump,
   onDropDatabase,
   onDisconnect,
@@ -28,6 +29,7 @@ export function ConnectionBar({
   sidebarOpen: boolean;
   onConnect: () => void;
   onEdit: () => void;
+  onOpenMonitor?: () => void;
   onSqlDump?: () => void;
   onDropDatabase?: () => void;
   onDisconnect: () => void;
@@ -153,6 +155,14 @@ export function ConnectionBar({
                 <button type="button" onClick={() => runAction(onEdit)}>
                   Edit connection
                 </button>
+                {onOpenMonitor && (
+                  <button
+                    type="button"
+                    onClick={() => runAction(onOpenMonitor)}
+                  >
+                    Server Monitor…
+                  </button>
+                )}
                 {onSqlDump &&
                   (active.engine === "postgres" ||
                     active.engine === "mysql" ||

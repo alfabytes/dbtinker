@@ -266,3 +266,21 @@ export function openRedisInfoTab(
     paneId,
   );
 }
+
+export function openRedisPubSubTab(
+  connection: ActiveConnection,
+  paneId?: string,
+) {
+  const id = JSON.stringify([connection.profileId, "redis_pubsub"]);
+  useWorkspaceStore.getState().openTab(
+    {
+      id,
+      type: "redis_pubsub",
+      title: "Pub/Sub",
+      profileId: connection.profileId,
+      connectionId: connection.connectionId,
+      disconnected: false,
+    },
+    paneId,
+  );
+}

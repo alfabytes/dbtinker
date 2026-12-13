@@ -470,8 +470,24 @@ export interface RedisConsoleTab extends BaseTab {
   commandText: string;
 }
 
+export interface RedisPubSubMessage {
+  subId: string;
+  channel: string;
+  pattern?: string | null;
+  payload: string;
+  timestampMs: number;
+}
+
 export interface RedisInfoTab extends BaseTab {
   type: 'redis_info';
+}
+
+export interface RedisPubSubTab extends BaseTab {
+  type: 'redis_pubsub';
+}
+
+export interface MonitorTab extends BaseTab {
+  type: 'monitor';
 }
 
 export interface ErDiagramTab extends BaseTab {
@@ -501,6 +517,8 @@ export type WorkspaceTab =
   | RedisKeyTab
   | RedisConsoleTab
   | RedisInfoTab
+  | RedisPubSubTab
+  | MonitorTab
   | ErDiagramTab
   | SchemaDiffTab
   | MongoCollectionTab
@@ -649,6 +667,14 @@ export const ipc = {
     invoke<RedisServerInfo>('redis_get_info', { connectionId }),
   redisExecuteCommand: (connectionId: string, command: string) =>
     invoke<RedisCommandBatchResult>('redis_execute_command', { connectionId, command }),
+  redisPublish: (connectionId: string, channel: string, message: string) =>
+    invoke<number>('redis_publish', { connectionId, channel, message }),
+  redisPubsubStart: (connectionId: string, subId: string, channels: string[], isPattern: boolean) =>
+    invoke<void>('redis_pubsub_start', { connectionId, subId, channels, isPattern }),
+  redisPubsubStop: (subId: string) =>
+    invoke<void>('redis_pubsub_stop', { subId }),
+  onRedisPubSubMessage: (onMessage: (msg: RedisPubSubMessage) => void) =>
+    listen<RedisPubSubMessage>('redis-pubsub-message', ({ payload }) => onMessage(payload)),
 
   mongoListCollections: (connectionId: string) =>
     invoke<MongoCollectionSummary[]>('mongo_list_collections', { connectionId }),

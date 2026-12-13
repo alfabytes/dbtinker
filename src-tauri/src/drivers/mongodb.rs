@@ -88,7 +88,7 @@ pub(crate) fn is_readonly_mongo_command(cmd: &Document) -> bool {
         | "listdatabases" | "listcollections" | "listindexes" | "find" | "count" | "distinct"
         | "collstats" | "dbstats" | "explain" | "whatsmyuri" | "connectionstatus"
         | "usersinfo" | "rolesinfo" | "top" | "features" | "getparameter" | "getcmdlineopts"
-        | "datasize" | "validate" => true,
+        | "datasize" | "validate" | "currentop" => true,
         "aggregate" => {
             if let Ok(pipeline) = cmd.get_array("pipeline") {
                 !pipeline.iter().any(|stage| {

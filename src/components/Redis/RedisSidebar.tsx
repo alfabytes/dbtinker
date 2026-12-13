@@ -12,6 +12,7 @@ import {
   List,
   Pencil,
   Plus,
+  Radio,
   RefreshCw,
   Terminal,
   Trash2,
@@ -33,6 +34,7 @@ import {
   openRedisConsoleTab,
   openRedisInfoTab,
   openRedisKeyTab,
+  openRedisPubSubTab,
   redisTypeBadge,
   type RedisTreeNode,
 } from "./redis-tree";
@@ -488,6 +490,15 @@ export function RedisSidebar({
           >
             <Activity size={11} />
             <span>Info</span>
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded border-0 bg-transparent px-1.5 py-0.5 text-[10px] font-medium tracking-normal text-muted-foreground normal-case hover:bg-accent hover:text-foreground"
+            title="Open Redis Pub/Sub"
+            onClick={() => openRedisPubSubTab(connection)}
+          >
+            <Radio size={11} />
+            <span>Pub/Sub</span>
           </button>
           <button
             type="button"

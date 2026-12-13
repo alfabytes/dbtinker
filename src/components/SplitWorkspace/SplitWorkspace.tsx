@@ -3,11 +3,13 @@ import { Database } from "lucide-react";
 import type {
   DefinitionTab,
   ErDiagramTab as ErDiagramTabModel,
+  MonitorTab as MonitorTabModel,
   MongoCollectionTab as MongoCollectionTabModel,
   MongoConsoleTab as MongoConsoleTabModel,
   RedisConsoleTab as RedisConsoleTabModel,
   RedisInfoTab as RedisInfoTabModel,
   RedisKeyTab as RedisKeyTabModel,
+  RedisPubSubTab as RedisPubSubTabModel,
   SchemaDiffTab as SchemaDiffTabModel,
   SplitNode,
   SqlTab,
@@ -23,6 +25,8 @@ import { SqlEditorTab } from "../SqlEditor/SqlEditorTab";
 import { RedisKeyTab } from "../Redis/RedisKeyTab";
 import { RedisConsoleTab } from "../Redis/RedisConsoleTab";
 import { RedisInfoTab } from "../Redis/RedisInfoTab";
+import { RedisPubSubTab } from "../Redis/RedisPubSubTab";
+import { MonitorTab } from "../Monitor/MonitorTab";
 import { ErDiagramTab } from "../ErDiagram/ErDiagramTab";
 import { SchemaDiffTab } from "../SchemaDiff/SchemaDiffTab";
 import { MongoCollectionTab } from "../Mongo/MongoCollectionTab";
@@ -35,6 +39,8 @@ export interface WorkspaceSlots {
   redisKey?: (tab: RedisKeyTabModel) => ReactNode;
   redisConsole?: (tab: RedisConsoleTabModel) => ReactNode;
   redisInfo?: (tab: RedisInfoTabModel) => ReactNode;
+  redisPubSub?: (tab: RedisPubSubTabModel) => ReactNode;
+  monitor?: (tab: MonitorTabModel) => ReactNode;
   erDiagram?: (tab: ErDiagramTabModel) => ReactNode;
   schemaDiff?: (tab: SchemaDiffTabModel) => ReactNode;
   mongoCollection?: (tab: MongoCollectionTabModel) => ReactNode;
@@ -218,6 +224,18 @@ function WorkspaceNode({
             tab={tab}
             onSwitchDatabase={props.onSwitchDatabase}
           />
+        )
+      ) : tab.type === "redis_pubsub" ? (
+        props.slots?.redisPubSub ? (
+          props.slots.redisPubSub(tab)
+        ) : (
+          <RedisPubSubTab key={tab.id} tab={tab} />
+        )
+      ) : tab.type === "monitor" ? (
+        props.slots?.monitor ? (
+          props.slots.monitor(tab)
+        ) : (
+          <MonitorTab key={tab.id} tab={tab} />
         )
       ) : tab.type === "er_diagram" ? (
         props.slots?.erDiagram ? (

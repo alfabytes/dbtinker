@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   KeyRound,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
@@ -28,6 +29,7 @@ import {
   parseMongoDocumentJson,
   type ParsedMongoDoc,
 } from "./mongo-helpers";
+import { MongoAggregationBuilder } from "./MongoAggregationBuilder";
 import { Modal } from "../ConnectionModal/Modal";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -52,7 +54,9 @@ export function MongoCollectionTab({
   );
   const readOnly = Boolean(connection?.readOnly);
 
-  const [view, setView] = useState<"table" | "json" | "indexes">("json");
+  const [view, setView] = useState<"table" | "json" | "indexes" | "aggregate">(
+    "json",
+  );
   const [filterInput, setFilterInput] = useState("{}");
   const [sortInput, setSortInput] = useState("");
   const [appliedFilter, setAppliedFilter] = useState("{}");
@@ -119,7 +123,7 @@ export function MongoCollectionTab({
   useEffect(() => {
     if (view === "indexes") {
       void loadIndexes();
-    } else {
+    } else if (view !== "aggregate") {
       void loadDocuments();
     }
   }, [view, loadDocuments, loadIndexes]);
@@ -327,18 +331,35 @@ export function MongoCollectionTab({
             <KeyRound size={11} />
             Indexes
           </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={view === "aggregate" ? "default" : "secondary"}
+            className="h-6 gap-1 px-2 text-[11px]"
+            onClick={() => setView("aggregate")}
+          >
+            <Layers size={11} />
+            Aggregate
+          </Button>
         </div>
 
         <span className="text-[11px] tabular-nums text-muted-foreground">
           {view === "indexes"
             ? `${indexes.length} ${indexes.length === 1 ? "index" : "indexes"}`
-            : `${totalCount.toLocaleString()} documents · ${elapsedMs}ms`}
+            : view === "aggregate"
+              ? `Aggregation pipeline · ${tab.collection}`
+              : `${totalCount.toLocaleString()} documents · ${elapsedMs}ms`}
         </span>
       </div>
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-auto p-3">
-        {error ? (
+        {view === "aggregate" ? (
+          <MongoAggregationBuilder
+            connectionId={tab.connectionId}
+            collection={tab.collection}
+          />
+        ) : error ? (
           <div
             role="alert"
             className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"

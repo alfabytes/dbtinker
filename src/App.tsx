@@ -59,7 +59,9 @@ import {
   openRedisConsoleTab,
   openRedisInfoTab,
   openRedisKeyTab,
+  openRedisPubSubTab,
 } from "./components/Redis/redis-tree";
+import { openMonitorTab } from "./components/Monitor/MonitorTab";
 import { MongoSidebar } from "./components/Mongo/MongoSidebar";
 import {
   openMongoCollectionTab,
@@ -1066,6 +1068,13 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     })),
   ];
   if (active) {
+    commands.push({
+      id: "open-server-monitor",
+      label: "Open Server Monitor",
+      detail: "monitor · queries & storage",
+      onSelect: () => openMonitorTab(active),
+    });
+
     const isSqlEngine =
       active.engine === "postgres" ||
       active.engine === "mysql" ||
@@ -1155,6 +1164,12 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
           label: "New Redis Console",
           detail: "redis",
           onSelect: () => openRedisConsoleTab(active),
+        },
+        {
+          id: "redis-pubsub",
+          label: "Open Redis Pub/Sub",
+          detail: "redis",
+          onSelect: () => openRedisPubSubTab(active),
         },
       );
       for (const entry of paletteRedisKeys) {
@@ -1322,6 +1337,9 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                       setEditor({ profile });
                       setModalMessage("");
                     }
+                  }}
+                  onOpenMonitor={() => {
+                    if (active) openMonitorTab(active);
                   }}
                   onSqlDump={() => {
                     if (active) {
