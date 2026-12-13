@@ -4,10 +4,12 @@ import {
   MoreHorizontal,
   PanelLeft,
   Search,
+  ShieldAlert,
   SunMoon,
 } from "lucide-react";
 import type { ActiveConnection } from "../../lib/ipc";
 import { formatDbEngineInfo } from "../../lib/db-version";
+import { isProductionConnection } from "../../lib/safety-guard";
 import { Button } from "@/components/ui/button";
 
 export function ConnectionBar({
@@ -40,6 +42,7 @@ export function ConnectionBar({
   const dbInfo = active
     ? formatDbEngineInfo(active.engine, active.serverVersion)
     : undefined;
+  const isProd = isProductionConnection(active);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -78,7 +81,11 @@ export function ConnectionBar({
   return (
     <header
       className="connection-bar"
-      style={{ borderBottomColor: active?.envTag?.color ?? "var(--border)" }}
+      style={{
+        borderBottomColor: isProd
+          ? "#ef4444"
+          : (active?.envTag?.color ?? "var(--border)"),
+      }}
     >
       <div className="connection-bar-left">
         <Button
@@ -105,6 +112,15 @@ export function ConnectionBar({
             />
             <span className="connection-pill-name">{active.name}</span>
             {dbLabel && <span className="connection-pill-db">/ {dbLabel}</span>}
+            {isProd && (
+              <span
+                className="ml-1 inline-flex items-center gap-1 rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-destructive uppercase"
+                title="Production safety guard active: destructive writes require confirmation"
+              >
+                <ShieldAlert size={11} aria-hidden="true" />
+                {active.envTag?.label || "PROD"}
+              </span>
+            )}
             {active.readOnly && (
               <LockKeyhole size={12} aria-label="Read-only" />
             )}

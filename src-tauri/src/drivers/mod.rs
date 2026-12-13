@@ -448,6 +448,19 @@ impl ConnectionRegistry {
             })
     }
 
+    pub fn get_meta(&self, connection_id: &str) -> Result<ActiveConnection, AppError> {
+        let guard = self
+            .connections
+            .read()
+            .map_err(|_| AppError::Connection("connection registry lock poisoned".into()))?;
+        guard
+            .get(connection_id)
+            .and_then(|c| c.meta.clone())
+            .ok_or_else(|| {
+                AppError::Connection(format!("connection '{connection_id}' is not active"))
+            })
+    }
+
     pub fn list_active_connections(&self) -> Vec<ActiveConnection> {
         let Ok(guard) = self.connections.read() else {
             return Vec::new();

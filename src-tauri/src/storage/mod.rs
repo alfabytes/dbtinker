@@ -7,11 +7,13 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::error::AppError;
-use crate::types::{ConnectionProfile, SavedQuery, WorkspaceSnapshot};
+use crate::types::{ConnectionProfile, QueryHistoryEntry, SavedQuery, WorkspaceSnapshot};
 
 const CONNECTIONS_FILE: &str = "connections.json";
 const SAVED_QUERIES_FILE: &str = "saved_queries.json";
+const QUERY_HISTORY_FILE: &str = "query_history.json";
 const WORKSPACE_FILE: &str = "workspace.json";
+const MAX_QUERY_HISTORY_ENTRIES: usize = 500;
 
 /// Local JSON persistence for non-secret profiles, saved queries, and workspace layout.
 #[derive(Debug, Clone)]
@@ -72,6 +74,10 @@ impl AppStorage {
         self.data_dir.join(SAVED_QUERIES_FILE)
     }
 
+    fn query_history_path(&self) -> PathBuf {
+        self.data_dir.join(QUERY_HISTORY_FILE)
+    }
+
     fn workspace_path(&self) -> PathBuf {
         self.data_dir.join(WORKSPACE_FILE)
     }
@@ -90,6 +96,36 @@ impl AppStorage {
 
     pub fn save_saved_queries(&self, queries: &[SavedQuery]) -> Result<(), AppError> {
         atomic_write_json(&self.saved_queries_path(), queries)
+    }
+
+    pub fn load_query_history(&self) -> Result<Vec<QueryHistoryEntry>, AppError> {
+        let path = self.query_history_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = fs::read_to_string(&path).map_err(|err| {
+            AppError::Storage(format!("failed to read {}: {err}", path.display()))
+        })?;
+        Ok(serde_json::from_str::<Vec<QueryHistoryEntry>>(&raw).unwrap_or_default())
+    }
+
+    pub fn save_query_history(&self, entries: &[QueryHistoryEntry]) -> Result<(), AppError> {
+        let mut pinned = Vec::new();
+        let mut unpinned = Vec::new();
+        for entry in entries {
+            if entry.pinned {
+                pinned.push(entry.clone());
+            } else {
+                unpinned.push(entry.clone());
+            }
+        }
+        let max_unpinned = MAX_QUERY_HISTORY_ENTRIES.saturating_sub(pinned.len());
+        unpinned.truncate(max_unpinned);
+        let mut combined = Vec::with_capacity(pinned.len() + unpinned.len());
+        combined.extend(pinned);
+        combined.extend(unpinned);
+        combined.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
+        atomic_write_json(&self.query_history_path(), &combined)
     }
 
     /// Loads `workspace.json`. If the file is missing or contains invalid JSON,

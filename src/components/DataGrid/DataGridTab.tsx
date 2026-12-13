@@ -18,6 +18,7 @@ import {
   Hash,
   KeyRound,
   Link2,
+  PanelRight,
   RotateCcw,
   ToggleLeft,
   Trash2,
@@ -65,6 +66,8 @@ import { StagedChangesBar } from "./StagedChangesBar";
 import { FkQuickPeekPopover } from "./FkQuickPeekPopover";
 import { CopyAsMenu } from "./CopyAsMenu";
 import { ImportDataModal } from "./ImportDataModal";
+import { RowInspectorDrawer } from "./RowInspectorDrawer";
+import { confirmProductionWrite } from "../../lib/safety-guard";
 import { DEFAULT_COLUMN_WIDTH, useColumnWidths } from "./useColumnWidths";
 import {
   cellText,
@@ -195,6 +198,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   const [peek, setPeek] = useState<Peek>();
   const [preview, setPreview] = useState<string[]>();
   const [importOpen, setImportOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [transition, setTransition] = useState<() => void>();
   const viewport = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
@@ -427,6 +431,16 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   async function commit(): Promise<boolean> {
     if (busyRef.current || locked() || !editable || !tab.connectionId)
       return false;
+    const pendingOpsCount = useStagedEditsStore.getState().pendingCount(tab.id);
+    if (
+      pendingOpsCount > 0 &&
+      !confirmProductionWrite(
+        connection,
+        `commit ${pendingOpsCount} staged edit${pendingOpsCount === 1 ? "" : "s"} to "${tab.table}"`,
+      )
+    ) {
+      return false;
+    }
     setError("");
     cancelEdit();
     let summary: CommitSummary | undefined;
@@ -670,6 +684,18 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                 />
                 <Button
                   type="button"
+                  variant={inspectorOpen ? "secondary" : "outline"}
+                  size="sm"
+                  disabled={disabled || totalRowCount === 0}
+                  aria-pressed={inspectorOpen}
+                  title="Inspect selected row vertically"
+                  onClick={() => setInspectorOpen((open) => !open)}
+                >
+                  <PanelRight size={12} aria-hidden="true" />
+                  Inspect Row
+                </Button>
+                <Button
+                  type="button"
                   variant="outline"
                   size="sm"
                   disabled={disabled || !editable || !tab.connectionId}
@@ -735,8 +761,9 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
               Loading rows…
             </div>
           )}
+          <div className="flex min-h-0 flex-1 overflow-hidden">
           <div
-            className="grid-viewport"
+            className="grid-viewport min-w-0 flex-1"
             ref={viewport}
             role="grid"
             aria-label={tab.table}
@@ -1165,6 +1192,75 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
             {!loading && page && !totalRowCount && (
               <p className="grid-empty">No rows.</p>
             )}
+          </div>
+          {inspectorOpen &&
+            totalRowCount > 0 &&
+            (() => {
+              const targetIdx = Math.min(
+                totalRowCount - 1,
+                Math.max(
+                  0,
+                  selectedCell?.row ??
+                    selectedRows[0]?.index ??
+                    0,
+                ),
+              );
+              const existingCount = page?.rows.length ?? 0;
+              const insertedRow = edits?.inserts[targetIdx - existingCount];
+              const pk = insertedRow
+                ? emptyKey
+                : (page?.rowKeys[targetIdx] ?? emptyKey);
+              const rowId =
+                insertedRow?.id ??
+                (pk.length ? stagedRowId(pk) : `row-${targetIdx}`);
+              const rowValues: CellValue[] = insertedRow
+                ? columns.map(
+                    (col) =>
+                      insertedRow.values.find(([name]) => name === col.name)?.[1] ??
+                      ({ kind: "null" } as CellValue),
+                  )
+                : columns.map(
+                    (col, colIdx) =>
+                      edits?.edits[rowId]?.cells[col.name]?.value ??
+                      page?.rows[targetIdx]?.[colIdx] ??
+                      ({ kind: "null" } as CellValue),
+                  );
+              return (
+                <RowInspectorDrawer
+                  rowIndex={targetIdx}
+                  totalRows={totalRowCount}
+                  columns={columns}
+                  values={rowValues}
+                  editable={editable && (Boolean(insertedRow) || pk.length > 0)}
+                  onPrevRow={() =>
+                    setSelectedCell({
+                      row: Math.max(0, targetIdx - 1),
+                      column: selectedCell?.column ?? 0,
+                    })
+                  }
+                  onNextRow={() =>
+                    setSelectedCell({
+                      row: Math.min(totalRowCount - 1, targetIdx + 1),
+                      column: selectedCell?.column ?? 0,
+                    })
+                  }
+                  onEditField={(colIndex) => {
+                    const cellVal = rowValues[colIndex];
+                    if (cellVal) {
+                      setSelectedCell({ row: targetIdx, column: colIndex });
+                      void startEdit(
+                        targetIdx,
+                        colIndex,
+                        cellVal,
+                        pk,
+                        insertedRow?.id,
+                      );
+                    }
+                  }}
+                  onClose={() => setInspectorOpen(false)}
+                />
+              );
+            })()}
           </div>
         </>
       )}

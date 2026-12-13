@@ -983,6 +983,30 @@ pub struct QueryLogEntry {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryHistoryEntry {
+    pub id: String,
+    pub timestamp_ms: u64,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub connection_name: Option<String>,
+    #[serde(default)]
+    pub engine: Option<Engine>,
+    #[serde(default)]
+    pub database: Option<String>,
+    pub source: QueryLogSource,
+    pub sql: String,
+    pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

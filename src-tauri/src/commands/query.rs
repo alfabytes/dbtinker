@@ -8,7 +8,9 @@ use crate::commands::emit_query_log;
 use crate::drivers::DEFAULT_SQL_ROW_LIMIT;
 use crate::error::AppError;
 use crate::sql::split::{split_statements, statement_at_offset};
-use crate::types::{CellValue, Engine, ExecutionBatchResult, QueryLogSource, SavedQuery};
+use crate::types::{
+    CellValue, Engine, ExecutionBatchResult, QueryHistoryEntry, QueryLogSource, SavedQuery,
+};
 use crate::AppState;
 
 fn script_statements(engine: Engine, sql: &str) -> Vec<String> {
@@ -254,4 +256,55 @@ pub(crate) async fn delete_saved_query(
     let mut queries = state.storage.load_saved_queries()?;
     queries.retain(|query| query.id != id);
     state.storage.save_saved_queries(&queries)
+}
+
+#[tauri::command]
+pub(crate) async fn list_query_history(
+    state: State<'_, AppState>,
+) -> Result<Vec<QueryHistoryEntry>, AppError> {
+    let _lock = state.storage_lock()?;
+    state.storage.load_query_history()
+}
+
+#[tauri::command]
+pub(crate) async fn toggle_pin_query_history(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<QueryHistoryEntry>, AppError> {
+    let _lock = state.storage_lock()?;
+    let mut entries = state.storage.load_query_history()?;
+    if let Some(entry) = entries.iter_mut().find(|item| item.id == id) {
+        entry.pinned = !entry.pinned;
+    }
+    state.storage.save_query_history(&entries)?;
+    state.storage.load_query_history()
+}
+
+#[tauri::command]
+pub(crate) async fn delete_query_history_entry(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<QueryHistoryEntry>, AppError> {
+    let _lock = state.storage_lock()?;
+    let mut entries = state.storage.load_query_history()?;
+    entries.retain(|item| item.id != id);
+    state.storage.save_query_history(&entries)?;
+    state.storage.load_query_history()
+}
+
+#[tauri::command]
+pub(crate) async fn clear_query_history(
+    state: State<'_, AppState>,
+    keep_pinned: Option<bool>,
+) -> Result<Vec<QueryHistoryEntry>, AppError> {
+    let _lock = state.storage_lock()?;
+    let keep = keep_pinned.unwrap_or(true);
+    let mut entries = state.storage.load_query_history()?;
+    if keep {
+        entries.retain(|item| item.pinned);
+    } else {
+        entries.clear();
+    }
+    state.storage.save_query_history(&entries)?;
+    state.storage.load_query_history()
 }

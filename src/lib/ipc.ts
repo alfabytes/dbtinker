@@ -402,6 +402,21 @@ export interface QueryLogEntry {
   error?: string | null;
 }
 
+export interface QueryHistoryEntry {
+  id: string;
+  timestampMs: number;
+  profileId?: string | null;
+  connectionName?: string | null;
+  engine?: Engine | null;
+  database?: string | null;
+  source: QueryLogSource;
+  sql: string;
+  elapsedMs: number;
+  rowCount?: number | null;
+  error?: string | null;
+  pinned: boolean;
+}
+
 export interface SavedQuery {
   id: string;
   title: string;
@@ -585,6 +600,10 @@ export const ipc = {
   listSavedQueries: () => invoke<SavedQuery[]>('list_saved_queries'),
   saveQuery: (query: SavedQuery) => invoke<SavedQuery>('save_query', { query }),
   deleteSavedQuery: (id: string) => invoke<void>('delete_saved_query', { id }),
+  listQueryHistory: () => invoke<QueryHistoryEntry[]>('list_query_history'),
+  togglePinQueryHistory: (id: string) => invoke<QueryHistoryEntry[]>('toggle_pin_query_history', { id }),
+  deleteQueryHistoryEntry: (id: string) => invoke<QueryHistoryEntry[]>('delete_query_history_entry', { id }),
+  clearQueryHistory: (keepPinned = true) => invoke<QueryHistoryEntry[]>('clear_query_history', { keepPinned }),
 
   exportTable: (connectionId: string, exportId: string, req: TableExportRequest) =>
     invoke<ExportSummary>('export_table', { connectionId, exportId, req }),

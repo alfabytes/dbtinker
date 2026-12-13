@@ -40,9 +40,17 @@ import { toast } from "../../state/toast";
 import { errorText } from "../DataGrid/cells";
 import {
   buildExplainStatement,
+  extractSqlParameters,
   extractStatementAtCursor,
   formatSqlText,
+  interpolateSqlParameters,
+  type SqlParamBinding,
 } from "../../lib/sql-tools";
+import {
+  confirmProductionWrite,
+  isDestructiveSql,
+} from "../../lib/safety-guard";
+import { SqlParamsModal } from "./SqlParamsModal";
 import { ResultPane } from "./ResultPane";
 import { SaveQueryModal } from "./SaveQueryModal";
 import { buildSqlExtension } from "./schema-completion";
@@ -341,6 +349,15 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
   );
   const [hasSelection, setHasSelection] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
+  const [paramValues, setParamValues] = useState<
+    Record<string, SqlParamBinding>
+  >({});
+  const [pendingParamRun, setPendingParamRun] = useState<{
+    paramNames: string[];
+    spec: LastRunSpec;
+    rowLimit: number;
+    options?: { isExplain?: boolean };
+  } | null>(null);
 
   const rootRef = useRef<HTMLElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
@@ -517,6 +534,29 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
     }
   }
 
+  function dispatchWithGuards(
+    spec: LastRunSpec,
+    rowLimit: number,
+    options?: { isExplain?: boolean },
+  ) {
+    const targetSql =
+      spec.mode === "cursor" && spec.selection ? spec.selection : spec.sql;
+    const paramNames = extractSqlParameters(targetSql);
+    if (paramNames.length > 0) {
+      setPendingParamRun({ paramNames, spec, rowLimit, options });
+      return;
+    }
+    if (
+      !options?.isExplain &&
+      isDestructiveSql(targetSql) &&
+      !confirmProductionWrite(connection, "run a write/DDL SQL statement")
+    ) {
+      return;
+    }
+    runtime.lastRun = spec;
+    void executeSpec(spec, rowLimit, options);
+  }
+
   function runSmart() {
     const view = viewRef.current;
     if (!view || runtime.activeExecId) return;
@@ -532,8 +572,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
         cursorOffset: sel.head,
         selection,
       };
-      runtime.lastRun = spec;
-      void executeSpec(spec, DEFAULT_ROW_LIMIT);
+      dispatchWithGuards(spec, DEFAULT_ROW_LIMIT);
       return;
     }
     runScript();
@@ -546,8 +585,7 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
       mode: "script",
       sql: view.state.doc.toString(),
     };
-    runtime.lastRun = spec;
-    void executeSpec(spec, DEFAULT_ROW_LIMIT);
+    dispatchWithGuards(spec, DEFAULT_ROW_LIMIT);
   }
 
   function formatEditorSql() {
@@ -1086,6 +1124,40 @@ export function SqlEditorTab({ tab }: { tab: SqlTab }) {
             : undefined
         }
       />
+
+      {pendingParamRun && (
+        <SqlParamsModal
+          paramNames={pendingParamRun.paramNames}
+          initialValues={paramValues}
+          onCancel={() => setPendingParamRun(null)}
+          onRun={(bindings) => {
+            setParamValues((prev) => ({ ...prev, ...bindings }));
+            const { spec, rowLimit, options } = pendingParamRun;
+            setPendingParamRun(null);
+            const rawTarget =
+              spec.mode === "cursor" && spec.selection
+                ? spec.selection
+                : spec.sql;
+            const resolvedSql = interpolateSqlParameters(rawTarget, bindings);
+            if (
+              !options?.isExplain &&
+              isDestructiveSql(resolvedSql) &&
+              !confirmProductionWrite(
+                connection,
+                "run a write/DDL SQL statement",
+              )
+            ) {
+              return;
+            }
+            const resolvedSpec: LastRunSpec = {
+              mode: "script",
+              sql: resolvedSql,
+            };
+            runtime.lastRun = resolvedSpec;
+            void executeSpec(resolvedSpec, rowLimit, options);
+          }}
+        />
+      )}
 
       {saveOpen && (
         <SaveQueryModal
