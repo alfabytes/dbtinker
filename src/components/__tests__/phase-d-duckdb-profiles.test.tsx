@@ -8,6 +8,7 @@ import {
 } from "../../lib/profiles-io";
 import {
   APP_VERSION,
+  RELEASES_API_URL,
   checkForUpdates,
   compareSemver,
 } from "../../lib/update-checker";
@@ -109,11 +110,15 @@ describe("Phase D — DuckDB, Profile Export/Import, Folders & Update Checker", 
     expect(compareSemver("v1.0.0", "1.0.0")).toBe(0);
     expect(compareSemver("1.2.0", "1.1.9")).toBe(1);
 
+    expect(RELEASES_API_URL).toBe(
+      "https://api.github.com/repos/alfabytes/dbtinker/releases/latest",
+    );
+
     const newerFetch = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
           tag_name: "v0.2.0",
-          html_url: "https://github.com/dbtinker/dbtinker/releases/tag/v0.2.0",
+          html_url: "https://github.com/alfabytes/dbtinker/releases/tag/v0.2.0",
         }),
         { status: 200 },
       ),

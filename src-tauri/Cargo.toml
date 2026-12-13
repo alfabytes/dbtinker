@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Lightweight open-source cross-platform desktop database client"
 authors = ["dbtinker contributors"]
 license = "MIT"
+repository = "https://github.com/alfabytes/dbtinker"
+readme = "../README.md"
 edition = "2021"
 
 [lib]

@@ -24,7 +24,7 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "connect-src": "ipc: http://ipc.localhost",
+        "connect-src": "ipc: http://ipc.localhost https://api.github.com",
         "img-src": "'self' data:",
         "style-src": "'self' 'unsafe-inline'",
         "style-src-attr": "'unsafe-inline'",
@@ -37,6 +37,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Lightweight open-source desktop database client",
+    "longDescription": "dbtinker is a lightweight, open-source cross-platform desktop database client for PostgreSQL, MySQL/MariaDB, SQLite, DuckDB, Redis, and MongoDB.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

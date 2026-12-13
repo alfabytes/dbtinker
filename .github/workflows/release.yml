@@ -16,12 +16,16 @@ jobs:
       matrix:
         include:
           - platform: macos-latest
+            rustTarget: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin"
           - platform: macos-latest
+            rustTarget: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin"
           - platform: ubuntu-22.04
+            rustTarget: ""
             args: ""
           - platform: windows-latest
+            rustTarget: ""
             args: ""
     runs-on: ${{ matrix.platform }}
     steps:
@@ -38,13 +42,27 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rustTarget }}
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsecret-1-dev
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            pkg-config \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libsecret-1-dev
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release-${{ matrix.platform }}-${{ matrix.rustTarget || 'native' }}
 
       - run: pnpm install --frozen-lockfile
 
@@ -54,7 +72,23 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "dbtinker v__VERSION__"
-          releaseBody: "See the assets to download and install dbtinker."
+          releaseBody: |
+            ## dbtinker v__VERSION__
+
+            Lightweight, open-source (MIT) cross-platform desktop database client for **PostgreSQL**, **MySQL / MariaDB**, **SQLite**, **DuckDB**, **Redis**, and **MongoDB**.
+
+            See [CHANGELOG.md](https://github.com/alfabytes/dbtinker/blob/main/CHANGELOG.md) for full release notes.
+
+            ### Downloads
+            - **macOS (Apple Silicon):** `dbtinker___VERSION___aarch64.dmg`
+            - **macOS (Intel):** `dbtinker___VERSION___x64.dmg`
+            - **Windows:** `dbtinker___VERSION___x64-setup.exe` / `.msi`
+            - **Linux:** `.AppImage`, `.deb`, `.rpm`
+
+            > **macOS note:** Because open-source builds are not notarized with an Apple Developer certificate, macOS Gatekeeper may warn on first launch. After dragging `dbtinker.app` into `/Applications`, run:
+            > ```bash
+            > xattr -cr /Applications/dbtinker.app
+            > ```
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
