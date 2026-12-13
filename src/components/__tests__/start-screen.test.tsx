@@ -180,3 +180,35 @@ it("always renders the Welcome view while highlighting editingProfileId and wiri
   );
   expect(onDeleteProfile).toHaveBeenCalledWith("pg-local");
 });
+
+it("renders connecting indicator on the active sidebar row and center connecting view with Cancel", () => {
+  const onCancelConnect = vi.fn();
+  render(
+    <StartScreen
+      profiles={sampleProfiles}
+      connectingProfileId="mysql-staging"
+      busy={true}
+      theme="dark"
+      notice=""
+      onStartNew={vi.fn()}
+      onStartImportUrl={vi.fn()}
+      onEditProfile={vi.fn()}
+      onConnectProfile={vi.fn()}
+      onCancelConnect={onCancelConnect}
+      onDeleteProfile={vi.fn()}
+      onToggleTheme={vi.fn()}
+      onDismissNotice={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Connecting to Staging MySQL…")).toBeTruthy();
+  const savedSection = screen.getByRole("region", { name: "Saved connections" });
+  const stagingItem = within(savedSection)
+    .getByRole("button", { name: "Connect Staging MySQL" })
+    .closest("li");
+  expect(stagingItem?.classList.contains("connecting")).toBe(true);
+  expect(within(stagingItem!).getByText("Connecting…")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(onCancelConnect).toHaveBeenCalledOnce();
+});

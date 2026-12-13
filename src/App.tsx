@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pencil, Trash2, Unplug } from "lucide-react";
+import { Loader2, Pencil, Trash2, Unplug } from "lucide-react";
 import {
   ipc,
   type AppCloseRequest,
@@ -154,6 +154,9 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [ddlModal, setDdlModal] = useState<DdlModalState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [connectingProfileId, setConnectingProfileId] = useState<string | null>(
+    null,
+  );
   const [switchingDatabase, setSwitchingDatabase] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [resizingSidebar, setResizingSidebar] = useState(false);
@@ -284,6 +287,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     attempt.current = null;
     setPrompt(undefined);
     setBusy(false);
+    setConnectingProfileId(null);
   }
   function closeManager() {
     unboundQueryTab.current = undefined;
@@ -292,6 +296,9 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
   async function runAttempt(current: Attempt) {
     if (attempt.current !== current) return;
     setBusy(true);
+    setConnectingProfileId(
+      current.intent === "connect" ? current.profile.id : null,
+    );
     setPrompt(undefined);
     setModalMessage("");
     setNotice("");
@@ -392,6 +399,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       if (attempt.current === current) {
         attempt.current = null;
         setBusy(false);
+        setConnectingProfileId(null);
       }
     } catch (error) {
       if (attempt.current !== current) return;
@@ -403,6 +411,7 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
       else {
         attempt.current = null;
         setBusy(false);
+        setConnectingProfileId(null);
         setModalMessage(errorMessage(error));
         report(error);
       }
@@ -1021,10 +1030,12 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
     <StartScreen
       profiles={connections.profiles}
       connectedProfileIds={connectedProfileIds}
+      connectingProfileId={connectingProfileId}
       busy={busy}
       theme={workspace.theme}
       notice={editor && notice === modalMessage ? "" : notice}
       editingProfileId={editor?.isNew ? undefined : editor?.profile?.id}
+      onCancelConnect={cancelAttempt}
       onStartNew={() => setPickerModal("type")}
       onStartImportUrl={() => setPickerModal("url")}
       onEditProfile={(profile) => {
@@ -1375,12 +1386,23 @@ export default function App({ slots }: { slots?: WorkspaceSlots }) {
                           <Button
                             size="sm"
                             variant="outline"
-                            className="h-7 px-2.5 text-xs"
+                            className="h-7 gap-1.5 px-2.5 text-xs"
                             disabled={busy}
                             aria-label={`Connect ${profile.name}`}
                             onClick={() => reconnect(profile.id)}
                           >
-                            Connect
+                            {connectingProfileId === profile.id ? (
+                              <>
+                                <Loader2
+                                  size={12}
+                                  className="animate-spin"
+                                  aria-hidden="true"
+                                />
+                                Connecting…
+                              </>
+                            ) : (
+                              "Connect"
+                            )}
                           </Button>
                         )}
                         <div className="flex items-center gap-0.5 pl-0.5">

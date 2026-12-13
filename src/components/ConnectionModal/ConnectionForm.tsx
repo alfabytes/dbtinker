@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { parseConnectionUri } from "../../lib/uri-parser";
 import type {
@@ -92,9 +93,16 @@ export function ConnectionForm({
   );
   const [uri, setUri] = useState("");
   const [pickerError, setPickerError] = useState("");
+  const [activeIntent, setActiveIntent] = useState<ConnectionIntent | null>(
+    null,
+  );
   const uriInputRef = useRef<HTMLInputElement>(null);
   const uriInvalid =
     uri.trim().length > 0 && !parseConnectionUri(uri.trim());
+
+  useEffect(() => {
+    if (!busy) setActiveIntent(null);
+  }, [busy]);
 
   useEffect(() => {
     if (initialMode === "uri") {
@@ -138,6 +146,7 @@ export function ConnectionForm({
   }
 
   function submit(intent: ConnectionIntent) {
+    setActiveIntent(intent);
     const cleanSsh = profile.ssh
       ? {
           ...profile.ssh,
@@ -702,6 +711,9 @@ export function ConnectionForm({
           disabled={busy}
           onClick={() => submit("test")}
         >
+          {busy && activeIntent === "test" && (
+            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+          )}
           Test Connection
         </Button>
         <Button
@@ -710,10 +722,20 @@ export function ConnectionForm({
           disabled={busy}
           onClick={() => submit("save")}
         >
+          {busy && activeIntent === "save" && (
+            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+          )}
           Save
         </Button>
         <Button type="submit" disabled={busy}>
-          {busy ? "Working…" : "Connect"}
+          {busy && activeIntent !== "test" && activeIntent !== "save" && (
+            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+          )}
+          {busy
+            ? activeIntent === "connect"
+              ? "Connecting…"
+              : "Working…"
+            : "Connect"}
         </Button>
       </div>
     </form>

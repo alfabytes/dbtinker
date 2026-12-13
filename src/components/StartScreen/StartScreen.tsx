@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   Link2,
+  Loader2,
   Moon,
   Pencil,
   Plus,
@@ -18,6 +19,7 @@ import "./start-screen.css";
 export interface StartScreenProps {
   profiles: ConnectionProfile[];
   connectedProfileIds?: ReadonlySet<string>;
+  connectingProfileId?: string | null;
   busy: boolean;
   theme: ThemePreference;
   notice: string;
@@ -27,6 +29,7 @@ export interface StartScreenProps {
   onStartImportUrl: () => void;
   onEditProfile: (profile: ConnectionProfile) => void;
   onConnectProfile: (profileId: string) => void;
+  onCancelConnect?: () => void;
   onDeleteProfile: (profileId: string) => void;
   onToggleTheme: () => void;
   onDismissNotice: () => void;
@@ -81,6 +84,7 @@ function matchesFilter(profile: ConnectionProfile, query: string): boolean {
 export function StartScreen({
   profiles,
   connectedProfileIds,
+  connectingProfileId,
   busy,
   theme,
   notice,
@@ -90,12 +94,20 @@ export function StartScreen({
   onStartImportUrl,
   onEditProfile,
   onConnectProfile,
+  onCancelConnect,
   onDeleteProfile,
   onToggleTheme,
   onDismissNotice,
 }: StartScreenProps) {
   const [filter, setFilter] = useState("");
   const normalizedFilter = filter.trim().toLowerCase();
+  const connectingProfile = useMemo(
+    () =>
+      connectingProfileId
+        ? profiles.find((p) => p.id === connectingProfileId)
+        : undefined,
+    [profiles, connectingProfileId],
+  );
 
   const savedProfiles = useMemo(
     () => profiles.filter((p) => matchesFilter(p, normalizedFilter)),
@@ -163,10 +175,11 @@ export function StartScreen({
               <ul className="start-list">
                 {savedProfiles.map((profile) => {
                   const selected = editingProfileId === profile.id;
+                  const isConnecting = connectingProfileId === profile.id;
                   return (
                     <li
                       key={profile.id}
-                      className={`start-item start-item-saved ${selected ? "selected" : ""}`}
+                      className={`start-item start-item-saved${selected ? " selected" : ""}${isConnecting ? " connecting" : ""}`}
                     >
                       <button
                         type="button"
@@ -178,8 +191,9 @@ export function StartScreen({
                         <span
                           className="start-item-bar"
                           style={{
-                            backgroundColor:
-                              profile.envTag?.color ?? "var(--border)",
+                            backgroundColor: isConnecting
+                              ? "var(--primary)"
+                              : (profile.envTag?.color ?? "var(--border)"),
                           }}
                         />
                         <span className="start-item-copy">
@@ -187,10 +201,21 @@ export function StartScreen({
                             <span className="start-item-name">
                               {profile.name}
                             </span>
-                            {connectedProfileIds?.has(profile.id) && (
-                              <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
-                                Connected
+                            {isConnecting ? (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                <Loader2
+                                  size={10}
+                                  className="animate-spin"
+                                  aria-hidden="true"
+                                />
+                                Connecting…
                               </span>
+                            ) : (
+                              connectedProfileIds?.has(profile.id) && (
+                                <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
+                                  Connected
+                                </span>
+                              )
                             )}
                           </span>
                           <span className="start-item-sub">
@@ -246,46 +271,64 @@ export function StartScreen({
                 </span>
               </div>
               <ul className="start-list">
-                {recentProfiles.map((profile) => (
-                  <li key={`recent:${profile.id}`} className="start-item">
-                    <button
-                      type="button"
-                      className="start-item-main"
-                      disabled={busy}
-                      aria-label={`Connect recent ${profile.name}`}
-                      onClick={() => onConnectProfile(profile.id)}
+                {recentProfiles.map((profile) => {
+                  const isConnecting = connectingProfileId === profile.id;
+                  return (
+                    <li
+                      key={`recent:${profile.id}`}
+                      className={`start-item${isConnecting ? " connecting" : ""}`}
                     >
-                      <span
-                        className="start-item-bar"
-                        style={{
-                          backgroundColor:
-                            profile.envTag?.color ?? "var(--border)",
-                        }}
-                      />
-                      <span className="start-item-copy">
-                        <span className="flex items-center gap-1.5">
-                          <span className="start-item-name">
-                            {profile.name}
-                          </span>
-                          {connectedProfileIds?.has(profile.id) && (
-                            <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
-                              Connected
+                      <button
+                        type="button"
+                        className="start-item-main"
+                        disabled={busy}
+                        aria-label={`Connect recent ${profile.name}`}
+                        onClick={() => onConnectProfile(profile.id)}
+                      >
+                        <span
+                          className="start-item-bar"
+                          style={{
+                            backgroundColor: isConnecting
+                              ? "var(--primary)"
+                              : (profile.envTag?.color ?? "var(--border)"),
+                          }}
+                        />
+                        <span className="start-item-copy">
+                          <span className="flex items-center gap-1.5">
+                            <span className="start-item-name">
+                              {profile.name}
                             </span>
-                          )}
+                            {isConnecting ? (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                <Loader2
+                                  size={10}
+                                  className="animate-spin"
+                                  aria-hidden="true"
+                                />
+                                Connecting…
+                              </span>
+                            ) : (
+                              connectedProfileIds?.has(profile.id) && (
+                                <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
+                                  Connected
+                                </span>
+                              )
+                            )}
+                          </span>
+                          <span className="start-item-sub">
+                            {formatRelativeTime(
+                              profile.lastConnectedAt!,
+                              nowMs,
+                            )}
+                          </span>
                         </span>
-                        <span className="start-item-sub">
-                          {formatRelativeTime(
-                            profile.lastConnectedAt!,
-                            nowMs,
-                          )}
+                        <span className="start-engine-pill">
+                          {engineBadge(profile.engine)}
                         </span>
-                      </span>
-                      <span className="start-engine-pill">
-                        {engineBadge(profile.engine)}
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}
@@ -322,30 +365,56 @@ export function StartScreen({
           </div>
         )}
 
-        <div className="start-welcome">
-          <h1>Welcome to dbtinker</h1>
-          <p>Start by adding a new connection.</p>
-          <p>Or connect from a URL.</p>
-          <div className="start-welcome-actions">
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={onStartNew}
-            >
-              <Plus size={14} />
-              New Connection
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={onStartImportUrl}
-            >
-              <Link2 size={14} />
-              Import from URL
-            </Button>
+        {connectingProfile ? (
+          <div className="start-welcome start-connecting" role="status" aria-live="polite">
+            <div className="start-connecting-orb" aria-hidden="true">
+              <span className="start-connecting-pulse" />
+              <Loader2 size={22} className="animate-spin text-primary" />
+            </div>
+            <h1>Connecting to {connectingProfile.name}…</h1>
+            <p className="font-mono text-xs">
+              {profileSubtitle(connectingProfile)} ·{" "}
+              {engineBadge(connectingProfile.engine)}
+            </p>
+            {onCancelConnect && (
+              <div className="start-welcome-actions">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onCancelConnect}
+                >
+                  Cancel
+                </Button>
+              </div>
+            )}
           </div>
-        </div>
+        ) : (
+          <div className="start-welcome">
+            <h1>Welcome to dbtinker</h1>
+            <p>Start by adding a new connection.</p>
+            <p>Or connect from a URL.</p>
+            <div className="start-welcome-actions">
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={onStartNew}
+              >
+                <Plus size={14} />
+                New Connection
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={onStartImportUrl}
+              >
+                <Link2 size={14} />
+                Import from URL
+              </Button>
+            </div>
+          </div>
+        )}
 
         <footer className="start-main-footer">dbtinker 0.1.0</footer>
       </main>
