@@ -30,6 +30,7 @@ import {
 import { CellRenderer } from "../DataGrid/CellRenderer";
 import { cellText, errorText } from "../DataGrid/cells";
 import { useColumnWidths } from "../DataGrid/useColumnWidths";
+import type { DropPlacement } from "../DataGrid/useColumnLayout";
 import { parseExplainResult } from "../../lib/explain-plan";
 import { ExplainPlanView } from "./ExplainPlanView";
 import { detectNumericColumns, ResultChart } from "./ResultChart";
@@ -214,6 +215,45 @@ function ResultGrid({
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const scopeKey = `sql:${result.resultId ?? label}`;
+  const [columnOrder, setColumnOrder] = useState<number[]>(() =>
+    result.columns.map((_, idx) => idx),
+  );
+  const [draggingRawCol, setDraggingRawCol] = useState<number | null>(null);
+  const [dropColTarget, setDropColTarget] = useState<{
+    rawCol: number;
+    placement: DropPlacement;
+  } | null>(null);
+
+  useEffect(() => {
+    setColumnOrder(result.columns.map((_, idx) => idx));
+    setDraggingRawCol(null);
+    setDropColTarget(null);
+  }, [result.resultId, result.columns]);
+
+  const effectiveOrder =
+    columnOrder.length === result.columns.length
+      ? columnOrder
+      : result.columns.map((_, idx) => idx);
+
+  function reorderResultCol(
+    fromRaw: number,
+    toRaw: number,
+    placement: DropPlacement,
+  ) {
+    if (fromRaw === toRaw) return;
+    setColumnOrder((prev) => {
+      const base =
+        prev.length === result.columns.length
+          ? prev
+          : result.columns.map((_, idx) => idx);
+      const without = base.filter((i) => i !== fromRaw);
+      const targetPos = without.indexOf(toRaw);
+      if (targetPos < 0) return base;
+      without.splice(placement === "after" ? targetPos + 1 : targetPos, 0, fromRaw);
+      return without;
+    });
+  }
+
   const {
     widths: columnWidths,
     resizingKey: resizingColumn,
@@ -230,10 +270,12 @@ function ResultGrid({
   });
   const columnVirtualizer = useVirtualizer({
     horizontal: true,
-    count: result.columns.length,
+    count: effectiveOrder.length,
     getScrollElement: () => viewport.current,
-    estimateSize: (index) =>
-      getColumnWidth(`${index}:${result.columns[index] ?? ""}`),
+    estimateSize: (index) => {
+      const rawIdx = effectiveOrder[index] ?? index;
+      return getColumnWidth(`${rawIdx}:${result.columns[rawIdx] ?? ""}`);
+    },
     overscan: 4,
     observeElementRect: observeViewportRect,
   });
@@ -241,7 +283,7 @@ function ResultGrid({
   columnVirtualizerRef.current = columnVirtualizer;
   useLayoutEffect(() => {
     columnVirtualizerRef.current.measure();
-  }, [columnWidths, result.columns]);
+  }, [columnWidths, result.columns, effectiveOrder]);
 
   return (
     <div
@@ -250,7 +292,7 @@ function ResultGrid({
       role="grid"
       aria-label={label}
       aria-rowcount={result.rows.length + 1}
-      aria-colcount={result.columns.length}
+      aria-colcount={effectiveOrder.length}
     >
       <div
         style={{
@@ -269,14 +311,67 @@ function ResultGrid({
           }}
         >
           {columnVirtualizer.getVirtualItems().map((virtualColumn) => {
-            const name = result.columns[virtualColumn.index] ?? "";
-            const colKey = `${virtualColumn.index}:${name}`;
+            const rawIdx = effectiveOrder[virtualColumn.index] ?? virtualColumn.index;
+            const name = result.columns[rawIdx] ?? "";
+            const colKey = `${rawIdx}:${name}`;
+            const isDragging = draggingRawCol === rawIdx;
+            const isDropBefore =
+              dropColTarget?.rawCol === rawIdx &&
+              dropColTarget.placement === "before" &&
+              draggingRawCol !== rawIdx;
+            const isDropAfter =
+              dropColTarget?.rawCol === rawIdx &&
+              dropColTarget.placement === "after" &&
+              draggingRawCol !== rawIdx;
             return (
               <div
-                key={virtualColumn.index}
+                key={rawIdx}
                 role="columnheader"
                 aria-colindex={virtualColumn.index + 1}
-                className="grid-header-cell sql-result-header-cell"
+                draggable={!resizingColumn}
+                title={`${name} — Drag to reorder`}
+                onDragStart={(event) => {
+                  if (resizingColumn) {
+                    event.preventDefault();
+                    return;
+                  }
+                  setDraggingRawCol(rawIdx);
+                  event.dataTransfer?.setData("text/plain", String(rawIdx));
+                  if (event.dataTransfer) {
+                    event.dataTransfer.effectAllowed = "move";
+                  }
+                }}
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const placement: DropPlacement =
+                    !Number.isFinite(event.clientX) ||
+                    event.clientX <= rect.left + rect.width / 2
+                      ? "before"
+                      : "after";
+                  setDropColTarget({ rawCol: rawIdx, placement });
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  const rawStr = event.dataTransfer?.getData("text/plain");
+                  const from =
+                    draggingRawCol !== null
+                      ? draggingRawCol
+                      : rawStr
+                        ? Number(rawStr)
+                        : Number.NaN;
+                  const placement = dropColTarget?.placement ?? "before";
+                  setDraggingRawCol(null);
+                  setDropColTarget(null);
+                  if (Number.isFinite(from) && from !== rawIdx) {
+                    reorderResultCol(from, rawIdx, placement);
+                  }
+                }}
+                onDragEnd={() => {
+                  setDraggingRawCol(null);
+                  setDropColTarget(null);
+                }}
+                className={`grid-header-cell sql-result-header-cell col-draggable${isDragging ? " col-dragging" : ""}${isDropBefore ? " col-drop-before" : ""}${isDropAfter ? " col-drop-after" : ""}`}
                 style={{
                   position: "absolute",
                   left: virtualColumn.start,
@@ -288,7 +383,8 @@ function ResultGrid({
                 <div
                   role="separator"
                   aria-orientation="vertical"
-                  aria-label={`Resize ${name || `column ${virtualColumn.index + 1}`}`}
+                  aria-label={`Resize ${name || `column ${rawIdx + 1}`}`}
+                  draggable={false}
                   className={`grid-col-resizer${resizingColumn === colKey ? " active" : ""}`}
                   onMouseDown={(event) =>
                     startColumnResize(colKey, event, virtualColumn.size)
@@ -298,7 +394,7 @@ function ResultGrid({
                     const samples = result.rows
                       .slice(0, 100)
                       .map((r) => {
-                        const cell = r[virtualColumn.index];
+                        const cell = r[rawIdx];
                         return cell ? cellText(cell) : "";
                       });
                     autoFitColumn(colKey, name, samples, 28);
@@ -325,7 +421,7 @@ function ResultGrid({
               }}
             >
               {columnVirtualizer.getVirtualItems().map((virtualColumn) => {
-                const colIndex = virtualColumn.index;
+                const colIndex = effectiveOrder[virtualColumn.index] ?? virtualColumn.index;
                 const cell = row[colIndex] ?? ({ kind: "null" } as CellValue);
                 const colName = result.columns[colIndex] ?? `col_${colIndex + 1}`;
                 const canInspect = !!result.resultId;
@@ -334,7 +430,7 @@ function ResultGrid({
                     key={colIndex}
                     role="gridcell"
                     tabIndex={0}
-                    aria-colindex={colIndex + 1}
+                    aria-colindex={virtualColumn.index + 1}
                     aria-label={`${colName}: ${cellText(cell)}`}
                     className="grid-cell"
                     style={{

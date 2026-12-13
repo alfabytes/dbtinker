@@ -108,6 +108,19 @@
   font-size: 9px;
   color: var(--muted);
 }
+.grid-header-cell.col-draggable {
+  cursor: grab;
+}
+.grid-header-cell.col-dragging {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+.grid-header-cell.col-drop-before {
+  box-shadow: inset 2px 0 0 0 var(--primary);
+}
+.grid-header-cell.col-drop-after {
+  box-shadow: inset -2px 0 0 0 var(--primary);
+}
 .grid-header-cell > span {
   margin: auto;
   color: var(--muted);

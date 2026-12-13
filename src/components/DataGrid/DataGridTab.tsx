@@ -72,6 +72,7 @@ import { RowInspectorDrawer } from "./RowInspectorDrawer";
 import { confirmProductionWrite } from "../../lib/safety-guard";
 import { computeColumnStats, formatStatNumber } from "../../lib/grid-stats";
 import { DEFAULT_COLUMN_WIDTH, useColumnWidths } from "./useColumnWidths";
+import { useColumnLayout, type DropPlacement } from "./useColumnLayout";
 import {
   cellText,
   errorText,
@@ -202,12 +203,11 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   const [preview, setPreview] = useState<string[]>();
   const [importOpen, setImportOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [pinnedColumns, setPinnedColumns] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const [draggingCol, setDraggingCol] = useState<string | null>(null);
+  const [dropColTarget, setDropColTarget] = useState<{
+    name: string;
+    placement: DropPlacement;
+  } | null>(null);
   const [transition, setTransition] = useState<() => void>();
   const viewport = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
@@ -284,18 +284,19 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     };
   }, [tab.connectionId, request, revision, refreshTick]);
   const columns = page?.columns ?? emptyColumns;
-  const displayColumns = useMemo(() => {
-    const entries = columns
-      .map((column, rawIndex) => ({
-        column,
-        rawIndex,
-        pinned: pinnedColumns.has(column.name),
-      }))
-      .filter((entry) => !hiddenColumns.has(entry.column.name));
-    const pinned = entries.filter((e) => e.pinned);
-    const unpinned = entries.filter((e) => !e.pinned);
-    return [...pinned, ...unpinned];
-  }, [columns, hiddenColumns, pinnedColumns]);
+  const layoutScopeKey = `${tab.profileId}:${tab.schema ?? ""}:${tab.table}`;
+  const {
+    orderedColumns,
+    displayColumns,
+    hiddenSet: hiddenColumns,
+    pinnedSet: pinnedColumns,
+    hasCustom: hasCustomLayout,
+    moveColumn,
+    moveColumnByDelta,
+    toggleHidden: toggleColumnHidden,
+    togglePinned: toggleColumnPinned,
+    reset: resetColumnLayout,
+  } = useColumnLayout(layoutScopeKey, columns);
   const {
     widths: columnWidths,
     resizingKey: resizingColumn,
@@ -406,7 +407,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
   }, [page, columns, selectedCell, selectedRows, rowDescriptors, edits]);
 
   const copyPayload = useMemo(() => {
-    const colNames = columns.map((col) => col.name);
+    const colNames = displayColumns.map((entry) => entry.column.name);
     const existingCount = page?.rows.length ?? 0;
     const inserts = edits?.inserts ?? [];
     const targetEntries =
@@ -414,23 +415,23 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
     const rows = targetEntries.map((entry) => {
       if (entry.insertId) {
         const ins = inserts[entry.index - existingCount];
-        return columns.map(
-          (col) =>
+        return displayColumns.map(
+          ({ column: col }) =>
             ins?.values.find(([name]) => name === col.name)?.[1] ??
             ({ kind: "null" } as CellValue),
         );
       }
       const baseRow = page?.rows[entry.index] ?? [];
       const rowEdits = edits?.edits[entry.id]?.cells;
-      return columns.map(
-        (col, colIdx) =>
+      return displayColumns.map(
+        ({ column: col, rawIndex }) =>
           rowEdits?.[col.name]?.value ??
-          baseRow[colIdx] ??
+          baseRow[rawIndex] ??
           ({ kind: "null" } as CellValue),
       );
     });
     return { colNames, rows };
-  }, [columns, page, edits, selectedRows, rowDescriptors]);
+  }, [displayColumns, page, edits, selectedRows, rowDescriptors]);
 
   function toggleRowSelection(rowIndex: number, shiftKey: boolean) {
     const target = rowDescriptors[rowIndex];
@@ -732,36 +733,16 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                   disabled={disabled}
                 />
                 <ColumnPickerMenu
-                  columns={columns}
+                  columns={orderedColumns}
                   hiddenColumns={hiddenColumns}
                   pinnedColumns={pinnedColumns}
+                  hasCustomOrder={hasCustomLayout}
                   disabled={disabled}
-                  onToggleHidden={(name) => {
-                    setHiddenColumns((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(name)) next.delete(name);
-                      else next.add(name);
-                      return next;
-                    });
-                    setPinnedColumns((prev) => {
-                      if (!prev.has(name)) return prev;
-                      const next = new Set(prev);
-                      next.delete(name);
-                      return next;
-                    });
-                  }}
-                  onTogglePinned={(name) => {
-                    setPinnedColumns((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(name)) next.delete(name);
-                      else next.add(name);
-                      return next;
-                    });
-                  }}
-                  onReset={() => {
-                    setHiddenColumns(new Set());
-                    setPinnedColumns(new Set());
-                  }}
+                  onToggleHidden={toggleColumnHidden}
+                  onTogglePinned={toggleColumnPinned}
+                  onMoveColumn={moveColumn}
+                  onMoveByDelta={moveColumnByDelta}
+                  onReset={resetColumnLayout}
                 />
                 <Button
                   type="button"
@@ -880,6 +861,18 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                     (request.sorts?.findIndex(
                       (item) => item.column === column?.name,
                     ) ?? -1) + 1;
+                  const isDraggingHeader =
+                    !!column && draggingCol === column.name;
+                  const isDropBefore =
+                    !!column &&
+                    dropColTarget?.name === column.name &&
+                    dropColTarget.placement === "before" &&
+                    draggingCol !== column.name;
+                  const isDropAfter =
+                    !!column &&
+                    dropColTarget?.name === column.name &&
+                    dropColTarget.placement === "after" &&
+                    draggingCol !== column.name;
                   return (
                     <div
                       key={virtual.key}
@@ -892,7 +885,49 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                             : "ascending"
                           : undefined
                       }
-                      className={`grid-header-cell${isPinned ? " bg-primary/5" : ""}`}
+                      draggable={Boolean(column) && !disabled && !resizingColumn}
+                      onDragStart={(event) => {
+                        if (!column || resizingColumn) {
+                          event.preventDefault();
+                          return;
+                        }
+                        setDraggingCol(column.name);
+                        event.dataTransfer?.setData("text/plain", column.name);
+                        if (event.dataTransfer) {
+                          event.dataTransfer.effectAllowed = "move";
+                        }
+                      }}
+                      onDragOver={(event) => {
+                        if (!column) return;
+                        event.preventDefault();
+                        const rect =
+                          event.currentTarget.getBoundingClientRect();
+                        const placement: DropPlacement =
+                          !Number.isFinite(event.clientX) ||
+                          event.clientX <= rect.left + rect.width / 2
+                            ? "before"
+                            : "after";
+                        setDropColTarget({ name: column.name, placement });
+                      }}
+                      onDrop={(event) => {
+                        if (!column) return;
+                        event.preventDefault();
+                        const from =
+                          draggingCol ||
+                          event.dataTransfer?.getData("text/plain") ||
+                          "";
+                        const placement = dropColTarget?.placement ?? "before";
+                        setDraggingCol(null);
+                        setDropColTarget(null);
+                        if (from && from !== column.name) {
+                          moveColumn(from, column.name, placement);
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDraggingCol(null);
+                        setDropColTarget(null);
+                      }}
+                      className={`grid-header-cell${column ? " col-draggable" : ""}${isPinned ? " bg-primary/5" : ""}${isDraggingHeader ? " col-dragging" : ""}${isDropBefore ? " col-drop-before" : ""}${isDropAfter ? " col-drop-after" : ""}`}
                       style={{
                         position: "absolute",
                         left: virtual.start,
@@ -907,7 +942,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                             !!page?.foreignKeys.some((fk) =>
                               fk.columns.includes(column.name),
                             );
-                          const headerTooltip = `${column.name} · ${column.dataType}${column.nullable ? "" : " NOT NULL"}${column.isPrimaryKey ? " · PK" : ""}${isFk ? " · FK" : ""}${isPinned ? " · Pinned" : ""} — Click to sort; Shift+Click adds a sort column`;
+                          const headerTooltip = `${column.name} · ${column.dataType}${column.nullable ? "" : " NOT NULL"}${column.isPrimaryKey ? " · PK" : ""}${isFk ? " · FK" : ""}${isPinned ? " · Pinned" : ""} — Drag to reorder; click to sort; Shift+Click adds a sort column`;
                           return (
                             <>
                               <button
@@ -952,6 +987,7 @@ export function DataGridTab({ tab }: { tab: TableTab }) {
                                 role="separator"
                                 aria-orientation="vertical"
                                 aria-label={`Resize ${column.name}`}
+                                draggable={false}
                                 className={`grid-col-resizer${resizingColumn === column.name ? " active" : ""}`}
                                 onMouseDown={(event) =>
                                   startColumnResize(
