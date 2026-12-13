@@ -78,7 +78,7 @@ export function RedisSidebar({
   } | null>(null);
 
   const menuRef = useRef<HTMLDivElement>(null);
-  const spinning = useMinSpin(loading);
+  const { spinning } = useMinSpin(loading);
   const revision = useRedisRefreshStore(
     (state) => state.revisions[connection.connectionId] ?? 0,
   );

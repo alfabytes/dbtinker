@@ -83,6 +83,19 @@ describe("RedisSidebar, RedisKeyTab, and RedisConsoleTab", () => {
     await screen.findByText("user");
     expect(screen.getByText("session")).toBeTruthy();
 
+    // After min-spin settles, refresh icon must stop spinning
+    const refreshIcon = screen
+      .getByRole("button", { name: "Refresh keys" })
+      .querySelector("svg");
+    await waitFor(
+      () => {
+        expect(refreshIcon?.getAttribute("class") ?? "").not.toContain(
+          "animate-refresh-spin",
+        );
+      },
+      { timeout: 1500 },
+    );
+
     fireEvent.click(
       screen.getByRole("button", { name: "Switch to flat key list" }),
     );

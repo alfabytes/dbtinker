@@ -81,7 +81,7 @@ export function RedisKeyTab({ tab }: { tab: RedisKeyTabModel }) {
   const [editRowValue, setEditRowValue] = useState("");
   const [editRowScore, setEditRowScore] = useState("");
 
-  const spinning = useMinSpin(loading);
+  const { spinning } = useMinSpin(loading);
 
   const loadKey = useCallback(
     async (cursor = 0, append = false) => {
